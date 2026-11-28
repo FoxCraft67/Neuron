@@ -23,6 +23,12 @@ pub fn command(binary: &str, args: &[String], cwd: &Path) -> Command {
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        // On Windows, `agy` spawns a detached `--bg-updater` every 15 min that runs `agy --version` without
+        // `CREATE_NO_WINDOW`, flashing a visible console/Terminal window even though Neuron spawned `agy` hidden.
+        // Disable its background updater unless the user explicitly configured it.
+        if std::env::var_os("AGY_CLI_DISABLE_AUTO_UPDATE").is_none() {
+            cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        }
     }
     #[cfg(unix)]
     {
@@ -171,4 +177,21 @@ where
     });
 
     Ok(SessionHandle { commands: cmd_tx, events: ev_rx, pid, turn_pid: None })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_command_disables_agy_bg_updater_by_default() {
+        let cmd = command("agy", &[], &std::env::temp_dir());
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        if std::env::var_os("AGY_CLI_DISABLE_AUTO_UPDATE").is_none() {
+            assert!(
+                envs.iter().any(|(k, v)| *k == "AGY_CLI_DISABLE_AUTO_UPDATE" && *v == Some("true".as_ref())),
+                "expected AGY_CLI_DISABLE_AUTO_UPDATE=true in child env, got {envs:?}"
+            );
+        }
+    }
 }
