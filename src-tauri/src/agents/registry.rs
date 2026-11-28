@@ -505,6 +505,7 @@ impl AgentRegistry {
                 })
                 .filter(|_| runtime.agent != AgentKind::Generic),
             remote_mcp,
+            attachments_dir: Some(crate::attachments::root(&state.paths.data_dir)),
             generic,
         };
         let handle = adapter.start(&spec)?;

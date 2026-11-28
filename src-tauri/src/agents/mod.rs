@@ -47,6 +47,9 @@ pub struct SessionSpec {
     pub mcp: Option<crate::memory::mcp::McpLaunch>,
     /// Neuron's cross-device workspace MCP server (when acting on another paired device).
     pub remote_mcp: Option<crate::remote::mcp::RemoteMcpLaunch>,
+    /// Neuron's attachments folder (`<data_dir>/attachments`), pre-approved read-only for CLIs that open
+    /// attached files with their own file tool (Antigravity).
+    pub attachments_dir: Option<PathBuf>,
     /// Generic CLI to run (AgentKind::Generic), resolved from Paramètres by the chat's model id.
     pub generic: Option<crate::app_settings::GenericCliProfile>,
 }

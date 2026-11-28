@@ -274,9 +274,38 @@ impl AntigravityParser {
         let usage = std::mem::take(&mut self.turn_usage);
         self.texts.clear();
         let ok = r.get("status").and_then(Value::as_str) == Some("SUCCESS");
-        let error = (!ok).then(|| {
-            r.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("Erreur Antigravity").to_string()
-        });
+        let empty_response = r.get("response").and_then(Value::as_str).unwrap_or_default().trim().is_empty();
+        let mut denied: Vec<&str> = Vec::new();
+        if let Some(list) = r.get("denied_actions").and_then(Value::as_array) {
+            for item in list {
+                if let Some(name) = item
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("display_name").and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                    && !denied.contains(&name)
+                {
+                    denied.push(name);
+                }
+            }
+        }
+        let error = if !ok {
+            Some(
+                r.get("error")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("Erreur Antigravity")
+                    .to_string(),
+            )
+        } else if empty_response && !denied.is_empty() {
+            let actions = denied.join(", ");
+            Some(crate::tr!(
+                "Antigravity a refusé une action ({actions}) : les validations interactives ne sont pas supportées pour Antigravity dans Neuron. Passe en mode « Auto » ou « Tout autoriser », ou ajoute la règle dans ~/.gemini/antigravity-cli/settings.json.",
+                "Antigravity denied an action ({actions}): interactive permission prompts aren't supported for Antigravity in Neuron. Switch to “Auto” or “Allow all”, or add an allow rule in ~/.gemini/antigravity-cli/settings.json."
+            ))
+        } else {
+            None
+        };
         let duration_ms = r.get("duration_seconds").and_then(Value::as_f64).map(|s| (s * 1000.0) as i64);
         out.push(AdapterEvent::TurnComplete { usage, duration_ms, error });
         out
@@ -393,6 +422,24 @@ mod tests {
         let mut p = AntigravityParser::new("n");
         let ev = p.feed(r#"{"event":"result","result":{"status":"ERROR","error":"boom","usage":{}}}"#);
         assert!(matches!(ev.as_slice(), [AdapterEvent::TurnComplete { error: Some(e), .. }] if e == "boom"));
+    }
+
+    #[test]
+    fn empty_result_with_denied_actions_explains_headless_denial() {
+        let mut p = AntigravityParser::new("n");
+        let ev = p.feed(
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"},{"action":"read_file","display_name":"ReadFile"},{"action":"command","display_name":"RunCommand"}]}}"#,
+        );
+        assert!(matches!(
+            ev.as_slice(),
+            [AdapterEvent::TurnComplete { error: Some(e), .. }] if e.contains("read_file, command")
+        ));
+
+        // When the agent still produced an answer despite a denied action, don't fail the turn.
+        let ok_ev = p.feed(
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Done anyway","denied_actions":[{"action":"command"}]}}"#,
+        );
+        assert!(matches!(ok_ev.as_slice(), [AdapterEvent::TurnComplete { error: None, .. }]));
     }
 
     #[test]

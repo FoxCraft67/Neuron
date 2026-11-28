@@ -280,6 +280,7 @@ mod tests {
             append_system_prompt: None,
             mcp: None,
             remote_mcp: None,
+            attachments_dir: None,
             generic: None,
         }
     }

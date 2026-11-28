@@ -22,6 +22,7 @@ fn spec(model: &str, effort: Option<&str>) -> SessionSpec {
         append_system_prompt: None,
         mcp: None,
         remote_mcp: None,
+        attachments_dir: None,
         generic: None,
     }
 }

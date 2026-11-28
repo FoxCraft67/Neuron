@@ -64,6 +64,18 @@ pub fn stage_remote_plugin(scratch_cwd: &Path, remote_mcp: &RemoteMcpLaunch) -> 
     Ok(())
 }
 
+/// Formats a directory path for Antigravity's `read_file(<dir>/)` permission allow-rule.
+/// Keeps any Windows drive letter and normalizes separators to `/`, matching `agy`'s rule matcher.
+fn read_file_dir_rule(dir: &Path) -> String {
+    let raw = dir.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut normalized = stripped.replace('\\', "/");
+    if !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    format!("read_file({normalized})")
+}
+
 pub fn build_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> =
         ["--input-format", "stream-json", "--output-format", "stream-json"].iter().map(|s| s.to_string()).collect();
@@ -104,6 +116,11 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
         // Headless `agy` auto-denies MCP tools that lack an explicit allow rule.
         let tools: &[&str] = if spec.permission_mode == "plan" { &READ_ONLY_TOOLS } else { &ALL_TOOLS };
         allow.extend(tools.iter().map(|t| format!("mcp({SERVER_NAME}/{t})")));
+    }
+    if let Some(dir) = &spec.attachments_dir {
+        // Attachments live in Neuron's data dir (outside the project workspace): pre-approve read-only access
+        // so `agy` can inspect pasted/attached files even when interactive approvals aren't available.
+        allow.push(read_file_dir_rule(dir));
     }
     if !allow.is_empty() {
         let settings = json!({ "permissions": { "allow": allow } });
@@ -159,6 +176,7 @@ mod tests {
             append_system_prompt: None,
             mcp: None,
             remote_mcp: None,
+            attachments_dir: Some(PathBuf::from(r"C:\Users\alice\AppData\Roaming\dev.neuron.app\attachments")),
             generic: None,
         };
         let args = build_args(&spec);
@@ -168,8 +186,14 @@ mod tests {
         assert!(joined.contains("--model gemini-4-neon-high"));
         assert!(joined.contains("--effort max"));
         assert!(joined.contains("--conversation conv-1"));
+        assert!(joined.contains("read_file(C:/Users/alice/AppData/Roaming/dev.neuron.app/attachments/)"));
         assert_eq!(&args[args.len() - 2..], ["-p".to_string(), String::new()]);
         assert!(matches!(encode(&SessionCommand::Interrupt), Delivery::Kill));
+        assert_eq!(read_file_dir_rule(Path::new(r"\\?\C:\data\attachments")), "read_file(C:/data/attachments/)");
+        assert_eq!(
+            read_file_dir_rule(Path::new("/home/alice/.local/share/neuron/attachments/")),
+            "read_file(/home/alice/.local/share/neuron/attachments/)"
+        );
     }
 
     #[test]
@@ -185,6 +209,7 @@ mod tests {
             append_system_prompt: None,
             mcp: None,
             remote_mcp: Some(remote.clone()),
+            attachments_dir: None,
             generic: None,
         };
         let args = build_args(&spec);
