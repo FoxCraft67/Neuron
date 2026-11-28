@@ -81,11 +81,7 @@ fn open_target(target: &std::ffi::OsStr) -> std::io::Result<()> {
             if hr >= 0 {
                 CoUninitialize();
             }
-            if res > 32 {
-                Ok(())
-            } else {
-                Err(std::io::Error::other(format!("ShellExecuteW failed (code {res})")))
-            }
+            if res > 32 { Ok(()) } else { Err(std::io::Error::other(format!("ShellExecuteW failed (code {res})"))) }
         }
     })
     .join()
