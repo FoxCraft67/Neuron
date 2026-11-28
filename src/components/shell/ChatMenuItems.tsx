@@ -91,7 +91,8 @@ export function ChatMenuItems({ kind, chat, onRename }: ChatMenuItemsProps) {
   const pinned = (live ? live.pinnedAt : chat.pinnedAt) !== null;
   const archived = (live ? live.archivedAt : chat.archivedAt) !== null;
   const currentProjectId = live ? live.projectId : chat.projectId;
-  const workspace = live ? live.workspace : chat.workspace;
+  // `?? null`: a chat from a host running an older Neuron may have no `workspace` field at all.
+  const workspace = (live ? live.workspace : chat.workspace) ?? null;
   const cwd = live ? live.cwd : chat.cwd;
   const device = deviceOfThread(chat.id) ?? deviceOfProject(currentProjectId);
   const localFolderPath =

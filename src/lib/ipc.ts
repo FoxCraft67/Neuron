@@ -151,10 +151,23 @@ async function fromHosts<T>(
   return answers.filter((a): a is [string, T] => a !== null);
 }
 
+/**
+ * A host running an older Neuron omits fields added since (`workspace`): fill them with their "absent" value so
+ * the UI can rely on the generated types (`null`, never `undefined`).
+ */
+function normalizeThread(t: ThreadSummary): ThreadSummary {
+  return t.workspace === undefined ? { ...t, workspace: null } : t;
+}
+
+/** `call` for a command answering one chat (normalized, see `normalizeThread`). */
+async function callThread(device: string | null, cmd: string, args: Record<string, unknown>): Promise<ThreadSummary> {
+  return normalizeThread(await call<ThreadSummary>(device, cmd, args));
+}
+
 async function remoteThreads(limit?: number): Promise<ThreadSummary[]> {
   const lists = await fromHosts(lastThreads, "list_threads", { limit });
   for (const [device, list] of lists) for (const t of list) rememberThread(device, t.id);
-  return lists.flatMap(([, list]) => list);
+  return lists.flatMap(([, list]) => list.map(normalizeThread));
 }
 
 async function remoteProjects(): Promise<ProjectSummary[]> {
@@ -242,13 +255,13 @@ export const ipc = {
     const merged = [...local, ...remote].sort(byRecent);
     return limit === undefined ? merged : merged.slice(0, limit);
   },
-  getThread: (id: string) => call<ThreadSummary>(deviceOfThread(id), "get_thread", { id }),
+  getThread: (id: string) => callThread(deviceOfThread(id), "get_thread", { id }),
 
   // Threads & chat
   /** On this device, or on `device` (a project's chats are created on the project's device). */
   createThread: async (input: NewThreadInput, device: string | null = deviceOfProject(input.projectId)) => {
     const attachments = await toDevice(device, input.attachments);
-    const chat = await call<ThreadSummary>(device, "create_thread", { input: { ...input, attachments } });
+    const chat = await callThread(device, "create_thread", { input: { ...input, attachments } });
     rememberThread(device, chat.id);
     return chat;
   },
@@ -291,13 +304,13 @@ export const ipc = {
   renameThread: (threadId: string, title: string) =>
     call<void>(deviceOfThread(threadId), "rename_thread", { threadId, title }),
   deleteThread: (threadId: string) => call<void>(deviceOfThread(threadId), "delete_thread", { threadId }),
-  restoreThread: (threadId: string) => call<ThreadSummary>(deviceOfThread(threadId), "restore_thread", { threadId }),
+  restoreThread: (threadId: string) => callThread(deviceOfThread(threadId), "restore_thread", { threadId }),
   setThreadPinned: (threadId: string, pinned: boolean) =>
-    call<ThreadSummary>(deviceOfThread(threadId), "set_thread_pinned", { threadId, pinned }),
+    callThread(deviceOfThread(threadId), "set_thread_pinned", { threadId, pinned }),
   setThreadArchived: (threadId: string, archived: boolean) =>
-    call<ThreadSummary>(deviceOfThread(threadId), "set_thread_archived", { threadId, archived }),
+    callThread(deviceOfThread(threadId), "set_thread_archived", { threadId, archived }),
   moveThread: (threadId: string, projectId: string | null) =>
-    call<ThreadSummary>(deviceOfThread(threadId), "move_thread", { threadId, projectId }),
+    callThread(deviceOfThread(threadId), "move_thread", { threadId, projectId }),
   /** Full-text search across chat messages of this device and every connected device. */
   searchMessages: async (query: string, limit?: number): Promise<MessageHit[]> => {
     if (!query.trim()) return [];
@@ -337,7 +350,7 @@ export const ipc = {
   /** Folder a chat without project starts in, on this device or on `device`. */
   defaultCwd: (device: string | null = null) => call<string>(device, "default_cwd"),
   updateThreadSettings: (threadId: string, settings: ThreadSettingsInput) =>
-    call<ThreadSummary>(deviceOfThread(threadId), "update_thread_settings", { threadId, settings }),
+    callThread(deviceOfThread(threadId), "update_thread_settings", { threadId, settings }),
   /** Registers an existing folder of this device (or of `device`) as a project; that device's project list. */
   createProject: async (path: string, name?: string, device: string | null = null): Promise<ProjectSummary[]> => {
     const list = await call<ProjectSummary[]>(device, "create_project", { path, name: name ?? null });
