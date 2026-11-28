@@ -24,5 +24,9 @@ fn main() {
     if let Some(code) = neuron_lib::cli::entry_from_args() {
         std::process::exit(code);
     }
+    // Linux over SSH / headless server: a clear message instead of GTK's panic.
+    if let Some(code) = neuron_lib::cli::no_display_exit() {
+        std::process::exit(code);
+    }
     neuron_lib::run()
 }

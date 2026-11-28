@@ -63,6 +63,40 @@ pub fn entry_from_args() -> Option<i32> {
     Some(code)
 }
 
+/// Linux without a graphical session (SSH on a server): GTK would panic on start ("Failed to initialize GTK").
+/// Explains what to run instead; `None` when the window can open.
+pub fn no_display_exit() -> Option<i32> {
+    if !cfg!(target_os = "linux") || has_display(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty())) {
+        return None;
+    }
+    if let Ok(paths) = AppPaths::resolve() {
+        set_language(&paths);
+    }
+    eprintln!(
+        "{}",
+        crate::tr!(
+            "neuron : pas de session graphique (ni DISPLAY ni WAYLAND_DISPLAY), la fenêtre ne peut pas s'ouvrir ici.
+Sur un serveur :
+  neuron service install            # tourne en arrière-plan, démarre avec la machine (ou : neuron serve)
+  neuron remote enable --internet   # accessible depuis tes autres appareils
+  neuron remote code                # code / invitation à saisir sur ton PC
+Toutes les commandes : neuron help",
+            "neuron: no graphical session (neither DISPLAY nor WAYLAND_DISPLAY), the window cannot open here.
+On a server:
+  neuron service install            # runs in the background, starts with the machine (or: neuron serve)
+  neuron remote enable --internet   # reachable from your other devices
+  neuron remote code                # code / invitation to enter on your PC
+All commands: neuron help"
+        )
+    );
+    Some(1)
+}
+
+/// A display GTK can reach: X11, Wayland, or a backend forced by the user (`GDK_BACKEND=broadway`…).
+fn has_display(set: impl Fn(&str) -> bool) -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY", "GDK_BACKEND"].iter().any(|name| set(name))
+}
+
 /// Prints an error, with what to do when no instance runs.
 fn report(err: &AppError) {
     eprintln!("neuron: {}", err.plain_message());
@@ -118,4 +152,18 @@ mod console {
 
     #[cfg(not(windows))]
     pub fn attach() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_display;
+
+    #[test]
+    fn display_detection() {
+        assert!(!has_display(|_| false));
+        assert!(has_display(|name| name == "DISPLAY"));
+        assert!(has_display(|name| name == "WAYLAND_DISPLAY"));
+        assert!(has_display(|name| name == "GDK_BACKEND"));
+        assert!(!has_display(|name| name == "SSH_CONNECTION"));
+    }
 }
