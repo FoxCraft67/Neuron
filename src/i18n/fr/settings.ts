@@ -100,6 +100,8 @@ const settings = {
   notifFinished: "Fin de réponse",
   notifFinishedDescription: "Un agent a terminé sa réponse",
   notifErrorDescription: "Un chat s'est arrêté sur une erreur",
+  notifRemoteDevices: "Autres appareils",
+  notifRemoteDevicesDescription: "Alerter aussi pour les chats lancés sur les autres appareils connectés",
   notifTestBody: "Les notifications fonctionnent.",
   notifSent: "Notification envoyée",
 

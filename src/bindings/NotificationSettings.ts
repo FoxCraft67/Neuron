@@ -11,4 +11,8 @@ onPermission: boolean,
 /**
  * A turn finished.
  */
-onFinished: boolean, onError: boolean, };
+onFinished: boolean, onError: boolean, 
+/**
+ * Also notify for chats running on other connected devices.
+ */
+remoteDevices: boolean, };

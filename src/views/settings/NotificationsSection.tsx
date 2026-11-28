@@ -63,7 +63,7 @@ export function NotificationsSection({ settings }: NotificationsSectionProps) {
   };
 
   const handleToggleFlag = (
-    key: "onPermission" | "onFinished" | "onError",
+    key: "onPermission" | "onFinished" | "onError" | "remoteDevices",
     value: boolean,
   ) => {
     void patch((current) => ({
@@ -185,6 +185,24 @@ export function NotificationsSection({ settings }: NotificationsSectionProps) {
             }
           />
         </div>
+
+        <Separator />
+
+        <SettingRow
+          id="notif-remote-devices"
+          label={t("settings.notifRemoteDevices")}
+          description={t("settings.notifRemoteDevicesDescription")}
+          disabled={!notif.enabled}
+          control={
+            <SettingSwitch
+              id="notif-remote-devices"
+              checked={notif.remoteDevices}
+              disabled={!notif.enabled}
+              onCheckedChange={(checked) => handleToggleFlag("remoteDevices", checked)}
+              aria-describedby="notif-remote-devices-desc"
+            />
+          }
+        />
 
         <Separator />
 

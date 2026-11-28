@@ -103,11 +103,13 @@ pub struct NotificationSettings {
     /// A turn finished.
     pub on_finished: bool,
     pub on_error: bool,
+    /// Also notify for chats running on other connected devices.
+    pub remote_devices: bool,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { enabled: true, on_permission: true, on_finished: true, on_error: true }
+        Self { enabled: true, on_permission: true, on_finished: true, on_error: true, remote_devices: false }
     }
 }
 
@@ -219,11 +221,24 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.call(|c| {
             assert_eq!(load(c)?, AppSettings::default());
+            assert!(!AppSettings::default().notifications.remote_devices);
             // Partial/old documents fill the gaps with defaults.
             settings::set(c, KEY, &serde_json::json!({ "idleShutdownMinutes": 5 }))?;
             let s = load(c)?;
             assert_eq!(s.idle_shutdown_minutes, 5);
-            assert!(s.notifications.enabled && s.context.inject_memory);
+            assert!(s.notifications.enabled && !s.notifications.remote_devices && s.context.inject_memory);
+
+            // Legacy notification settings without `remoteDevices` keep remote notifications off by default.
+            settings::set(
+                c,
+                KEY,
+                &serde_json::json!({
+                    "notifications": { "enabled": true, "onPermission": true, "onFinished": true, "onError": true }
+                }),
+            )?;
+            let legacy = load(c)?;
+            assert!(legacy.notifications.enabled);
+            assert!(!legacy.notifications.remote_devices);
 
             let mut next = s.clone();
             next.generic_clis = vec![

@@ -1,8 +1,10 @@
 import { STATUS } from "@/lib/status";
 import { useEffect } from "react";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
+import type { NotificationSettings } from "@/bindings/NotificationSettings";
 import type { TurnOutcome } from "@/bindings/TurnOutcome";
 import { type MessageKey, t } from "@/i18n";
+import { deviceOfThread } from "@/lib/deviceRouting";
 import { events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
 import { useActivity } from "@/stores/activity";
 import { useChat } from "@/stores/chat";
@@ -55,17 +57,35 @@ function notificationText(threadId: string, why: Attention, detail: string | nul
 /** Last status notified per chat: one notification per transition. */
 const notified = new Map<string, Attention>();
 
+function wantsAlert(why: Attention, prefs: NotificationSettings): boolean {
+  return why === "done" ? prefs.onFinished : why === "approval" ? prefs.onPermission : prefs.onError;
+}
+
+/** Whether an in-app toast should be raised for `threadId` (local chats always; remote chats only if enabled). */
+function shouldToast(threadId: string, why: Attention): boolean {
+  if (deviceOfThread(threadId) === null) return true;
+  const prefs = useSettings.getState().settings?.notifications;
+  return Boolean(prefs?.enabled && prefs.remoteDevices && wantsAlert(why, prefs));
+}
+
 /** Native notification while the Neuron window is in the background (per Paramètres › Notifications). */
 function maybeNotify(threadId: string, why: Attention | null, detail: string | null = null): void {
   if (!why) {
     notified.delete(threadId);
     return;
   }
-  if (notified.get(threadId) === why || document.hasFocus()) return;
+  const isRemote = deviceOfThread(threadId) !== null;
   const prefs = useSettings.getState().settings?.notifications;
-  if (!prefs?.enabled) return;
-  const wanted = why === "done" ? prefs.onFinished : why === "approval" ? prefs.onPermission : prefs.onError;
-  if (!wanted) return;
+  if (
+    notified.get(threadId) === why ||
+    document.hasFocus() ||
+    !prefs?.enabled ||
+    (isRemote && !prefs.remoteDevices) ||
+    !wantsAlert(why, prefs)
+  ) {
+    if (why !== "approval") summaries.delete(threadId);
+    return;
+  }
   notified.set(threadId, why);
   const { title, body } = notificationText(threadId, why, detail);
   void notify.ensurePermission().then((ok) => {
@@ -138,7 +158,7 @@ export function useAgentEventBridge(): void {
         const statusAfter = useLive.getState().threads[envelope.threadId]?.status;
 
         const after = useLive.getState().attention[envelope.threadId];
-        if (after && after !== before) {
+        if (after && after !== before && shouldToast(envelope.threadId, after)) {
           const thread = useLive.getState().threads[envelope.threadId];
           const meta = ATTENTION_TOAST[after];
           const title = t(meta.title);

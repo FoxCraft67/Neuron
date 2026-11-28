@@ -99,6 +99,8 @@ const settings: Translation<typeof fr> = {
   notifFinished: "Response finished",
   notifFinishedDescription: "An agent finished its response",
   notifErrorDescription: "A chat stopped on an error",
+  notifRemoteDevices: "Other devices",
+  notifRemoteDevicesDescription: "Also alert for chats running on other connected devices",
   notifTestBody: "Notifications are working.",
   notifSent: "Notification sent",
 
