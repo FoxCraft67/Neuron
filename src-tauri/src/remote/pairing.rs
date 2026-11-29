@@ -2,6 +2,8 @@
 //! ids (themselves authenticated by QUIC/TLS), then confirmed both ways: a wrong code never pairs, and a device
 //! that listens or impersonates the host can test at most one guess per attempt (no offline brute force).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use ts_rs::TS;
@@ -10,8 +12,10 @@ use crate::error::{AppError, AppResult};
 
 /// How long a code stays valid.
 pub const CODE_TTL_MS: i64 = 2 * 60 * 1000;
-/// Wrong codes tolerated before the pairing window closes.
+/// Attempts tolerated before the pairing window closes.
 pub const MAX_ATTEMPTS: u8 = 3;
+
+static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The pairing window opened on the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -25,8 +29,14 @@ pub struct PairingCode {
 
 #[derive(Debug, Clone)]
 pub struct PairingWindow {
+    /// Monotonic id distinguishing this window from cancelled or reopened ones.
+    pub id: u64,
     pub code: PairingCode,
-    pub failures: u8,
+    /// Attempts already started on this window (counted before replying so disconnecting mid-exchange cannot
+    /// bypass [`MAX_ATTEMPTS`]).
+    pub attempts: u8,
+    /// Pairing exchanges currently in progress on this window.
+    pub in_flight: u8,
     /// Opened while this device is reachable from the internet: a device outside the local network may pair (with
     /// the invitation). Otherwise pairing stays a local-network gesture.
     pub internet: bool,
@@ -34,11 +44,23 @@ pub struct PairingWindow {
 
 impl PairingWindow {
     pub fn open(now: i64, internet: bool) -> Self {
-        Self { code: PairingCode { code: new_code(), expires_at: now + CODE_TTL_MS }, failures: 0, internet }
+        Self {
+            id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),
+            code: PairingCode { code: new_code(), expires_at: now + CODE_TTL_MS },
+            attempts: 0,
+            in_flight: 0,
+            internet,
+        }
     }
 
+    /// Whether a new attempt may still be started on this window.
     pub fn is_open(&self, now: i64) -> bool {
-        now < self.code.expires_at && self.failures < MAX_ATTEMPTS
+        now < self.code.expires_at && self.attempts < MAX_ATTEMPTS
+    }
+
+    /// Whether an already-started attempt may still complete on this window.
+    pub fn can_complete(&self, now: i64) -> bool {
+        now < self.code.expires_at && self.in_flight > 0
     }
 }
 
@@ -212,7 +234,7 @@ mod tests {
         assert_eq!(w.code.code.len(), 6);
         assert!(w.code.code.chars().all(|c| c.is_ascii_digit()));
         assert!(w.is_open(1000) && !w.is_open(1000 + CODE_TTL_MS));
-        let closed = PairingWindow { failures: MAX_ATTEMPTS, ..w };
+        let closed = PairingWindow { attempts: MAX_ATTEMPTS, ..w };
         assert!(!closed.is_open(1000));
     }
 }

@@ -23,8 +23,8 @@ use ts_rs::TS;
 use super::mdns::{DiscoveryEvent, MdnsLookup};
 use super::pairing::{Exchange, PairingCode, PairingWindow, Role, wrong_code};
 use super::protocol::{
-    MAX_MESSAGE, PAIR_ALPN, PairConfirm, PairHello, PairOutcome, PairReply, RPC_ALPN, RpcRequest, RpcResponse,
-    WireEvent, net_err, read_frame, write_frame,
+    MAX_MESSAGE, MAX_PAIR_MESSAGE, PAIR_ALPN, PairConfirm, PairHello, PairOutcome, PairReply, RPC_ALPN, RpcRequest,
+    RpcResponse, WireEvent, net_err, read_frame, read_frame_bounded, write_frame,
 };
 use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
@@ -38,6 +38,8 @@ const MDNS_SERVICE: &str = "neuron";
 /// Falls back to an ephemeral OS port if already in use.
 pub const DEFAULT_HOST_PORT: u16 = 47831;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Bound for a full pairing handshake (two small JSON round-trips).
+const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
 /// A request may start a CLI (`agent_access`, `list_models`): generous.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// Sent to a client whose event stream fell behind: it reloads its lists instead of trusting partial updates.
@@ -326,9 +328,17 @@ impl Node {
 
     /// Invitation of the open pairing window, when a device outside the local network may use it.
     pub fn invite(&self) -> Option<String> {
-        let code = self.pairing()?;
-        let internet = lock(&self.pairing).as_ref().is_some_and(|w| w.internet);
-        internet.then(|| super::pairing::invite(&self.id().to_string(), &code.code))
+        let mut guard = lock(&self.pairing);
+        match guard.as_ref() {
+            Some(w) if w.is_open(now_ms()) => {
+                w.internet.then(|| super::pairing::invite(&self.id().to_string(), &w.code.code))
+            }
+            Some(w) if w.in_flight == 0 => {
+                *guard = None;
+                None
+            }
+            _ => None,
+        }
     }
 
     /// The open pairing code, if any.
@@ -336,25 +346,38 @@ impl Node {
         let mut guard = lock(&self.pairing);
         match guard.as_ref() {
             Some(w) if w.is_open(now_ms()) => Some(w.code.clone()),
-            Some(_) => {
+            Some(w) if w.in_flight == 0 => {
                 *guard = None;
                 None
             }
-            None => None,
+            _ => None,
         }
     }
 
-    fn pairing_failed(&self) {
-        {
+    /// Atomically reserves one attempt slot on the active pairing window before the host sends any SPAKE2 reply.
+    /// Returns `None` if no open window allows this peer.
+    fn begin_pairing_attempt(&self, local: bool) -> Option<PairingAttempt<'_>> {
+        let (window_id, code, exhausted) = {
             let mut guard = lock(&self.pairing);
-            if let Some(w) = guard.as_mut() {
-                w.failures += 1;
-                if !w.is_open(now_ms()) {
+            let now = now_ms();
+            let window = guard.as_mut()?;
+            if !window.is_open(now) {
+                if window.in_flight == 0 {
                     *guard = None;
                 }
+                return None;
             }
+            if !pairing_allowed(local, window.internet) {
+                return None;
+            }
+            window.attempts += 1;
+            window.in_flight += 1;
+            (window.id, window.code.code.clone(), !window.is_open(now))
+        };
+        if exhausted {
+            self.backend.changed();
         }
-        self.backend.changed();
+        Some(PairingAttempt { node: self, window_id, code, completed: false })
     }
 
     // --- Host side: serving paired clients ---
@@ -378,45 +401,54 @@ impl Node {
 
     async fn serve_pairing(self: Arc<Self>, conn: Connection) {
         let peer = conn.remote_id();
+        let local = is_local_connection(&conn);
         // Pairing stays a local-network gesture, unless the window was opened in internet mode (invitation).
         let window_internet = lock(&self.pairing).as_ref().is_some_and(|w| w.internet && w.is_open(now_ms()));
-        if !pairing_allowed(is_local_connection(&conn), window_internet) {
+        if !pairing_allowed(local, window_internet) {
             tracing::warn!(peer = %peer.fmt_short(), "remote: pairing refused, not from the local network");
             conn.close(4u32.into(), b"pairing is local only");
             return;
         }
-        let Ok((mut send, mut recv)) = conn.accept_bi().await else { return };
-        if let Err(err) = self.pairing_exchange(peer, &mut send, &mut recv).await {
-            tracing::info!(%err, peer = %peer.fmt_short(), "remote: pairing failed");
+        let run = async {
+            let Ok((mut send, mut recv)) = conn.accept_bi().await else { return };
+            if let Err(err) = self.pairing_exchange(peer, local, &mut send, &mut recv).await {
+                tracing::info!(%err, peer = %peer.fmt_short(), "remote: pairing failed");
+            }
+            let _ = send.finish();
+        };
+        if tokio::time::timeout(PAIR_TIMEOUT, run).await.is_err() {
+            tracing::info!(peer = %peer.fmt_short(), "remote: pairing timed out");
+            conn.close(5u32.into(), b"pairing timeout");
+            return;
         }
-        let _ = send.finish();
         // Let the client read the outcome before the connection goes away.
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
     }
 
-    async fn pairing_exchange(&self, peer: EndpointId, send: &mut SendStream, recv: &mut RecvStream) -> AppResult<()> {
-        let hello: PairHello = read_frame(recv).await?;
-        let Some(code) = self.pairing() else {
+    async fn pairing_exchange(
+        &self,
+        peer: EndpointId,
+        local: bool,
+        send: &mut SendStream,
+        recv: &mut RecvStream,
+    ) -> AppResult<()> {
+        let hello: PairHello = read_frame_bounded(recv, MAX_PAIR_MESSAGE).await?;
+        let Some(mut attempt) = self.begin_pairing_attempt(local) else {
             let reason =
                 crate::tr!("aucun appairage en cours sur cet appareil", "no pairing in progress on that device");
             return write_frame(send, &PairReply::Refused { reason }).await;
         };
-        let (exchange, message) = Exchange::start(Role::Host, &code.code, *peer.as_bytes(), *self.id().as_bytes());
+        let (exchange, message) = Exchange::start(Role::Host, &attempt.code, *peer.as_bytes(), *self.id().as_bytes());
         let keys = match exchange.finish(&hello.spake) {
             Ok(keys) => keys,
-            Err(_) => {
-                self.pairing_failed();
-                return write_frame(send, &PairReply::Refused { reason: wrong_code() }).await;
-            }
+            Err(_) => return write_frame(send, &PairReply::Refused { reason: wrong_code() }).await,
         };
         let reply = PairReply::Continue { name: self.name.clone(), spake: message, confirm: keys.own_confirmation() };
         write_frame(send, &reply).await?;
-        let confirm: PairConfirm = read_frame(recv).await?;
-        if !keys.verify(&confirm.confirm) {
-            self.pairing_failed();
+        let confirm: PairConfirm = read_frame_bounded(recv, MAX_PAIR_MESSAGE).await?;
+        if !keys.verify(&confirm.confirm) || !attempt.complete() {
             return write_frame(send, &PairOutcome { ok: false, reason: Some(wrong_code()) }).await;
         }
-        *lock(&self.pairing) = None;
         self.backend.client_paired(peer.to_string(), clean_name(&hello.name)).await?;
         tracing::info!(peer = %peer.fmt_short(), "remote: device paired");
         self.backend.changed();
@@ -631,26 +663,35 @@ impl Node {
             .await
             .map_err(|_| AppError::Other(crate::tr!("appareil injoignable", "device unreachable")))?
             .map_err(net_err)?;
-        let result = async {
+        let exchange = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(net_err)?;
             let (exchange, message) = Exchange::start(Role::Client, code, *self.id().as_bytes(), *id.as_bytes());
             write_frame(&mut send, &PairHello { name: self.name.clone(), spake: message }).await?;
-            let (name, spake, confirm) = match read_frame::<PairReply>(&mut recv).await? {
+            let (name, spake, confirm) = match read_frame_bounded::<PairReply>(&mut recv, MAX_PAIR_MESSAGE).await? {
                 PairReply::Refused { reason } => return Err(AppError::Invalid(reason)),
                 PairReply::Continue { name, spake, confirm } => (name, spake, confirm),
             };
             let keys = exchange.finish(&spake)?;
-            // Wrong code: still answer, so the host counts the failed attempt.
-            let ours = if keys.verify(&confirm) { keys.own_confirmation() } else { Vec::new() };
+            let host_confirmed = keys.verify(&confirm);
+            // Wrong code: still send an empty confirmation so older hosts count the failed attempt,
+            // but never accept a host that failed to prove knowledge of the code.
+            let ours = if host_confirmed { keys.own_confirmation() } else { Vec::new() };
             write_frame(&mut send, &PairConfirm { confirm: ours }).await?;
-            let outcome: PairOutcome = read_frame(&mut recv).await?;
             let _ = send.finish();
+            if !host_confirmed {
+                let _ = read_frame_bounded::<PairOutcome>(&mut recv, MAX_PAIR_MESSAGE).await;
+                return Err(AppError::Invalid(wrong_code()));
+            }
+            let outcome: PairOutcome = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await?;
             if !outcome.ok {
                 return Err(AppError::Invalid(outcome.reason.unwrap_or_else(wrong_code)));
             }
             Ok(clean_name(&name))
-        }
-        .await;
+        };
+        let result = tokio::time::timeout(PAIR_TIMEOUT, exchange)
+            .await
+            .map_err(|_| AppError::Other(crate::tr!("l'appareil n'a pas répondu", "the device did not answer")))
+            .and_then(|r| r);
         conn.close(0u32.into(), b"done");
         let name = result?;
         self.backend.host_paired(host.to_string(), name.clone()).await?;
@@ -667,6 +708,49 @@ impl Node {
             lookup.clear();
         }
         self.endpoint.close().await;
+    }
+}
+
+/// RAII guard for one in-flight pairing attempt on a [`PairingWindow`].
+///
+/// The attempt slot is already consumed before the host replies; dropping without [`Self::complete`] (error,
+/// wrong confirmation, disconnect or timeout) releases `in_flight` and clears the window if no attempts remain.
+struct PairingAttempt<'a> {
+    node: &'a Node,
+    window_id: u64,
+    code: String,
+    completed: bool,
+}
+
+impl PairingAttempt<'_> {
+    /// Atomically consumes the pairing window on success. Returns `false` if the window expired, was cancelled,
+    /// or was already claimed by another concurrent attempt.
+    fn complete(&mut self) -> bool {
+        let mut guard = lock(&self.node.pairing);
+        let ok = guard.as_ref().is_some_and(|w| w.id == self.window_id && w.can_complete(now_ms()));
+        if ok {
+            *guard = None;
+            self.completed = true;
+        }
+        ok
+    }
+}
+
+impl Drop for PairingAttempt<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        {
+            let mut guard = lock(&self.node.pairing);
+            if let Some(w) = guard.as_mut().filter(|w| w.id == self.window_id) {
+                w.in_flight = w.in_flight.saturating_sub(1);
+                if !w.is_open(now_ms()) && w.in_flight == 0 {
+                    *guard = None;
+                }
+            }
+        }
+        self.node.backend.changed();
     }
 }
 
@@ -885,6 +969,175 @@ mod tests {
         assert!(host.pairing().is_none());
         assert!(client.pair(&host_id, &code.code).await.is_err(), "the right code no longer works");
         client.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn third_attempt_with_right_code_still_succeeds() {
+        let (host, host_backend, _) = node("PC", true).await;
+        let (client, client_backend, _) = node("Portable", false).await;
+        client.add_addr(host.addr());
+        let host_id = host.id().to_string();
+        let client_id = client.id().to_string();
+        let code = host.open_pairing().unwrap();
+        let wrong = if code.code == "000000" { "111111" } else { "000000" };
+        for _ in 0..2 {
+            assert!(client.pair(&host_id, wrong).await.is_err());
+        }
+        assert!(host.pairing().is_some(), "two failures leave one last attempt");
+        assert_eq!(client.pair(&host_id, &code.code).await.unwrap(), "PC");
+        assert!(host.pairing().is_none());
+        assert_eq!(lock(&host_backend.clients).get(&client_id), Some(&AccessLevel::Full));
+        assert_eq!(lock(&client_backend.hosts).get(&host_id).map(String::as_str), Some("PC"));
+        client.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn disconnecting_after_reply_counts_against_max_attempts() {
+        let (host, _, _) = node("PC", true).await;
+        let (client, _, _) = node("Portable", false).await;
+        client.add_addr(host.addr());
+        let host_id = host.id();
+        let code = host.open_pairing().unwrap();
+        let wrong = if code.code == "000000" { "111111" } else { "000000" };
+
+        // Simulate an attacker that checks the host's confirmation locally and drops the connection without
+        // sending `PairConfirm`: each oracle reply must still consume one attempt.
+        for attempt in 0..super::super::pairing::MAX_ATTEMPTS {
+            let conn = client.endpoint.connect(host_id, PAIR_ALPN).await.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            let (_exchange, msg) = Exchange::start(Role::Client, wrong, *client.id().as_bytes(), *host_id.as_bytes());
+            write_frame(&mut send, &PairHello { name: "Attacker".into(), spake: msg }).await.unwrap();
+            let reply: PairReply = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
+            assert!(matches!(reply, PairReply::Continue { .. }), "attempt {attempt} should receive Continue");
+            conn.close(0u32.into(), b"abort before confirm");
+        }
+
+        // Wait briefly for the last server task to observe the close and drop its guard.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(host.pairing().is_none(), "aborted attempts must close the window");
+        assert!(
+            client.pair(&host_id.to_string(), &code.code).await.is_err(),
+            "the right code must no longer work after MAX_ATTEMPTS aborted exchanges"
+        );
+        client.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn parallel_pairing_attempts_never_exceed_max_attempts() {
+        let (host, _, _) = node("PC", true).await;
+        let (client, _, _) = node("Portable", false).await;
+        client.add_addr(host.addr());
+        let host_id = host.id();
+        let code = host.open_pairing().unwrap();
+        let wrong = if code.code == "000000" { "111111" } else { "000000" };
+
+        let mut tasks = Vec::new();
+        for _ in 0..12 {
+            let endpoint = client.endpoint.clone();
+            let client_id = client.id();
+            let wrong = wrong.to_string();
+            tasks.push(tokio::spawn(async move {
+                let conn = endpoint.connect(host_id, PAIR_ALPN).await.unwrap();
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                let (_exchange, msg) =
+                    Exchange::start(Role::Client, &wrong, *client_id.as_bytes(), *host_id.as_bytes());
+                write_frame(&mut send, &PairHello { name: "Burst".into(), spake: msg }).await.unwrap();
+                let reply: PairReply = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
+                let got_oracle = matches!(reply, PairReply::Continue { .. });
+                conn.close(0u32.into(), b"done");
+                got_oracle
+            }));
+        }
+
+        let mut oracles = 0usize;
+        for task in tasks {
+            if task.await.unwrap() {
+                oracles += 1;
+            }
+        }
+        assert_eq!(oracles, usize::from(super::super::pairing::MAX_ATTEMPTS));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(host.pairing().is_none());
+        assert!(client.pair(&host_id.to_string(), &code.code).await.is_err());
+        client.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn rogue_host_cannot_pair_without_knowing_the_code() {
+        let rogue_endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .secret_key(SecretKey::generate())
+            .alpns(vec![PAIR_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let rogue_id = rogue_endpoint.id();
+        let rogue_addr = rogue_endpoint.addr();
+
+        let rogue_server = tokio::spawn({
+            let endpoint = rogue_endpoint.clone();
+            async move {
+                let incoming = endpoint.accept().await.unwrap();
+                let conn = incoming.await.unwrap();
+                let peer = conn.remote_id();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let hello: PairHello = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
+                // Rogue host does not know the client's code ("123456"): runs SPAKE2 with a wrong guess,
+                // sends an invalid confirmation, and lies with `PairOutcome { ok: true }`.
+                let (exchange, msg) = Exchange::start(Role::Host, "999999", *peer.as_bytes(), *rogue_id.as_bytes());
+                let keys = exchange.finish(&hello.spake).unwrap();
+                write_frame(
+                    &mut send,
+                    &PairReply::Continue {
+                        name: "Fake PC".into(),
+                        spake: msg,
+                        confirm: keys.own_confirmation(),
+                    },
+                )
+                .await
+                .unwrap();
+                let _confirm: PairConfirm = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
+                write_frame(&mut send, &PairOutcome { ok: true, reason: None }).await.unwrap();
+                let _ = send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            }
+        });
+
+        let (client, client_backend, _) = node("Portable", false).await;
+        client.add_addr(rogue_addr);
+        let result = client.pair(&rogue_id.to_string(), "123456").await;
+        assert!(result.is_err(), "client must reject a host whose key confirmation failed");
+        assert!(
+            !lock(&client_backend.hosts).contains_key(&rogue_id.to_string()),
+            "rogue host must never be persisted as paired"
+        );
+
+        let _ = rogue_server.await;
+        client.shutdown().await;
+        rogue_endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_valid_clients_pair_at_most_one_device() {
+        let (host, host_backend, _) = node("PC", true).await;
+        let (client_a, _, _) = node("Laptop A", false).await;
+        let (client_b, _, _) = node("Laptop B", false).await;
+        client_a.add_addr(host.addr());
+        client_b.add_addr(host.addr());
+        let host_id = host.id().to_string();
+        let code = host.open_pairing().unwrap();
+
+        let (res_a, res_b) = tokio::join!(client_a.pair(&host_id, &code.code), client_b.pair(&host_id, &code.code));
+        assert_eq!(usize::from(res_a.is_ok()) + usize::from(res_b.is_ok()), 1);
+        assert_eq!(lock(&host_backend.clients).len(), 1);
+        assert!(host.pairing().is_none());
+
+        client_a.shutdown().await;
+        client_b.shutdown().await;
         host.shutdown().await;
     }
 

@@ -17,6 +17,8 @@ pub const RPC_ALPN: &[u8] = b"neuron/rpc/1";
 
 /// Largest request / response / event accepted (chat histories with pasted images can be big).
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+/// Largest frame accepted on the unauthenticated pairing stream (hello / reply / confirm / outcome).
+pub const MAX_PAIR_MESSAGE: usize = 8 * 1024;
 
 /// Network / protocol failure as an [`AppError`] (shown to the user as is).
 pub fn net_err(err: impl std::fmt::Display) -> AppError {
@@ -120,17 +122,22 @@ pub async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> AppR
     Ok(())
 }
 
-/// Reads one length-prefixed JSON frame.
-pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> AppResult<T> {
+/// Reads one length-prefixed JSON frame bounded to `max_len` bytes.
+pub async fn read_frame_bounded<T: DeserializeOwned>(recv: &mut RecvStream, max_len: usize) -> AppResult<T> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len).await.map_err(net_err)?;
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_MESSAGE {
+    if len > max_len {
         return Err(AppError::Invalid(format!("frame too large ({len} bytes)")));
     }
     let mut buf = vec![0u8; len];
     recv.read_exact(&mut buf).await.map_err(net_err)?;
     Ok(serde_json::from_slice(&buf)?)
+}
+
+/// Reads one length-prefixed JSON frame.
+pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> AppResult<T> {
+    read_frame_bounded(recv, MAX_MESSAGE).await
 }
 
 #[cfg(test)]
