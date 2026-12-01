@@ -1,0 +1,100 @@
+# Phone app (mobile/): a signed APK for Android (arm64, the phones of the last ten years).
+# Run by hand (Actions → Android → Run workflow). The APK goes to the DRAFT release `android-preview`: drafts are only
+# visible to the repository's collaborators (the public, and the apps' update check, don't see them). Run artifacts
+# are avoided on purpose: in a public repository, any GitHub user can download them.
+# Signing secrets (Settings → Secrets → Actions), from a keystore made once with
+#   keytool -genkey -v -keystore neuron.jks -keyalg RSA -keysize 2048 -validity 10000 -alias neuron
+#   ANDROID_KEYSTORE_BASE64   base64 -w0 neuron.jks
+#   ANDROID_KEYSTORE_PASSWORD the keystore's password
+#   ANDROID_KEY_ALIAS         neuron
+#   ANDROID_KEY_PASSWORD      the key's password (often the same)
+# Keep the keystore: an APK signed with another key can't update the installed app.
+name: Android
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "platforms;android-35" "build-tools;35.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # The Android project is generated from mobile/src-tauri/tauri.conf.json (gen/android is not versioned yet).
+      - name: Android project
+        working-directory: mobile
+        run: npx tauri android init --ci
+
+      - name: Build
+        working-directory: mobile
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          unsigned=$(find mobile/src-tauri/gen/android/app/build/outputs/apk -name '*release-unsigned.apk' | head -n1)
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -p 4 "$unsigned" aligned.apk
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::no signing secrets: the APK is unsigned (it can't be installed)"
+            cp aligned.apk "Neuron_${version}_android-unsigned.apk"
+            exit 0
+          fi
+          echo "$KEYSTORE" | base64 -d > neuron.jks
+          "$tools/apksigner" sign --ks neuron.jks --ks-pass env:STORE_PASSWORD --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASSWORD --out "Neuron_${version}_android.apk" aligned.apk
+          "$tools/apksigner" verify "Neuron_${version}_android.apk"
+          rm neuron.jks
+
+      - name: Draft release android-preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=$(ls Neuron_*_android*.apk)
+          notes="Phone app built from ${GITHUB_SHA::7} ($(date -u +%F)). Draft: only visible to collaborators."
+          if gh release view android-preview >/dev/null 2>&1; then
+            gh release edit android-preview --draft=true --notes "$notes"
+            gh release upload android-preview "$apk" --clobber
+          else
+            gh release create android-preview "$apk" --draft --prerelease --target "$GITHUB_SHA" \
+              --title "Neuron Android (preview)" --notes "$notes"
+          fi
