@@ -1,7 +1,7 @@
 # Neuron — Arch Linux package built from the sources of this repository.
 # From a clone:  cd packaging/arch && makepkg -si
 pkgname=neuron
-pkgver=0.2.12
+pkgver=0.2.13
 pkgrel=1
 pkgdesc="Desktop cockpit for command-line AI agents (Claude Code, Codex, Antigravity)"
 arch=('x86_64' 'aarch64')
