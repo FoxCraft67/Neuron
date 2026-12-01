@@ -67,6 +67,19 @@ jobs:
       - name: Launcher icon
         run: cp -r mobile/src-tauri/android-icons/. mobile/src-tauri/gen/android/app/src/main/res/
 
+      # R8 (release `optimization`) strips classes the QR scanner's ML Kit / CameraX look up by reflection, and the
+      # plugin ships no keep rules: the scan crashed with a NullPointerException as the camera opened. The Java side
+      # is small next to the Rust library, so it is left as is.
+      - name: No R8 optimization
+        run: |
+          set -euo pipefail
+          gradle=mobile/src-tauri/gen/android/app/build.gradle.kts
+          sed -i 's/^\(\s*\)enable = true/\1enable = false/; s/isMinifyEnabled = true/isMinifyEnabled = false/' "$gradle"
+          if grep -nE 'enable = true|isMinifyEnabled = true' "$gradle"; then
+            echo "::error::R8 is still enabled in $gradle"
+            exit 1
+          fi
+
       - name: Build
         working-directory: mobile
         run: npx tauri android build --apk --target aarch64
