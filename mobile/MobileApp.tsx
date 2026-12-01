@@ -134,7 +134,12 @@ export function MobileApp() {
               <Suspense fallback={null}>
                 {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
                 {view.kind === "draft" && (
-                  <DraftChat key={`draft-${view.projectId ?? ""}`} projectId={view.projectId} agent={view.agent} />
+                  <DraftChat
+                    key={`draft-${view.projectId ?? view.device ?? ""}`}
+                    projectId={view.projectId}
+                    agent={view.agent}
+                    device={view.device}
+                  />
                 )}
                 {!inChat && tab === "chats" && <ChatsScreen onPair={() => setTab("devices")} />}
                 {!inChat && tab === "devices" && <DevicesScreen />}
@@ -143,6 +148,9 @@ export function MobileApp() {
             </div>
           </main>
         </ScrollRootContext.Provider>
+
+        {/* In a chat the tab bar is gone: keep the composer above Android's navigation bar. */}
+        {inChat && <div className="mobile-bottom shrink-0 bg-background" aria-hidden />}
 
         {!inChat && (
           <nav className="mobile-bottom shrink-0 border-t border-border">

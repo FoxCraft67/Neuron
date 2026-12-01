@@ -12,6 +12,7 @@ import { DeviceBadge } from "@/components/ui/DeviceBadge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { startChatWithDevices, validateCrossDevice } from "@/lib/crossDevice";
 import { deviceOfProject } from "@/lib/deviceRouting";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
 import { readChatDefaults, saveChatDefaults } from "@/lib/chatDefaults";
 import type { ChatSettings } from "@/lib/models";
@@ -32,15 +33,26 @@ function folderName(path: string): string {
 }
 
 /** Empty chat: pick model / reasoning / permissions, type, and the chat is created on send. */
-export function DraftChat({ projectId, agent }: { projectId: string | null; agent?: AgentKind }) {
+export function DraftChat({
+  projectId,
+  agent,
+  device,
+}: {
+  projectId: string | null;
+  agent?: AgentKind;
+  /** Paired computer preselected for a chat outside any project. */
+  device?: string;
+}) {
   const view = useUi((s) => s.view);
   const project = useNav((s) => (projectId ? s.projects.find((p) => p.id === projectId) : undefined));
   const projectDevice = deviceOfProject(projectId);
   const hosts = useDevices((s) => s.devices?.hosts) ?? EMPTY_HOSTS;
   const capabilities = useDevices((s) => s.capabilities);
-  const [pickedWorkspaceDevice, setPickedWorkspaceDevice] = useState<string | null>(null);
+  const [pickedWorkspaceDevice, setPickedWorkspaceDevice] = useState<string | null>(device ?? null);
+  // The phone runs nothing itself: without a choice, a chat outside a project goes to a connected computer.
+  const phoneHost = IS_PHONE_APP ? (hosts.find((h) => h.connected) ?? hosts[0])?.nodeId ?? null : null;
   const [pickedAiDevice, setPickedAiDevice] = useState<string | null | undefined>(undefined);
-  const workspaceDevice = projectId ? projectDevice : pickedWorkspaceDevice;
+  const workspaceDevice = projectId ? projectDevice : (pickedWorkspaceDevice ?? phoneHost);
   // By default AI runs on the same device as the workspace; the user may pick another paired device.
   const aiDevice = pickedAiDevice === undefined ? workspaceDevice : pickedAiDevice;
   const isCrossDevice = aiDevice !== workspaceDevice;

@@ -11,7 +11,8 @@ import type { AgentKind } from "@/bindings/AgentKind";
  */
 export type View =
   | { kind: "home" }
-  | { kind: "draft"; projectId: string | null; agent?: AgentKind }
+  /** `device`: paired computer preselected for a chat outside any project (phone app). */
+  | { kind: "draft"; projectId: string | null; agent?: AgentKind; device?: string }
   | { kind: "thread"; id: string }
   | { kind: "project"; id: string; tab?: "context" | "chats" }
   | { kind: "memory" }
@@ -76,8 +77,9 @@ interface UiState {
   togglePalette: () => void;
   setDockOpen: (open: boolean) => void;
   toggleDock: () => void;
-  /** Open an empty chat (inside `projectId` and/or with `agent` when given). No dialog: the chat is created on send. */
-  startChat: (projectId?: string | null, agent?: AgentKind) => void;
+  /** Open an empty chat (inside `projectId` and/or with `agent` when given, on `device` outside a project). No dialog:
+   *  the chat is created on send. */
+  startChat: (projectId?: string | null, agent?: AgentKind, device?: string) => void;
   /** Open a project page. */
   openProject: (id: string, tab?: "context" | "chats") => void;
   /** Open an existing chat (null = back to Accueil). */
@@ -106,8 +108,8 @@ export const useUi = create<UiState>((set, get) => ({
     set({ dockOpen });
   },
   toggleDock: () => get().setDockOpen(!get().dockOpen),
-  startChat: (projectId = null, agent) =>
-    get().navigate(agent ? { kind: "draft", projectId, agent } : { kind: "draft", projectId }),
+  startChat: (projectId = null, agent, device) =>
+    get().navigate({ kind: "draft", projectId, ...(agent ? { agent } : {}), ...(device ? { device } : {}) }),
   openProject: (id, tab) => get().navigate(tab ? { kind: "project", id, tab } : { kind: "project", id }),
   focusThread: (id) => get().navigate(id ? { kind: "thread", id } : { kind: "home" }),
   selectProject: (selectedProjectId) => set({ selectedProjectId }),

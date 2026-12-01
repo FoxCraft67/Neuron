@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useDevices } from "@/stores/devices";
 
 const EMPTY_HOSTS: readonly RemoteHost[] = [];
@@ -71,8 +72,13 @@ export const DevicePicker = memo(function DevicePicker({
           value={value ?? LOCAL_VALUE}
           onValueChange={(next) => onChange(next === LOCAL_VALUE ? null : next)}
         >
-          <DropdownMenuRadioItem value={LOCAL_VALUE}>{t("chat.thisPc")}</DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
+          {/* The phone app runs no agent and has no folders: only the paired computers. */}
+          {!IS_PHONE_APP && (
+            <>
+              <DropdownMenuRadioItem value={LOCAL_VALUE}>{t("chat.thisPc")}</DropdownMenuRadioItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           {hosts.map((host) => (
             <DropdownMenuRadioItem key={host.nodeId} value={host.nodeId} disabled={!host.connected}>
               <span className="min-w-0 flex-1 truncate">{host.name}</span>

@@ -16,7 +16,11 @@ const mobile = {
   noChatsFiltered: "Rien ici.",
   noComputer: "Appairez d'abord un ordinateur où tourne Neuron.",
   pairComputer: "Appairer un ordinateur",
-  pickProject: "Dans quel projet ?",
+  pickProject: "Nouveau chat",
+  noProject: "Sans projet",
+  chatOn: "Chat sur {name}",
+  chatOnHint: "Dossier par défaut de l'ordinateur",
+  projects: "Projets",
   noProjects: "Aucun projet sur les ordinateurs connectés.",
   offline: "hors ligne",
 

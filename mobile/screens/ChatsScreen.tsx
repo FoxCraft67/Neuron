@@ -143,7 +143,8 @@ export function ChatsScreen({ onPair }: { onPair: () => void }) {
   );
 }
 
-/** A new chat starts in a project of a connected computer (the phone runs no agent). */
+/** A new chat starts on a connected computer, in one of its projects or outside any (its default folder): the phone
+ *  runs no agent. */
 function ProjectPicker({ onClose }: { onClose: () => void }) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const hosts = useDevices((s) => s.devices?.hosts ?? EMPTY);
@@ -164,6 +165,25 @@ function ProjectPicker({ onClose }: { onClose: () => void }) {
           {t("common.cancel")}
         </Button>
       </div>
+      <h3 className="px-4 pt-2 pb-1 text-xs font-medium text-muted-foreground uppercase">{t("mobile.noProject")}</h3>
+      <ul className="flex flex-col">
+        {hosts.map((host) => (
+          <li key={host.nodeId}>
+            <button
+              type="button"
+              disabled={!host.connected}
+              onClick={() => useUi.getState().startChat(null, undefined, host.nodeId)}
+              className="flex min-h-14 w-full flex-col justify-center px-4 py-2.5 text-left active:bg-muted disabled:opacity-50"
+            >
+              <span className="truncate text-sm text-foreground">{t("mobile.chatOn", { name: host.name })}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {host.connected ? t("mobile.chatOnHint") : t("mobile.offline")}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <h3 className="px-4 pt-4 pb-1 text-xs font-medium text-muted-foreground uppercase">{t("mobile.projects")}</h3>
       {projects !== null && projects.length === 0 && (
         <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("mobile.noProjects")}</p>
       )}

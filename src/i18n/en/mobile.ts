@@ -16,7 +16,11 @@ const mobile: Translation<typeof fr> = {
   noChatsFiltered: "Nothing here.",
   noComputer: "First pair a computer running Neuron.",
   pairComputer: "Pair a computer",
-  pickProject: "In which project?",
+  pickProject: "New chat",
+  noProject: "Without a project",
+  chatOn: "Chat on {name}",
+  chatOnHint: "The computer's default folder",
+  projects: "Projects",
   noProjects: "No projects on the connected computers.",
   offline: "offline",
 
