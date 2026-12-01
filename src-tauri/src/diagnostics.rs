@@ -17,12 +17,23 @@ pub fn log_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// Log file of this run; the previous run's log is kept next to it (the one that tells why it ended).
+/// Windows: the file can't be renamed or rewritten while its run is going on, so a second launch (handed over to the
+/// running instance) has no log file instead of erasing the running instance's one — and, a launch later, its log.1.
 pub fn open_log(data_dir: &Path) -> Option<File> {
     let dir = log_dir(data_dir);
     fs::create_dir_all(&dir).ok()?;
     let current = dir.join(LOG_FILE);
     let _ = fs::rename(&current, dir.join(format!("{LOG_FILE}.1")));
-    File::create(current).ok()
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_SHARE_READ`: readable while Neuron runs, but neither renamed, deleted nor opened for writing.
+        const SHARE_READ: u32 = 0x1;
+        options.share_mode(SHARE_READ);
+    }
+    options.open(current).ok()
 }
 
 /// Panics end in an abort (release profile): logged first, so that they are in `neuron.log`.
@@ -107,6 +118,21 @@ mod tests {
         assert!(crashed(&session, 900), "started after boot, no normal exit");
         assert!(!crashed(&session, 1_100), "machine restarted since");
         assert!(crashed(&session, 0), "unknown boot time");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn second_launch_keeps_the_running_log() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("neuron-diag-{}", uuid::Uuid::new_v4()));
+        let mut running = open_log(&dir).unwrap();
+        writeln!(running, "running").unwrap();
+        assert!(open_log(&dir).is_none(), "second launch got the log file");
+        assert_eq!(fs::read_to_string(log_dir(&dir).join(LOG_FILE)).unwrap(), "running\n");
+        drop(running);
+        assert!(open_log(&dir).is_some(), "next run after a normal exit");
+        assert_eq!(fs::read_to_string(log_dir(&dir).join(format!("{LOG_FILE}.1"))).unwrap(), "running\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

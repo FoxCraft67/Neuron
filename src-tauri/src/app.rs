@@ -9,15 +9,20 @@ use tracing_subscriber::EnvFilter;
 use crate::events::{EventSink, TauriSink};
 use crate::state::{AppPaths, AppState, Shared};
 use crate::{
-    app_settings, attachments, background, clipboard, commands, control, desktop, diagnostics, env_path, i18n,
+    app_settings, attachments, background, clipboard, commands, control, desktop, diagnostics, env_path, i18n, launch,
     notifications, state, update, webkit,
 };
 
 pub fn run() {
     let started = Instant::now();
+    // Relaunched by the watchdog: the stuck instance still holds the log file and the single instance lock.
+    launch::wait_for_stuck_instance();
     init_tracing();
     diagnostics::install_panic_hook();
     log_environment();
+    // A start stuck before `setup` relaunches itself instead of swallowing every later launch.
+    launch::start_watchdog();
+    launch::wait_for_previous();
 
     let isolated_dev = state::isolated_dev();
     let mut context = tauri::generate_context!();
@@ -51,6 +56,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
+            launch::setup_reached();
             // CLIs installed since the session started (or in the installers' folders) are found right away.
             env_path::probe_login_shell();
             env_path::refresh_path();

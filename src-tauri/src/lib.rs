@@ -37,6 +37,8 @@ pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod env_path;
 #[cfg(feature = "desktop")]
+mod launch;
+#[cfg(feature = "desktop")]
 pub mod memory;
 #[cfg(feature = "desktop")]
 pub mod notifications;
