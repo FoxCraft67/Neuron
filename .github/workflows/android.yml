@@ -20,6 +20,10 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      # Gradle calls the Tauri CLI back from the repository root, where it would pick the desktop app (src-tauri).
+      TAURI_APP_PATH: ${{ github.workspace }}/mobile/src-tauri
+      TAURI_FRONTEND_PATH: ${{ github.workspace }}/mobile
     steps:
       - uses: actions/checkout@v4
 
