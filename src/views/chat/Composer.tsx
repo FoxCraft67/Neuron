@@ -105,7 +105,7 @@ interface ComposerProps {
   slashAgent?: AgentKind;
   slashCwd?: string | null;
   slashDevice?: string | null;
-  /** Same column as the timeline, whose left gutter (pl-10) holds the agent cursor. */
+  /** Same column as the timeline, whose left gutter (pl-10) holds the agent cursor (none on a phone-sized screen). */
   timelineGutter?: boolean;
   /** First Escape pressed while the agent runs: prompt a second press to stop. */
   stopConfirm?: boolean;
@@ -647,7 +647,7 @@ export const Composer = memo(function Composer({
         aria-hidden
         className="pointer-events-none absolute inset-x-0 bottom-full h-6 bg-linear-to-t from-background to-transparent"
       />
-      <div className={cn("mx-auto w-full max-w-3xl", timelineGutter && "pl-10")}>
+      <div className={cn("mx-auto w-full max-w-3xl", timelineGutter && "sm:pl-10")}>
         <div ref={composerAreaRef} className="relative">
           {slashOpen && agent && (
             <div className="absolute inset-x-0 bottom-full z-20 mb-2">

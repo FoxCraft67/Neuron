@@ -137,7 +137,7 @@ export function ChatView({ threadId }: { threadId: string }) {
 
       <div
         ref={contentRef}
-        className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 pl-10"
+        className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
       >
         {!loaded && (loading || thread === undefined) ? (
           <TimelineSkeleton />

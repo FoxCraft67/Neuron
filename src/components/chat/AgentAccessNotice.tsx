@@ -29,7 +29,7 @@ export function AgentAccessNotice({
     <div
       className={cn(
         "mx-auto mb-2 w-full max-w-3xl min-w-0",
-        timelineGutter && "pl-10",
+        timelineGutter && "sm:pl-10",
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5 rounded-xl border bg-card px-3 py-2 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">

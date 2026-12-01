@@ -10,7 +10,7 @@ const LINE = 28;
 const SMOOTHING_MS = 140;
 
 interface AgentCursorProps {
-  /** Timeline column; the cursor lives in its left gutter (`pl-10`). */
+  /** Timeline column; the cursor lives in its left gutter (`sm:pl-10`: none on a phone, the cursor is hidden there). */
   containerRef: RefObject<HTMLElement | null>;
   agent: AgentKind;
   visible: boolean;
@@ -108,7 +108,7 @@ export const AgentCursor = memo(function AgentCursor({ containerRef, agent, visi
       ref={ref}
       aria-hidden
       className={cn(
-        "pointer-events-none absolute left-0 top-0 z-10 transition-[opacity,visibility] duration-300",
+        "pointer-events-none absolute left-0 top-0 z-10 transition-[opacity,visibility] duration-300 max-sm:hidden",
         !IS_LINUX && "will-change-transform",
         // `invisible` too: once faded out it is really gone (WebKitGTK could leave the last frame on screen).
         visible ? "visible opacity-100" : "invisible opacity-0",
