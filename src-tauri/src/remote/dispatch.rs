@@ -16,6 +16,10 @@ const BYPASS: &str = "bypassPermissions";
 
 /// Minimum level a remote call needs, `None` when the command is not available remotely. Some arguments raise
 /// the level: « Tout autoriser » and an arbitrary working directory need [`AccessLevel::Full`].
+///
+/// Note: `subscribe_events` is intentionally not dispatched here — it configures per-connection event filtering
+/// and is intercepted directly in [`crate::remote::node::Node`] (allowed at [`AccessLevel::Read`], i.e. for any
+/// paired client) before reaching `Backend::call`.
 pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
     use AccessLevel::{Chat, Full, Read};
     let str_at = |pointer: &str| args.pointer(pointer).and_then(Value::as_str);

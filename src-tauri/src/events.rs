@@ -8,6 +8,10 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+/// Channel of every agent event (`AgentEventEnvelope`, see `crate::agents::events`): defined here because the
+/// remote layer (also built for the phone app, without the agents) filters on it.
+pub const AGENT_EVENT_CHANNEL: &str = "agent://event";
+
 /// Destination for backend events (agent stream, quotas, usage, memory, and local-only remote status).
 pub trait EventSink: Send + Sync {
     /// Emit an event to the local frontend (if any) and forward it to connected remote clients.
@@ -39,7 +43,7 @@ pub struct TauriSink(pub AppHandle);
 
 impl EventSink for TauriSink {
     fn emit_value(&self, channel: &str, payload: Value) {
-        let res = if channel == crate::agents::events::AGENT_EVENT_CHANNEL {
+        let res = if channel == AGENT_EVENT_CHANNEL {
             // Main window only: it is the single consumer (`useAgentEventBridge`). Broadcasting also ran every
             // token through the hidden quick-prompt webview — one script evaluation per event, costly in WebKitGTK.
             self.0.emit_to("main", channel, &payload)
@@ -68,7 +72,7 @@ impl EventSink for HeadlessSink {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

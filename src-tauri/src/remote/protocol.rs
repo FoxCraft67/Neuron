@@ -9,7 +9,9 @@ use iroh::endpoint::{RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ts_rs::TS;
 
+use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 
 pub const PAIR_ALPN: &[u8] = b"neuron/pair/1";
@@ -78,11 +80,47 @@ pub struct WireEvent {
     pub payload: Value,
 }
 
+/// Kind of device requesting to pair as a client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum DeviceKind {
+    #[default]
+    Desktop,
+    Phone,
+}
+
+impl DeviceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceKind::Desktop => "desktop",
+            DeviceKind::Phone => "phone",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "phone" => DeviceKind::Phone,
+            _ => DeviceKind::Desktop,
+        }
+    }
+
+    /// Default access level granted on first pairing.
+    pub fn default_level(self) -> AccessLevel {
+        match self {
+            DeviceKind::Desktop => AccessLevel::Full,
+            DeviceKind::Phone => AccessLevel::Chat,
+        }
+    }
+}
+
 /// Pairing, client → host: who I am and my SPAKE2 message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairHello {
     pub name: String,
     pub spake: Vec<u8>,
+    #[serde(default)]
+    pub kind: DeviceKind,
 }
 
 /// Pairing, host → client: its name, its SPAKE2 message and its key confirmation.
@@ -153,5 +191,25 @@ mod tests {
         assert!(matches!(err.into_result(), Err(AppError::NotFound(m)) if m.contains("thread x")));
         let ok = RpcResponse::from_result(Ok(serde_json::json!([1, 2])));
         assert_eq!(ok.into_result().unwrap(), serde_json::json!([1, 2]));
+    }
+
+    #[test]
+    fn pair_hello_defaults_missing_kind_to_desktop() {
+        let legacy: PairHello = serde_json::from_value(serde_json::json!({
+            "name": "Old Laptop",
+            "spake": [1, 2, 3],
+        }))
+        .unwrap();
+        assert_eq!(legacy.kind, DeviceKind::Desktop);
+
+        let phone: PairHello = serde_json::from_value(serde_json::json!({
+            "name": "Pixel",
+            "spake": [4, 5],
+            "kind": "phone",
+        }))
+        .unwrap();
+        assert_eq!(phone.kind, DeviceKind::Phone);
+        assert_eq!(serde_json::to_value(DeviceKind::Phone).unwrap(), "phone");
+        assert_eq!(serde_json::to_value(DeviceKind::Desktop).unwrap(), "desktop");
     }
 }

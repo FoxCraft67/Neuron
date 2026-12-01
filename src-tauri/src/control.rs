@@ -60,6 +60,9 @@ pub struct InstanceInfo {
     pub mode: InstanceMode,
     pub pid: u32,
     pub data_dir: String,
+    /// Webview engine version loaded by the instance (older instances don't send it).
+    #[serde(default)]
+    pub webview: Option<String>,
 }
 
 /// What the server needs to answer requests.
@@ -80,6 +83,10 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Val
             mode: ctl.mode,
             pid: std::process::id(),
             data_dir: state.paths.data_dir.display().to_string(),
+            webview: match ctl.mode {
+                InstanceMode::App => crate::webkit::runtime_version(),
+                InstanceMode::Serve => None,
+            },
         }),
         "remote_status" => json(rc::remote_status_inner(state).await?),
         "remote_set_enabled" => json(rc::remote_set_enabled_inner(state, arg(&args, "enabled")?).await?),

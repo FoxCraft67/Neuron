@@ -1,0 +1,53 @@
+import type { Message } from "../index";
+
+/** Namespace « mobile » (app téléphone, mobile/) — French (source of truth). */
+const mobile = {
+  tabChats: "Chats",
+  tabDevices: "Ordinateurs",
+  tabSettings: "Réglages",
+  back: "Retour",
+  newChat: "Nouveau chat",
+
+  // Chats
+  filterAll: "Tous",
+  filterAttention: "À traiter",
+  filterRunning: "En cours",
+  noChats: "Aucun chat pour l'instant.",
+  noChatsFiltered: "Rien ici.",
+  noComputer: "Appairez d'abord un ordinateur où tourne Neuron.",
+  pairComputer: "Appairer un ordinateur",
+  pickProject: "Dans quel projet ?",
+  noProjects: "Aucun projet sur les ordinateurs connectés.",
+  offline: "hors ligne",
+
+  // Ordinateurs
+  computers: "Ordinateurs appairés",
+  noComputers: "Aucun ordinateur appairé.",
+  connected: "connecté",
+  forget: "Oublier",
+  forgetConfirm: "Ne plus piloter {name} depuis ce téléphone ?",
+  addComputer: "Ajouter un ordinateur",
+  addComputerHint:
+    "Sur l'ordinateur : Paramètres → Appareils → Ajouter un appareil (ou `neuron remote pair` sur un serveur), puis scannez le QR code.",
+  scan: "Scanner le QR code",
+  scanUnavailable: "Le scanner n'est disponible que sur le téléphone : collez l'invitation.",
+  invitePlaceholder: "neuron-pair:…",
+  pairWithInvite: "Appairer",
+  nearby: "Sur ce réseau",
+  nearbyEmpty: "Aucun ordinateur visible sur ce réseau.",
+  codePlaceholder: "Code à 6 chiffres",
+  paired: "Appairé avec {name}",
+  pairFailed: "Appairage impossible",
+
+  // Réglages
+  deviceName: "Nom de ce téléphone",
+  deviceNameHint: "Affiché sur les ordinateurs appairés.",
+  save: "Enregistrer",
+  internet: "Hors du réseau local",
+  internetHint: "Joindre les ordinateurs appairés depuis n'importe où (relais publics chiffrés de bout en bout).",
+  notificationsHint:
+    "Notifications : tant que l'app tourne, un chat qui attend votre accord, se termine ou échoue vous est signalé.",
+  version: "Version {version}",
+} satisfies Record<string, Message>;
+
+export default mobile;

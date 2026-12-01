@@ -55,6 +55,18 @@ pub async fn app_info(state: State<'_, Shared>) -> AppResult<AppInfo> {
     })
 }
 
+/// The webview engine, its known bugs and the paste guard (see [`crate::webkit`]).
+#[tauri::command]
+pub fn webview_info() -> crate::webkit::WebviewInfo {
+    crate::webkit::info()
+}
+
+/// The previous run did not quit normally: reported once, at the next start (see [`crate::diagnostics`]).
+#[tauri::command]
+pub fn take_crash_marker() -> Option<crate::diagnostics::CrashReport> {
+    crate::diagnostics::take_crash()
+}
+
 /// Open a folder (a project's, a chat's working directory) in the system file manager.
 #[tauri::command]
 pub async fn open_folder(path: String) -> AppResult<()> {

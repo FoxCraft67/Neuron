@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Laptop, ShieldCheck } from "lucide-react";
+import { Laptop, ShieldCheck, Smartphone } from "lucide-react";
 import type { AccessLevel } from "@/bindings/AccessLevel";
 import type { RemoteClient } from "@/bindings/RemoteClient";
 import { Button } from "@/components/ui/button";
@@ -122,11 +122,18 @@ export function DeviceClientsCard() {
                   key={client.nodeId}
                   className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
                 >
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {client.name}
-                    </span>
-                    <DeviceStatusBadge connected={client.connected} lastSeen={client.lastSeen} />
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    {client.kind === "phone" ? (
+                      <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    ) : (
+                      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    )}
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {client.name}
+                      </span>
+                      <DeviceStatusBadge connected={client.connected} lastSeen={client.lastSeen} />
+                    </div>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">

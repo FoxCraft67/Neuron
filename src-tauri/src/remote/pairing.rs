@@ -2,8 +2,11 @@
 //! ids (themselves authenticated by QUIC/TLS), then confirmed both ways: a wrong code never pairs, and a device
 //! that listens or impersonates the host can test at most one guess per attempt (no offline brute force).
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use qrcode::QrCode;
+use qrcode::render::{svg, unicode};
 use serde::{Deserialize, Serialize};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use ts_rs::TS;
@@ -78,23 +81,59 @@ pub fn normalize(code: &str) -> String {
 
 const INVITE_PREFIX: &str = "neuron-pair:";
 
-/// Invitation to pair from anywhere: the host's id and the code, in one string to paste on the other device.
-pub fn invite(node_id: &str, code: &str) -> String {
-    format!("{INVITE_PREFIX}{node_id}:{}", normalize(code))
+/// Invitation to pair from anywhere (or without mDNS when direct addresses are included): the host's id,
+/// the 6-digit code, and an optional comma-separated suffix of direct socket addresses (`@<addr>,<addr>`).
+pub fn invite(node_id: &str, code: &str, addrs: &[SocketAddr]) -> String {
+    let base = format!("{INVITE_PREFIX}{node_id}:{}", normalize(code));
+    if addrs.is_empty() {
+        return base;
+    }
+    let list: Vec<String> = addrs.iter().map(SocketAddr::to_string).collect();
+    format!("{base}@{}", list.join(","))
 }
 
-/// `(node id, code)` of an invitation (spaces and line breaks around it are ignored).
-pub fn parse_invite(invite: &str) -> AppResult<(String, String)> {
+/// `(node id, code, direct addresses)` of an invitation (spaces and line breaks around it are ignored).
+/// Accepts both the legacy format (`neuron-pair:<id>:<code>`) and the extended format with `@<addr>,<addr>`,
+/// silently ignoring malformed address entries.
+pub fn parse_invite(invite: &str) -> AppResult<(String, String, Vec<SocketAddr>)> {
     let invalid = || AppError::Invalid(crate::tr!("invitation invalide", "invalid invitation"));
     let compact: String = invite.chars().filter(|c| !c.is_whitespace()).collect();
     let rest = compact.strip_prefix(INVITE_PREFIX).ok_or_else(invalid)?;
-    let (id, code) = rest.split_once(':').ok_or_else(invalid)?;
+    let (head, raw_addrs) = match rest.split_once('@') {
+        Some((head, addrs)) => (head, Some(addrs)),
+        None => (rest, None),
+    };
+    let (id, code) = head.split_once(':').ok_or_else(invalid)?;
     let code = normalize(code);
     let id = id.to_lowercase();
     if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) || code.len() != 6 {
         return Err(invalid());
     }
-    Ok((id, code))
+    let addrs = raw_addrs
+        .map(|list| list.split(',').filter_map(|entry| entry.parse::<SocketAddr>().ok()).collect())
+        .unwrap_or_default();
+    Ok((id, code, addrs))
+}
+
+/// Renders `content` as an SVG QR code (dark modules on a white background, ~180 px).
+pub fn qr_svg(content: &str) -> AppResult<String> {
+    let code = QrCode::new(content.as_bytes()).map_err(|e| AppError::Invalid(format!("qr: {e}")))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(180, 180)
+        .dark_color(svg::Color("#111111"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
+/// Renders `content` as a compact Unicode QR code (`Dense1x2`) suitable for terminals.
+pub fn qr_unicode(content: &str) -> AppResult<String> {
+    let code = QrCode::new(content.as_bytes()).map_err(|e| AppError::Invalid(format!("qr: {e}")))?;
+    Ok(code
+        .render::<unicode::Dense1x2>()
+        .dark_color(unicode::Dense1x2::Light)
+        .light_color(unicode::Dense1x2::Dark)
+        .build())
 }
 
 /// Side of the exchange.
@@ -179,9 +218,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invitation_round_trip() {
+    fn invitation_round_trip_legacy() {
         let id = "ab".repeat(32);
-        let text = invite(&id, "123 456");
+        let text = invite(&id, "123 456", &[]);
         assert_eq!(text, format!("neuron-pair:{id}:123456"));
         assert_eq!(
             parse_invite(&format!(
@@ -189,12 +228,47 @@ mod tests {
 "
             ))
             .unwrap(),
-            (id.clone(), "123456".into())
+            (id.clone(), "123456".into(), Vec::new())
         );
         assert_eq!(parse_invite(&text.to_uppercase().replace("NEURON-PAIR", "neuron-pair")).unwrap().0, id);
         assert!(parse_invite("123456").is_err());
         assert!(parse_invite(&format!("neuron-pair:{id}:12345")).is_err());
         assert!(parse_invite("neuron-pair:abcd:123456").is_err());
+    }
+
+    #[test]
+    fn invitation_with_direct_addresses_ipv4_and_ipv6() {
+        let id = "cd".repeat(32);
+        let v4: SocketAddr = "192.168.1.42:47831".parse().unwrap();
+        let v6: SocketAddr = "[2001:db8::1]:47831".parse().unwrap();
+        let text = invite(&id, "654321", &[v4, v6]);
+        assert_eq!(text, format!("neuron-pair:{id}:654321@192.168.1.42:47831,[2001:db8::1]:47831"));
+        assert_eq!(parse_invite(&text).unwrap(), (id.clone(), "654321".into(), vec![v4, v6]));
+    }
+
+    #[test]
+    fn invitation_ignores_malformed_addresses() {
+        let id = "ef".repeat(32);
+        let valid_v4: SocketAddr = "10.0.0.5:47831".parse().unwrap();
+        let valid_v6: SocketAddr = "[fd00::2]:47831".parse().unwrap();
+        let raw = format!("neuron-pair:{id}:001122@not-an-addr,10.0.0.5:47831,999.999.999.999:1,,[fd00::2]:47831,bad");
+        assert_eq!(parse_invite(&raw).unwrap(), (id.clone(), "001122".into(), vec![valid_v4, valid_v6]));
+
+        // Empty or all-malformed suffix still parses as a valid invitation with no addresses.
+        let empty = format!("neuron-pair:{id}:001122@");
+        assert_eq!(parse_invite(&empty).unwrap(), (id.clone(), "001122".into(), Vec::new()));
+        let garbage = format!("neuron-pair:{id}:001122@bogus,also-bogus");
+        assert_eq!(parse_invite(&garbage).unwrap(), (id, "001122".into(), Vec::new()));
+    }
+
+    #[test]
+    fn qr_renders_svg_and_unicode() {
+        let id = "12".repeat(32);
+        let text = invite(&id, "123456", &["192.168.1.10:47831".parse().unwrap()]);
+        let svg = qr_svg(&text).unwrap();
+        assert!(svg.contains("<svg") && svg.contains("</svg>") && svg.contains("#ffffff") && svg.contains("#111111"));
+        let term = qr_unicode(&text).unwrap();
+        assert!(!term.is_empty() && term.contains('\n'));
     }
 
     fn run(client_code: &str, host_code: &str) -> (bool, bool) {

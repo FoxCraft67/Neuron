@@ -8,13 +8,17 @@
 //! Nothing runs until it is needed: the endpoint starts when access from other devices is enabled, when this
 //! device controls a paired host, or when the user looks for nearby devices.
 
+pub mod client_api;
+#[cfg(feature = "desktop")]
 pub mod dispatch;
 pub mod hub;
+#[cfg(feature = "desktop")]
 pub mod mcp;
 pub mod mdns;
 pub mod node;
 pub mod pairing;
 pub mod protocol;
+#[cfg(feature = "desktop")]
 pub mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -27,12 +31,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::db::remote::{self as store, AccessLevel};
+#[cfg(feature = "desktop")]
+use crate::db::remote::AccessLevel;
+use crate::db::{Db, remote as store};
 use crate::error::{AppError, AppResult};
-use crate::events;
-use crate::state::{AppState, Shared};
+use crate::events::{self, EventSink};
+#[cfg(feature = "desktop")]
+use crate::state::AppState;
 use crate::util::now_ms;
 use node::{Backend, BoxFut, Node, NodeConfig};
+#[cfg(feature = "desktop")]
+use protocol::DeviceKind;
 use protocol::{RpcRequest, WireEvent};
 
 /// Host events, re-emitted to this device's frontend.
@@ -86,6 +95,11 @@ pub fn load_settings(conn: &Connection) -> AppResult<RemoteSettings> {
     Ok(crate::db::settings::get(conn, SETTINGS_KEY)?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
 }
 
+/// Whether the settings were ever saved on this device (first launch otherwise).
+pub fn settings_saved(conn: &Connection) -> AppResult<bool> {
+    Ok(crate::db::settings::get(conn, SETTINGS_KEY)?.is_some())
+}
+
 pub fn save_settings(conn: &Connection, settings: &RemoteSettings) -> AppResult<()> {
     crate::db::settings::set(conn, SETTINGS_KEY, &serde_json::to_value(settings)?)
 }
@@ -123,7 +137,23 @@ pub struct RemoteEventPayload {
     pub payload: Value,
 }
 
-/// The feature's state, kept in [`AppState`].
+/// What the remote layer needs from the app that runs it: the desktop app (`AppState`: hosts and controls devices)
+/// or the phone app (`crate::client::MobileState`: only controls paired hosts).
+pub trait RemoteCtx: Send + Sync + Sized + 'static {
+    fn db(&self) -> &Db;
+    fn events(&self) -> &dyn EventSink;
+    fn remote(&self) -> &Remote;
+    /// Folder of the attachments and of their copies fetched from hosts.
+    fn data_dir(&self) -> &Path;
+    /// Answers the paired clients' requests and receives the hosts' events.
+    fn backend(self: &Arc<Self>) -> Arc<dyn Backend>;
+    /// Whether this app may host other devices (never on a phone).
+    fn can_host(&self) -> bool {
+        true
+    }
+}
+
+/// The feature's state, kept in the app's state ([`RemoteCtx::remote`]).
 pub struct Remote {
     data_dir: PathBuf,
     node: tokio::sync::Mutex<Option<Arc<Node>>>,
@@ -142,8 +172,9 @@ impl Remote {
     }
 
     /// Starts, restarts or stops the endpoint to match the settings and paired devices.
-    pub async fn sync(&self, state: &Shared) -> AppResult<Option<Arc<Node>>> {
-        let (settings, hosts) = state.db.call(|c| Ok((load_settings(c)?, store::list_hosts(c)?.len()))).await?;
+    pub async fn sync<C: RemoteCtx>(&self, ctx: &Arc<C>) -> AppResult<Option<Arc<Node>>> {
+        let (mut settings, hosts) = ctx.db().call(|c| Ok((load_settings(c)?, store::list_hosts(c)?.len()))).await?;
+        settings.enabled &= ctx.can_host();
         let needed = settings.enabled || hosts > 0 || self.scanning.load(Ordering::Relaxed);
         let mut slot = self.node.lock().await;
         if let Some(node) = slot.as_ref() {
@@ -168,25 +199,24 @@ impl Remote {
                 fixed_port: settings.enabled,
                 internet: settings.internet,
             };
-            let backend = Arc::new(AppBackend { state: Arc::downgrade(state) });
-            let node = Node::start(config, backend, hub::sender()).await?;
+            let node = Node::start(config, ctx.backend(), hub::sender()).await?;
             tracing::info!(
                 id = %node.id().fmt_short(),
                 hosting = settings.enabled,
                 port = ?node.port(),
                 "remote: endpoint started"
             );
-            spawn_reconnect(state, &node);
+            spawn_reconnect(ctx, &node);
             *slot = Some(node);
         }
-        events::emit_local(state.events.as_ref(), REMOTE_STATUS_CHANNEL, &());
+        events::emit_local(ctx.events(), REMOTE_STATUS_CHANNEL, &());
         Ok(slot.clone())
     }
 
     /// The node, started if needed (looking for devices, pairing, calling a host).
-    pub async fn ensure(&self, state: &Shared) -> AppResult<Arc<Node>> {
+    pub async fn ensure<C: RemoteCtx>(&self, ctx: &Arc<C>) -> AppResult<Arc<Node>> {
         self.scanning.store(true, Ordering::Relaxed);
-        self.sync(state).await?.ok_or_else(|| AppError::Other("remote endpoint not started".into()))
+        self.sync(ctx).await?.ok_or_else(|| AppError::Other("remote endpoint not started".into()))
     }
 
     pub async fn shutdown(&self) {
@@ -200,14 +230,14 @@ impl Remote {
 const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Keeps the paired hosts connected: right away, then every [`RECONNECT_EVERY`] for those that are not.
-fn spawn_reconnect(state: &Shared, node: &Arc<Node>) {
-    let weak_state = Arc::downgrade(state);
+fn spawn_reconnect<C: RemoteCtx>(ctx: &Arc<C>, node: &Arc<Node>) {
+    let weak_state = Arc::downgrade(ctx);
     let weak = Arc::downgrade(node);
     node.spawn(async move {
         loop {
             let Some(node) = weak.upgrade() else { break };
             let Some(state) = weak_state.upgrade() else { break };
-            let hosts = state.db.call(|c| store::list_hosts(c)).await.unwrap_or_default();
+            let hosts = state.db().call(|c| store::list_hosts(c)).await.unwrap_or_default();
             let connected = node.connected_hosts();
             for host in hosts.into_iter().filter(|h| !connected.contains(&h.node_id)) {
                 if let Err(err) = node.connect_host(&host.node_id).await {
@@ -222,26 +252,134 @@ fn spawn_reconnect(state: &Shared, node: &Arc<Node>) {
 }
 
 /// Starts the endpoint in the background when the feature is in use (never blocks the startup).
-pub fn spawn_start(state: &Shared) {
-    let state = Arc::clone(state);
+pub fn spawn_start<C: RemoteCtx>(ctx: &Arc<C>) {
+    let state = Arc::clone(ctx);
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = state.remote.sync(&state).await {
+        if let Err(err) = state.remote().sync(&state).await {
             tracing::warn!(%err, "remote: endpoint not started");
         }
     });
 }
 
-/// [`Backend`] of the app: SQLite for the paired devices, the commands for the requests, EventSink for the UI.
-struct AppBackend {
-    state: Weak<AppState>,
+/// Client side of a [`Backend`] (this device controls paired hosts): SQLite for the paired hosts, EventSink for the
+/// UI. Used as is by the phone app, which hosts nobody: requests from other devices are refused.
+pub struct ClientBackend<C: RemoteCtx> {
+    ctx: Weak<C>,
 }
 
+impl<C: RemoteCtx> ClientBackend<C> {
+    pub fn new(ctx: &Arc<C>) -> Self {
+        Self { ctx: Arc::downgrade(ctx) }
+    }
+
+    fn ctx(&self) -> Option<Arc<C>> {
+        self.ctx.upgrade()
+    }
+}
+
+fn not_hosting() -> AppError {
+    AppError::Invalid(crate::tr!("cet appareil n'accepte pas d'autres appareils", "this device does not host others"))
+}
+
+impl<C: RemoteCtx> Backend for ClientBackend<C> {
+    fn client_level(&self, _client: String) -> BoxFut<Option<store::AccessLevel>> {
+        Box::pin(async { None })
+    }
+
+    fn call(&self, _client: String, _level: store::AccessLevel, _request: RpcRequest) -> BoxFut<AppResult<Value>> {
+        Box::pin(async { Err(not_hosting()) })
+    }
+
+    fn client_paired(&self, _client: String, _name: String, _kind: protocol::DeviceKind) -> BoxFut<AppResult<()>> {
+        Box::pin(async { Err(not_hosting()) })
+    }
+
+    fn host_paired(&self, host: String, name: String) -> BoxFut<AppResult<()>> {
+        let ctx = self.ctx();
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(|| AppError::Other("application shutting down".into()))?;
+            ctx.db().call(move |c| store::upsert_host(c, &host, &name, now_ms())).await
+        })
+    }
+
+    fn client_seen(&self, _client: String) {}
+
+    fn host_seen(&self, host: String) {
+        let Some(ctx) = self.ctx() else { return };
+        tauri::async_runtime::spawn(async move {
+            let _ = ctx.db().call(move |c| store::touch_host(c, &host, now_ms())).await;
+        });
+    }
+
+    fn host_event(&self, host: String, event: WireEvent) {
+        let Some(ctx) = self.ctx() else { return };
+        let payload = RemoteEventPayload { device: host, channel: event.channel, payload: event.payload };
+        events::emit_local(ctx.events(), REMOTE_EVENT_CHANNEL, &payload);
+    }
+
+    /// A paired host showed up on the network: connect, so its chats and events appear right away.
+    fn discovered(&self, id: String) {
+        let Some(ctx) = self.ctx() else { return };
+        tauri::async_runtime::spawn(async move {
+            let probe = id.clone();
+            let paired = ctx.db().call(move |c| Ok(store::list_hosts(c)?.iter().any(|h| h.node_id == probe))).await;
+            if !paired.unwrap_or(false) {
+                return;
+            }
+            if let Some(node) = ctx.remote().node().await {
+                if let Err(err) = node.connect_host(&id).await {
+                    tracing::debug!(%err, "remote: paired host not reachable yet");
+                }
+            }
+        });
+    }
+
+    fn changed(&self) {
+        if let Some(ctx) = self.ctx() {
+            events::emit_local(ctx.events(), REMOTE_STATUS_CHANNEL, &());
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl RemoteCtx for AppState {
+    fn db(&self) -> &Db {
+        &self.db
+    }
+
+    fn events(&self) -> &dyn EventSink {
+        self.events.as_ref()
+    }
+
+    fn remote(&self) -> &Remote {
+        &self.remote
+    }
+
+    fn data_dir(&self) -> &Path {
+        &self.paths.data_dir
+    }
+
+    fn backend(self: &Arc<Self>) -> Arc<dyn Backend> {
+        Arc::new(AppBackend { state: Arc::downgrade(self), client: ClientBackend::new(self) })
+    }
+}
+
+/// [`Backend`] of the desktop app: it also hosts paired clients (their requests go through the commands, see
+/// [`dispatch`]); the client side is [`ClientBackend`]'s.
+#[cfg(feature = "desktop")]
+struct AppBackend {
+    state: Weak<AppState>,
+    client: ClientBackend<AppState>,
+}
+
+#[cfg(feature = "desktop")]
 impl AppBackend {
-    fn state(&self) -> Option<Shared> {
+    fn state(&self) -> Option<Arc<AppState>> {
         self.state.upgrade()
     }
 }
 
+#[cfg(feature = "desktop")]
 impl Backend for AppBackend {
     fn client_level(&self, client: String) -> BoxFut<Option<AccessLevel>> {
         let state = self.state();
@@ -269,20 +407,17 @@ impl Backend for AppBackend {
         })
     }
 
-    fn client_paired(&self, client: String, name: String) -> BoxFut<AppResult<()>> {
+    fn client_paired(&self, client: String, name: String, kind: DeviceKind) -> BoxFut<AppResult<()>> {
         let state = self.state();
         Box::pin(async move {
             let state = state.ok_or_else(|| AppError::Other("application shutting down".into()))?;
-            state.db.call(move |c| store::upsert_client(c, &client, &name, AccessLevel::Full, now_ms())).await
+            let level = kind.default_level();
+            state.db.call(move |c| store::upsert_client(c, &client, &name, level, kind, now_ms())).await
         })
     }
 
     fn host_paired(&self, host: String, name: String) -> BoxFut<AppResult<()>> {
-        let state = self.state();
-        Box::pin(async move {
-            let state = state.ok_or_else(|| AppError::Other("application shutting down".into()))?;
-            state.db.call(move |c| store::upsert_host(c, &host, &name, now_ms())).await
-        })
+        self.client.host_paired(host, name)
     }
 
     fn client_seen(&self, client: String) {
@@ -293,38 +428,18 @@ impl Backend for AppBackend {
     }
 
     fn host_seen(&self, host: String) {
-        let Some(state) = self.state() else { return };
-        tauri::async_runtime::spawn(async move {
-            let _ = state.db.call(move |c| store::touch_host(c, &host, now_ms())).await;
-        });
+        self.client.host_seen(host);
     }
 
     fn host_event(&self, host: String, event: WireEvent) {
-        let Some(state) = self.state() else { return };
-        let payload = RemoteEventPayload { device: host, channel: event.channel, payload: event.payload };
-        events::emit_local(state.events.as_ref(), REMOTE_EVENT_CHANNEL, &payload);
+        self.client.host_event(host, event);
     }
 
-    /// A paired host showed up on the network: connect, so its chats and events appear right away.
     fn discovered(&self, id: String) {
-        let Some(state) = self.state() else { return };
-        tauri::async_runtime::spawn(async move {
-            let probe = id.clone();
-            let paired = state.db.call(move |c| Ok(store::list_hosts(c)?.iter().any(|h| h.node_id == probe))).await;
-            if !paired.unwrap_or(false) {
-                return;
-            }
-            if let Some(node) = state.remote.node().await {
-                if let Err(err) = node.connect_host(&id).await {
-                    tracing::debug!(%err, "remote: paired host not reachable yet");
-                }
-            }
-        });
+        self.client.discovered(id);
     }
 
     fn changed(&self) {
-        if let Some(state) = self.state() {
-            events::emit_local(state.events.as_ref(), REMOTE_STATUS_CHANNEL, &());
-        }
+        self.client.changed();
     }
 }

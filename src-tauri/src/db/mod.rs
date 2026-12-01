@@ -1,14 +1,21 @@
 //! SQLite access. All queries go through [`Db::call`], which runs on Tokio's blocking pool
 //! so the async runtime (and therefore the UI) never waits on disk I/O.
 
+// Chats, projects, usage and memory: the desktop app's (the phone app only stores its paired hosts and settings).
+#[cfg(feature = "desktop")]
 pub mod chat;
+#[cfg(feature = "desktop")]
 pub mod memories;
 pub mod migrations;
+#[cfg(feature = "desktop")]
 pub mod projects;
+#[cfg(feature = "desktop")]
 pub mod providers;
 pub mod remote;
 pub mod settings;
+#[cfg(feature = "desktop")]
 pub mod threads;
+#[cfg(feature = "desktop")]
 pub mod usage;
 
 use std::path::Path;

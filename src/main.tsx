@@ -4,8 +4,9 @@ import "./styles/index.css";
 import { LocalizedApp } from "./LocalizedApp";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { disableBrowserShortcuts } from "@/lib/browserKeys";
+import { installPasteGuard } from "@/lib/pasteGuard";
 import { getLang, setLang } from "@/i18n";
-import { ipc, isTauri, quickWindow, windowLabel } from "@/lib/ipc";
+import { diagnostics, ipc, isTauri, quickWindow, windowLabel } from "@/lib/ipc";
 import { IS_LINUX } from "@/lib/platform";
 
 // Linux (WebKitGTK): lighter effects, see the end of styles/index.css.
@@ -16,6 +17,15 @@ if (!root) throw new Error("#root element missing");
 
 if (isTauri()) {
   disableBrowserShortcuts();
+  // WebKitGTK versions where pasting with an empty clipboard crashes the app: the backend reads the clipboard.
+  if (IS_LINUX) {
+    void diagnostics
+      .webview()
+      .then((info) => {
+        if (info.pasteGuard) installPasteGuard();
+      })
+      .catch(() => undefined);
+  }
   // Errors outside React's render tree (event handlers, promises) end up in the backend log too.
   window.addEventListener("error", (e) => void ipc.log("error", `Uncaught: ${e.message}\n${e.error?.stack ?? ""}`));
   window.addEventListener("unhandledrejection", (e) => void ipc.log("error", `Unhandled rejection: ${String(e.reason)}`));

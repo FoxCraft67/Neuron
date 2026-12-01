@@ -9,12 +9,17 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "mobile:vite": "vite --config mobile/vite.config.ts",
+    "mobile:build": "tsc -b && vite build --config mobile/vite.config.ts",
+    "mobile:dev": "cd mobile && tauri dev",
+    "mobile:android": "cd mobile && tauri android"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-barcode-scanner": "~2.4.6",
     "@tauri-apps/plugin-dialog": "~2.7.3",
     "@tauri-apps/plugin-notification": "~2.4.0",
     "class-variance-authority": "^0.7.1",

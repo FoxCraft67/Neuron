@@ -53,6 +53,9 @@ pub struct RemoteCapabilities {
     /// Target OS: `"windows"`, `"linux"`, `"macos"`.
     pub os: String,
     pub version: String,
+    /// Whether this host supports the `subscribe_events` per-connection event filter RPC.
+    #[serde(default)]
+    pub event_filter: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +123,7 @@ pub fn capabilities(settings: &RemoteSettings) -> RemoteCapabilities {
         workspace_scope: settings.remote_tools_scope,
         os: current_os().into(),
         version: env!("CARGO_PKG_VERSION").into(),
+        event_filter: true,
     }
 }
 

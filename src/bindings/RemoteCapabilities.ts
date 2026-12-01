@@ -12,4 +12,8 @@ workspaceTools: boolean, workspaceScope: WorkspaceScope,
 /**
  * Target OS: `"windows"`, `"linux"`, `"macos"`.
  */
-os: string, version: string, };
+os: string, version: string, 
+/**
+ * Whether this host supports the `subscribe_events` per-connection event filter RPC.
+ */
+eventFilter: boolean, };

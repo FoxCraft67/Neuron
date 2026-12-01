@@ -1,0 +1,51 @@
+import type { Translation } from "../catalog";
+import type fr from "../fr/mobile";
+
+/** Namespace « mobile » (phone app, mobile/) — English. */
+const mobile: Translation<typeof fr> = {
+  tabChats: "Chats",
+  tabDevices: "Computers",
+  tabSettings: "Settings",
+  back: "Back",
+  newChat: "New chat",
+
+  filterAll: "All",
+  filterAttention: "To handle",
+  filterRunning: "Running",
+  noChats: "No chats yet.",
+  noChatsFiltered: "Nothing here.",
+  noComputer: "First pair a computer running Neuron.",
+  pairComputer: "Pair a computer",
+  pickProject: "In which project?",
+  noProjects: "No projects on the connected computers.",
+  offline: "offline",
+
+  computers: "Paired computers",
+  noComputers: "No paired computer.",
+  connected: "connected",
+  forget: "Forget",
+  forgetConfirm: "Stop controlling {name} from this phone?",
+  addComputer: "Add a computer",
+  addComputerHint:
+    "On the computer: Settings → Devices → Add a device (or `neuron remote pair` on a server), then scan the QR code.",
+  scan: "Scan the QR code",
+  scanUnavailable: "The scanner is only available on the phone: paste the invitation.",
+  invitePlaceholder: "neuron-pair:…",
+  pairWithInvite: "Pair",
+  nearby: "On this network",
+  nearbyEmpty: "No computer visible on this network.",
+  codePlaceholder: "6-digit code",
+  paired: "Paired with {name}",
+  pairFailed: "Pairing failed",
+
+  deviceName: "Name of this phone",
+  deviceNameHint: "Shown on the paired computers.",
+  save: "Save",
+  internet: "Outside the local network",
+  internetHint: "Reach the paired computers from anywhere (public relays, end-to-end encrypted).",
+  notificationsHint:
+    "Notifications: while the app runs, a chat waiting for your approval, done or failed is reported to you.",
+  version: "Version {version}",
+};
+
+export default mobile;

@@ -14,6 +14,7 @@ import { useAgentEventBridge } from "@/hooks/useAgentEventBridge";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useRemoteDevices } from "@/hooks/useRemoteDevices";
 import { useUpdates } from "@/hooks/useUpdates";
+import { useStartupDiagnostics } from "@/hooks/useDiagnostics";
 import { ipc } from "@/lib/ipc";
 import { useDashboard } from "@/stores/dashboard";
 import { useDevices } from "@/stores/devices";
@@ -97,6 +98,7 @@ export function AppShell() {
   useAgentEventBridge();
   useRemoteDevices();
   useUpdates();
+  useStartupDiagnostics();
   useHydrateOpenThread();
   usePrefetchViews();
 

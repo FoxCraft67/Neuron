@@ -163,6 +163,36 @@ stop_running() {
   fi
 }
 
+# WebKitGTK installed on the system (the display engine Neuron runs in), e.g. 2.54.1.
+webkit_version() {
+  case "$FAMILY" in
+    arch) pacman -Q webkit2gtk-4.1 2>/dev/null | awk '{print $2}' ;;
+    debian) dpkg-query -W -f='${Version}\n' libwebkit2gtk-4.1-0 2>/dev/null ;;
+    fedora) rpm -q --qf '%{VERSION}\n' webkit2gtk4.1 2>/dev/null | grep -v 'not installed' || true ;;
+  esac | sed 's/^[0-9]*://'
+}
+
+# WebKitGTK 2.54.0 and 2.54.1 crash Neuron when pasting with an empty clipboard (fixed in 2.54.2). Neuron works
+# around it, but the system should be updated.
+check_webkit() {
+  local version
+  version=$(webkit_version)
+  case "$version" in
+    2.54.0* | 2.54.1*) ;;
+    *) return 0 ;;
+  esac
+  warn "$(m "WebKitGTK $version a un bug qui peut faire planter Neuron quand on colle avec un presse-papiers vide (corrigé en 2.54.2)." "WebKitGTK $version has a bug that can crash Neuron when pasting with an empty clipboard (fixed in 2.54.2).")"
+  case "$FAMILY" in
+    arch)
+      if ask "$(m "Mettre à jour le système maintenant (sudo pacman -Syu) ?" "Upgrade the system now (sudo pacman -Syu)?")" y; then
+        sudo pacman -Syu --noconfirm || warn "$(m "La mise à jour du système a échoué : lance « sudo pacman -Syu » plus tard." "The system upgrade failed: run \"sudo pacman -Syu\" later.")"
+      fi
+      ;;
+    debian) info "$(m "Mets le système à jour dès que ta distribution publie WebKitGTK 2.54.2 : sudo apt update && sudo apt upgrade" "Update the system as soon as your distribution ships WebKitGTK 2.54.2: sudo apt update && sudo apt upgrade")" ;;
+    fedora) info "$(m "Mets le système à jour : sudo dnf upgrade --refresh" "Update the system: sudo dnf upgrade --refresh")" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- dependencies
 
 install_deps() {
@@ -391,6 +421,7 @@ do_install() {
     stop_running
     build_and_install
   fi
+  check_webkit
   after_install
 }
 

@@ -23,9 +23,33 @@ pub async fn run(cmd: Command, paths: &crate::state::AppPaths) -> AppResult<i32>
     }
 }
 
+/// Known WebKitGTK crash: checked on the version loaded by the running app (`running`), else on the one installed.
+/// After a system update the app keeps the old library until it restarts.
+fn print_webview_warning(running: Option<&str>) {
+    let installed = crate::webkit::runtime_version();
+    let hint = crate::webkit::info().upgrade_hint;
+    let Some(version) = running.or(installed.as_deref()) else { return };
+    if let Some(warning) = crate::webkit::crash_warning(version, hint.as_deref()) {
+        let fixed = installed.as_deref().is_some_and(|v| v != version && !crate::webkit::has_paste_crash(v));
+        if fixed {
+            println!(
+                "{}",
+                crate::tr!(
+                    "! WebKitGTK {version} est encore chargé : redémarre Neuron pour utiliser la version corrigée ({}).",
+                    "! WebKitGTK {version} is still loaded: restart Neuron to use the fixed version ({}).",
+                    installed.as_deref().unwrap_or_default()
+                )
+            );
+        } else {
+            println!("! {warning}");
+        }
+    }
+}
+
 async fn status(dir: &Path) -> AppResult<i32> {
     let Some(info) = control::probe(dir).await else {
         println!("{}", crate::tr!("Neuron {} — arrêté", "Neuron {} — not running", env!("CARGO_PKG_VERSION")));
+        print_webview_warning(None);
         return Err(AppError::NotRunning);
     };
     let remote: RemoteStatus = control::call(dir, "remote_status", Value::Null).await?;
@@ -41,6 +65,7 @@ async fn status(dir: &Path) -> AppResult<i32> {
         crate::tr!("Neuron {} — actif : {mode}, pid {}", "Neuron {} — running: {mode}, pid {}", info.version, info.pid)
     );
     println!("{}", crate::tr!("Données : {}", "Data: {}", info.data_dir));
+    print_webview_warning(info.webview.as_deref());
     println!();
     print_remote(&remote);
     let connected = devices.clients.iter().filter(|c| c.connected).count();
@@ -234,7 +259,8 @@ async fn pair(dir: &Path) -> AppResult<i32> {
         )
     );
     // Internet mode: the invitation lets a device outside the local network pair (same window, same code).
-    if let Some(invite) = control::call::<RemoteStatus>(dir, "remote_status", Value::Null).await?.invite {
+    let status: RemoteStatus = control::call(dir, "remote_status", Value::Null).await?;
+    if let Some(invite) = status.invite {
         println!(
             "{}",
             crate::tr!(
@@ -243,6 +269,17 @@ async fn pair(dir: &Path) -> AppResult<i32> {
             )
         );
         println!("  {invite}");
+    }
+    // Same window as a QR code (with this device's addresses), for a phone: headless hosts can be paired too.
+    if let Some(link) = status.pairing_link {
+        if let Ok(qr) = crate::remote::pairing::qr_unicode(&link) {
+            println!("{}", crate::tr!("Depuis un téléphone, scanne :", "From a phone, scan:"));
+            println!();
+            for line in qr.lines() {
+                println!("  {line}");
+            }
+            println!();
+        }
     }
     loop {
         tokio::select! {

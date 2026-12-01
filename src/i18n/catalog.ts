@@ -7,6 +7,7 @@ import chatFr from "./fr/chat";
 import commonFr from "./fr/common";
 import homeFr from "./fr/home";
 import memoryFr from "./fr/memory";
+import mobileFr from "./fr/mobile";
 import projectFr from "./fr/project";
 import quickFr from "./fr/quick";
 import settingsFr from "./fr/settings";
@@ -15,6 +16,7 @@ import chatEn from "./en/chat";
 import commonEn from "./en/common";
 import homeEn from "./en/home";
 import memoryEn from "./en/memory";
+import mobileEn from "./en/mobile";
 import projectEn from "./en/project";
 import quickEn from "./en/quick";
 import settingsEn from "./en/settings";
@@ -29,6 +31,7 @@ const fr = {
   quick: quickFr,
   settings: settingsFr,
   memory: memoryFr,
+  mobile: mobileFr,
 };
 
 export type Catalog = typeof fr;
@@ -45,6 +48,7 @@ const en: { [N in keyof Catalog]: Translation<Catalog[N]> } = {
   quick: quickEn,
   settings: settingsEn,
   memory: memoryEn,
+  mobile: mobileEn,
 };
 
 export const catalogs = { fr, en } as const;

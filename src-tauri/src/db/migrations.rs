@@ -17,6 +17,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0009_remote_devices", include_str!("../../migrations/0009_remote_devices.sql")),
     ("0010_thread_organization", include_str!("../../migrations/0010_thread_organization.sql")),
     ("0011_remote_workspace", include_str!("../../migrations/0011_remote_workspace.sql")),
+    ("0012_device_kind", include_str!("../../migrations/0012_device_kind.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -190,6 +191,7 @@ mod tests {
         conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')", []).unwrap();
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn migrates_v9_to_v10_and_rebuilds_messages_fts() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -209,7 +211,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 11);
+        assert_eq!(LATEST_VERSION, 12);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {

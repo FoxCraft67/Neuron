@@ -278,6 +278,8 @@ const settings = {
   devicesPairSubmit: "Appairer",
   devicesPairedHost: "{name} est appairé : ses chats apparaissent dans la barre latérale.",
   devicesInviteLabel: "Invitation (hors du réseau local)",
+  devicesPhoneQrLabel: "Depuis un téléphone (app Neuron), scannez ce code",
+  devicesInviteQrAlt: "QR code de l'invitation d'appairage",
   devicesInviteHint:
     "Sur un appareil qui n'est pas sur ce réseau : Ajouter un appareil → Appairer avec une invitation, puis collez-la.",
   devicesInviteTitle: "Appairer avec une invitation",
@@ -325,6 +327,13 @@ const settings = {
     "La mise à jour s'exécute dans un terminal (install.sh) : Neuron se ferme le temps de l'installer (quelques secondes), relancez-le ensuite.",
   updatesAuto: "Vérifier automatiquement",
   updatesAutoDescription: "Au démarrage puis toutes les 12 h ; une notification par nouvelle version.",
+  webkitBugTitle: "WebKitGTK {version} : crash connu au collage",
+  webkitBugBody:
+    "Cette version du moteur d'affichage fait planter Neuron quand on colle avec un presse-papiers vide (corrigé en 2.54.2). En attendant, Neuron lit le presse-papiers lui-même. Mettez le système à jour, puis redémarrez Neuron :",
+  webkitBugToast: "Mettez le système à jour (WebKitGTK 2.54.2 ou plus récent), puis redémarrez Neuron.",
+  crashToastTitle: "Neuron s'est fermé de façon inattendue",
+  crashToastBody: "La session lancée {time} ne s'est pas terminée normalement. Son journal est dans le dossier logs.",
+  crashToastWebkit: "Cause probable : le bug de WebKitGTK {version} au collage. Mettez le système à jour.",
 } satisfies Record<string, Message>;
 
 export default settings;

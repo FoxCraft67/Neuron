@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "Capabilities of the phone app's window",
+  "windows": ["main"],
+  "platforms": ["android", "iOS", "linux", "windows", "macOS"],
+  "permissions": ["core:default", "dialog:allow-open", "notification:default"]
+}

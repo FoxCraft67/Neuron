@@ -14,7 +14,8 @@ optdepends=(
   'libnotify: desktop notifications'
   'kitty: terminal opened to install / sign in to the agents (or alacritty, konsole, gnome-terminal…)'
 )
-options=('!lto' '!debug')
+# !strip: keep the function names (no debug info) so that `coredumpctl` traces of a crash are readable.
+options=('!lto' '!debug' '!strip')
 # Nothing to download: the repository containing this PKGBUILD is built.
 source=()
 sha256sums=()

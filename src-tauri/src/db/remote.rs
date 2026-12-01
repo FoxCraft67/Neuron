@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{AppError, AppResult};
+use crate::remote::protocol::DeviceKind;
 
 /// What a paired client may do on this device. Ordered: each level includes the previous ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -89,6 +90,7 @@ pub struct RemoteClient {
     pub node_id: String,
     pub name: String,
     pub level: AccessLevel,
+    pub kind: DeviceKind,
     #[ts(type = "number")]
     pub created_at: i64,
     #[ts(type = "number | null")]
@@ -119,8 +121,9 @@ fn client_row(r: &Row<'_>) -> rusqlite::Result<RemoteClient> {
         node_id: r.get(0)?,
         name: r.get(1)?,
         level: AccessLevel::parse(&r.get::<_, String>(2)?),
-        created_at: r.get(3)?,
-        last_seen: r.get(4)?,
+        kind: DeviceKind::parse(&r.get::<_, String>(3)?),
+        created_at: r.get(4)?,
+        last_seen: r.get(5)?,
         connected: false,
     })
 }
@@ -137,18 +140,26 @@ fn host_row(r: &Row<'_>) -> rusqlite::Result<RemoteHost> {
 }
 
 /// Pairing a device again keeps its level (a re-pairing never silently widens nor narrows access).
-pub fn upsert_client(conn: &Connection, node_id: &str, name: &str, level: AccessLevel, now: i64) -> AppResult<()> {
+pub fn upsert_client(
+    conn: &Connection,
+    node_id: &str,
+    name: &str,
+    level: AccessLevel,
+    kind: DeviceKind,
+    now: i64,
+) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO remote_clients (node_id, name, level, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)
-         ON CONFLICT(node_id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen",
-        params![node_id, name, level.as_str(), now],
+        "INSERT INTO remote_clients (node_id, name, level, kind, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT(node_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, last_seen = excluded.last_seen",
+        params![node_id, name, level.as_str(), kind.as_str(), now],
     )?;
     Ok(())
 }
 
 pub fn list_clients(conn: &Connection) -> AppResult<Vec<RemoteClient>> {
-    let mut stmt = conn
-        .prepare_cached("SELECT node_id, name, level, created_at, last_seen FROM remote_clients ORDER BY created_at")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, name, level, kind, created_at, last_seen FROM remote_clients ORDER BY created_at",
+    )?;
     let rows = stmt.query_map([], client_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -298,15 +309,24 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.call(|c| {
             assert_eq!(client_level(c, "a")?, None);
-            upsert_client(c, "a", "Portable", AccessLevel::Full, 1)?;
+            upsert_client(c, "a", "Portable", AccessLevel::Full, DeviceKind::Desktop, 1)?;
             assert_eq!(client_level(c, "a")?, Some(AccessLevel::Full));
             set_client_level(c, "a", AccessLevel::Read)?;
             // Pairing again renames but keeps the level chosen by the user.
-            upsert_client(c, "a", "Portable Arch", AccessLevel::Full, 2)?;
+            upsert_client(c, "a", "Portable Arch", AccessLevel::Full, DeviceKind::Desktop, 2)?;
+            upsert_client(c, "p", "Pixel", DeviceKind::Phone.default_level(), DeviceKind::Phone, 3)?;
             let clients = list_clients(c)?;
-            assert_eq!((clients[0].name.as_str(), clients[0].level), ("Portable Arch", AccessLevel::Read));
+            assert_eq!(
+                (clients[0].name.as_str(), clients[0].level, clients[0].kind),
+                ("Portable Arch", AccessLevel::Read, DeviceKind::Desktop)
+            );
+            assert_eq!(
+                (clients[1].name.as_str(), clients[1].level, clients[1].kind),
+                ("Pixel", AccessLevel::Chat, DeviceKind::Phone)
+            );
             assert!(set_client_level(c, "zzz", AccessLevel::Chat).is_err());
             delete_client(c, "a")?;
+            delete_client(c, "p")?;
             assert_eq!(client_level(c, "a")?, None);
 
             upsert_host(c, "b", "PC", 3)?;

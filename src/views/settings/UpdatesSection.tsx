@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Download, Loader2, RefreshCw } from "lucide-react";
+import { Download, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import type { AppSettings } from "@/bindings/AppSettings";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { useWebviewInfo } from "@/hooks/useDiagnostics";
 import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
 import { formatPercent, formatRelative } from "@/lib/format";
@@ -29,6 +31,7 @@ export function UpdatesSection({ settings }: { settings: AppSettings }) {
   const installing = useUpdate((s) => s.installing);
   const progress = useUpdate((s) => s.progress);
   const [error, setError] = useState<string | null>(null);
+  const webview = useWebviewInfo();
   const tauri = isTauri();
 
   const handleCheck = async () => {
@@ -60,6 +63,20 @@ export function UpdatesSection({ settings }: { settings: AppSettings }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {webview?.pasteCrash && (
+        <Alert variant="destructive">
+          <TriangleAlert aria-hidden />
+          <AlertTitle>{t("settings.webkitBugTitle", { version: webview.version ?? "" })}</AlertTitle>
+          <AlertDescription>
+            <p>{t("settings.webkitBugBody")}</p>
+            {webview.upgradeHint && (
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground select-all">
+                {webview.upgradeHint}
+              </code>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       <Card size="sm" className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

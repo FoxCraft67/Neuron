@@ -55,6 +55,9 @@ import type { WorkspaceScope } from "@/bindings/WorkspaceScope";
 import type { UpdateInfo } from "@/bindings/UpdateInfo";
 import type { UpdateProgress } from "@/bindings/UpdateProgress";
 import type { UpdateResult } from "@/bindings/UpdateResult";
+import type { ClipboardContent } from "@/bindings/ClipboardContent";
+import type { CrashReport } from "@/bindings/CrashReport";
+import type { WebviewInfo } from "@/bindings/WebviewInfo";
 import {
   connectedHosts,
   deviceOfProject,
@@ -542,6 +545,14 @@ export const remote = {
   revoke: (nodeId: string) => invoke<void>("remote_revoke", { nodeId }),
   /** Stop controlling a device. */
   forget: (nodeId: string) => invoke<void>("remote_forget", { nodeId }),
+  /**
+   * Events a host sends this device: `summary` drops the token stream of every chat except `focus` (the phone's
+   * open chat). Hosts older than 0.2.12 refuse it and keep sending everything.
+   */
+  subscribeEvents: (device: string, mode: "all" | "summary", focus: string[]) =>
+    invoke<void>("remote_call", { device, method: "subscribe_events", args: { mode, focus } }),
+  /** Phone app: reconnect the paired hosts now (back on screen). */
+  reconnect: () => invoke<void>("reconnect"),
 } as const;
 
 /** Label of the webview this code runs in: "main" (the app) or "quick" (global quick prompt). */
@@ -577,6 +588,19 @@ export const updates = {
   install: () => invoke<void>("update_install"),
   /** Result of a silent Windows update launched just before this startup (consumed once). */
   takeResult: () => invoke<UpdateResult | null>("take_update_result"),
+} as const;
+
+/** Webview engine, its known bugs, and the previous run's crash (see src-tauri/src/webkit.rs, diagnostics.rs). */
+export const diagnostics = {
+  webview: () => invoke<WebviewInfo>("webview_info"),
+  /** The previous run did not quit normally (consumed once). */
+  takeCrash: () => invoke<CrashReport | null>("take_crash_marker"),
+  /**
+   * Clipboard read by the backend (WebKitGTK versions where the page's own paste crashes). `primary`: middle-click
+   * selection; `attachments`: also copied files and images, otherwise text only.
+   */
+  clipboardPaste: (primary: boolean, attachments: boolean) =>
+    invoke<ClipboardContent>("clipboard_paste", { primary, attachments }),
 } as const;
 
 /** `threadId` of the « update available » notification: its click opens Paramètres → Mises à jour. */

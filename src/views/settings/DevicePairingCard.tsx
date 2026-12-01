@@ -31,6 +31,7 @@ export function DevicePairingCard() {
 
   const pairing = status?.pairing ?? null;
   const invite = status?.invite ?? null;
+  const inviteQrSvg = status?.inviteQrSvg ?? null;
   const clients = devices?.clients ?? EMPTY_CLIENTS;
 
   const [starting, setStarting] = useState(false);
@@ -201,6 +202,19 @@ export function DevicePairingCard() {
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">{t("settings.devicesInviteHint")}</p>
+              </div>
+            )}
+
+            {inviteQrSvg !== null && (
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">{t("settings.devicesPhoneQrLabel")}</span>
+                <img
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(inviteQrSvg)}`}
+                  alt={t("settings.devicesInviteQrAlt")}
+                  width={180}
+                  height={180}
+                  className="size-[180px] shrink-0 rounded-md border bg-white p-1"
+                />
               </div>
             )}
 

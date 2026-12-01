@@ -27,8 +27,8 @@ function isBrowserShortcut(e: KeyboardEvent): boolean {
   return BLOCKED_CTRL.has(e.key.toLowerCase());
 }
 
-/** Keep the native Cut/Copy/Paste/spellcheck menu inside text fields. */
-function isEditable(target: EventTarget | null): boolean {
+/** Text fields (where the native Cut/Copy/Paste/spellcheck menu is kept). */
+export function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement) return !target.disabled;

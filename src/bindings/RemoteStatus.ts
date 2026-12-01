@@ -22,4 +22,12 @@ pairing: PairingCode | null,
 /**
  * Invitation (id + code) of the open pairing window, when it accepts devices outside the local network.
  */
-invite: string | null, };
+invite: string | null, 
+/**
+ * Invitation of the open pairing window with this device's direct addresses (any network mode), for a phone.
+ */
+pairingLink: string | null, 
+/**
+ * SVG QR code of [`Self::pairing_link`], scanned by a phone.
+ */
+inviteQrSvg: string | null, };

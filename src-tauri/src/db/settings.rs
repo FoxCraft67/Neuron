@@ -23,6 +23,7 @@ pub fn set(conn: &Connection, key: &str, value: &Value) -> AppResult<()> {
 pub const CLAUDE_RATE_LIMITS: &str = "claude.rate_limits";
 
 /// Subscription windows reported by an agent (Claude: `rate_limit_event`; Codex: its session files).
+#[cfg(feature = "desktop")]
 pub fn rate_limits_key(agent: crate::agents::events::AgentKind) -> String {
     match agent {
         crate::agents::events::AgentKind::ClaudeCode => CLAUDE_RATE_LIMITS.to_string(),

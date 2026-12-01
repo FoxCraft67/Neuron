@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Single Tauri event channel carrying every [`AgentEventEnvelope`].
-pub const AGENT_EVENT_CHANNEL: &str = "agent://event";
+pub use crate::events::AGENT_EVENT_CHANNEL;
 
 /// Supported agent families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

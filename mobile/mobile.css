@@ -1,0 +1,20 @@
+/* Phone app: full-screen layout between the system bars (notch, gesture bar). */
+html,
+body,
+#root {
+  height: 100%;
+  overscroll-behavior: none;
+}
+
+.mobile-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.mobile-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* No hover on a touch screen: tap highlights stay discreet. */
+* {
+  -webkit-tap-highlight-color: transparent;
+}

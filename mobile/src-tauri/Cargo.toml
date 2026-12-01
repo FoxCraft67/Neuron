@@ -1,0 +1,31 @@
+[package]
+name = "neuron-mobile"
+version = "0.2.11"
+description = "Neuron for phones: control the chats of your paired computers"
+edition = "2024"
+rust-version = "1.85"
+# Shares src-tauri's lockfile, target folder and profiles (see its [workspace]).
+workspace = "../../src-tauri"
+
+[lib]
+name = "neuron_mobile_lib"
+# Android loads the cdylib, iOS links the staticlib; rlib for the desktop run used while developing.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+# The core shared with the desktop app, without the agents, tray and command line.
+neuron = { path = "../../src-tauri", default-features = false }
+tauri = { version = "2.12", features = ["protocol-asset"] }
+tauri-plugin-notification = "2.4"
+tauri-plugin-dialog = "2.7"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Pairing by scanning the QR code shown in the desktop app's Settings → Devices.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2.4"

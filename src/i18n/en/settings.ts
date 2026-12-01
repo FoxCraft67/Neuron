@@ -277,6 +277,8 @@ const settings: Translation<typeof fr> = {
   devicesPairSubmit: "Pair",
   devicesPairedHost: "{name} is paired: its chats appear in the sidebar.",
   devicesInviteLabel: "Invitation (outside the local network)",
+  devicesPhoneQrLabel: "From a phone (Neuron app), scan this code",
+  devicesInviteQrAlt: "Pairing invitation QR code",
   devicesInviteHint:
     "On a device that is not on this network: Add a device → Pair with an invitation, then paste it.",
   devicesInviteTitle: "Pair with an invitation",
@@ -324,6 +326,13 @@ const settings: Translation<typeof fr> = {
     "The update runs in a terminal (install.sh): Neuron closes while it is installed (a few seconds), start it again afterwards.",
   updatesAuto: "Check automatically",
   updatesAutoDescription: "At startup then every 12 h; one notification per new version.",
+  webkitBugTitle: "WebKitGTK {version}: known crash when pasting",
+  webkitBugBody:
+    "This version of the display engine crashes Neuron when pasting with an empty clipboard (fixed in 2.54.2). Meanwhile, Neuron reads the clipboard itself. Update the system, then restart Neuron:",
+  webkitBugToast: "Update the system (WebKitGTK 2.54.2 or newer), then restart Neuron.",
+  crashToastTitle: "Neuron closed unexpectedly",
+  crashToastBody: "The session started {time} did not end normally. Its log is in the logs folder.",
+  crashToastWebkit: "Likely cause: the WebKitGTK {version} paste bug. Update the system.",
 };
 
 export default settings;

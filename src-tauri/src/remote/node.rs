@@ -23,11 +23,12 @@ use ts_rs::TS;
 use super::mdns::{DiscoveryEvent, MdnsLookup};
 use super::pairing::{Exchange, PairingCode, PairingWindow, Role, wrong_code};
 use super::protocol::{
-    MAX_MESSAGE, MAX_PAIR_MESSAGE, PAIR_ALPN, PairConfirm, PairHello, PairOutcome, PairReply, RPC_ALPN, RpcRequest,
-    RpcResponse, WireEvent, net_err, read_frame, read_frame_bounded, write_frame,
+    DeviceKind, MAX_MESSAGE, MAX_PAIR_MESSAGE, PAIR_ALPN, PairConfirm, PairHello, PairOutcome, PairReply, RPC_ALPN,
+    RpcRequest, RpcResponse, WireEvent, net_err, read_frame, read_frame_bounded, write_frame,
 };
 use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
+use crate::events::AGENT_EVENT_CHANNEL;
 use crate::util::now_ms;
 
 pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -56,8 +57,8 @@ pub trait Backend: Send + Sync + 'static {
     fn reverse_call(&self, _host: String, _request: RpcRequest) -> BoxFut<AppResult<Value>> {
         Box::pin(async { Err(AppError::Invalid("reverse call not supported".into())) })
     }
-    /// A client just paired with this device (default level: full).
-    fn client_paired(&self, client: String, name: String) -> BoxFut<AppResult<()>>;
+    /// A client just paired with this device (default level depends on `kind`).
+    fn client_paired(&self, client: String, name: String, kind: DeviceKind) -> BoxFut<AppResult<()>>;
     /// This device just paired with a host.
     fn host_paired(&self, host: String, name: String) -> BoxFut<AppResult<()>>;
     fn client_seen(&self, client: String);
@@ -105,6 +106,44 @@ pub struct HostPath {
     pub rtt_ms: u32,
 }
 
+/// Per-connection event delivery mode configured via the `subscribe_events` RPC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventFilterMode {
+    /// Forward every host event (default; older clients never call `subscribe_events`).
+    #[default]
+    All,
+    /// Drop `agent://event` `MessageDelta` events except for threads listed in `focus`.
+    Summary,
+}
+
+/// Per-connection event filter applied by the host's outbound event stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFilter {
+    #[serde(default)]
+    pub mode: EventFilterMode,
+    #[serde(default)]
+    pub focus: HashSet<String>,
+}
+
+impl EventFilter {
+    /// Whether `event` should be forwarded on a connection with this filter.
+    pub fn allows(&self, event: &WireEvent) -> bool {
+        if self.mode == EventFilterMode::All {
+            return true;
+        }
+        if event.channel != AGENT_EVENT_CHANNEL {
+            return true;
+        }
+        let is_delta = event.payload.pointer("/event/kind").and_then(Value::as_str) == Some("MessageDelta");
+        if !is_delta {
+            return true;
+        }
+        event.payload.get("threadId").and_then(Value::as_str).is_some_and(|id| self.focus.contains(id))
+    }
+}
+
 /// Private, link-local or loopback address: the peer is on the local network.
 fn is_local_ip(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -112,6 +151,20 @@ fn is_local_ip(ip: std::net::IpAddr) -> bool {
         std::net::IpAddr::V6(v6) => {
             let first = v6.segments()[0];
             v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a local socket IP is worth advertising to another device inside a pairing invitation.
+fn is_shareable_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local() && !v4.is_multicast() && !v4.is_broadcast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            let is_link_local = (first & 0xffc0) == 0xfe80;
+            !v6.is_loopback() && !v6.is_unspecified() && !v6.is_multicast() && !is_link_local
         }
     }
 }
@@ -270,6 +323,28 @@ impl Node {
         self.addresses.add_endpoint_info(addr);
     }
 
+    /// Registers direct socket addresses for a peer endpoint id (e.g. parsed from a pairing invitation).
+    pub fn add_direct_addrs(&self, host: &str, addrs: &[SocketAddr]) -> AppResult<()> {
+        if addrs.is_empty() {
+            return Ok(());
+        }
+        let id = parse_id(host)?;
+        let addr = EndpointAddr::from_parts(id, addrs.iter().copied().map(iroh::TransportAddr::Ip));
+        self.add_addr(addr);
+        Ok(())
+    }
+
+    /// Current shareable direct socket addresses of this endpoint (cheap: reads iroh's cached address watcher).
+    pub fn direct_addrs(&self) -> Vec<SocketAddr> {
+        let mut addrs: Vec<SocketAddr> =
+            self.endpoint.addr().ip_addrs().copied().filter(|a| is_shareable_ip(a.ip())).collect();
+        // Prefer IPv4 addresses first for compact, broadly reachable invitations.
+        addrs.sort_by_key(|a| (a.is_ipv6(), *a));
+        addrs.dedup();
+        addrs.truncate(4);
+        addrs
+    }
+
     pub fn nearby(&self) -> Vec<NearbyDevice> {
         let mut list: Vec<NearbyDevice> = lock(&self.nearby)
             .iter()
@@ -326,12 +401,13 @@ impl Node {
         self.backend.changed();
     }
 
-    /// Invitation of the open pairing window, when a device outside the local network may use it.
+    /// Invitation of the open pairing window, when a device outside the local network may use it. Plain format
+    /// (no addresses): any Neuron version accepts it.
     pub fn invite(&self) -> Option<String> {
         let mut guard = lock(&self.pairing);
         match guard.as_ref() {
             Some(w) if w.is_open(now_ms()) => {
-                w.internet.then(|| super::pairing::invite(&self.id().to_string(), &w.code.code))
+                w.internet.then(|| super::pairing::invite(&self.id().to_string(), &w.code.code, &[]))
             }
             Some(w) if w.in_flight == 0 => {
                 *guard = None;
@@ -339,6 +415,21 @@ impl Node {
             }
             _ => None,
         }
+    }
+
+    /// Invitation of the open pairing window with this device's direct addresses, for the QR code scanned by a
+    /// phone: it reaches this device without mDNS (local network) or through the directory (internet mode).
+    /// Neuron 0.2.11 and older don't read the addresses: the QR code is only for newer versions.
+    pub fn pairing_link(&self) -> Option<String> {
+        let code = self.pairing()?;
+        let internet = lock(&self.pairing).as_ref().is_some_and(|w| w.internet);
+        let mut addrs = self.direct_addrs();
+        // Local network window: pairing is refused from any other address, so only local ones are given (a public
+        // IPv6 of the same LAN would be dialed first, then refused).
+        if !internet {
+            addrs.retain(|a| is_local_ip(a.ip()));
+        }
+        Some(super::pairing::invite(&self.id().to_string(), &code.code, &addrs))
     }
 
     /// The open pairing code, if any.
@@ -449,8 +540,8 @@ impl Node {
         if !keys.verify(&confirm.confirm) || !attempt.complete() {
             return write_frame(send, &PairOutcome { ok: false, reason: Some(wrong_code()) }).await;
         }
-        self.backend.client_paired(peer.to_string(), clean_name(&hello.name)).await?;
-        tracing::info!(peer = %peer.fmt_short(), "remote: device paired");
+        self.backend.client_paired(peer.to_string(), clean_name(&hello.name), hello.kind).await?;
+        tracing::info!(peer = %peer.fmt_short(), kind = hello.kind.as_str(), "remote: device paired");
         self.backend.changed();
         write_frame(send, &PairOutcome { ok: true, reason: None }).await
     }
@@ -466,7 +557,9 @@ impl Node {
         self.backend.client_seen(client.clone());
         self.backend.changed();
 
-        // Events of this device, pushed to the client as they happen.
+        // Events of this device, pushed to the client as they happen (filtered per connection).
+        let filter = Arc::new(Mutex::new(EventFilter::default()));
+        let forward_filter = Arc::clone(&filter);
         let mut rx = self.events.subscribe();
         let events_conn = conn.clone();
         let forward = tokio::spawn(async move {
@@ -479,6 +572,9 @@ impl Node {
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
+                if !lock(&forward_filter).allows(&event) {
+                    continue;
+                }
                 if write_frame(&mut send, &event).await.is_err() {
                     break;
                 }
@@ -488,7 +584,8 @@ impl Node {
         while let Ok((send, recv)) = conn.accept_bi().await {
             let node = Arc::clone(&self);
             let client = client.clone();
-            tokio::spawn(async move { node.answer(client, send, recv).await });
+            let filter = Arc::clone(&filter);
+            tokio::spawn(async move { node.answer(client, filter, send, recv).await });
         }
         forward.abort();
         if let Some(conns) = lock(&self.clients).get_mut(&peer) {
@@ -497,12 +594,31 @@ impl Node {
         self.backend.changed();
     }
 
-    async fn answer(&self, client: String, mut send: SendStream, mut recv: RecvStream) {
+    async fn answer(
+        &self,
+        client: String,
+        filter: Arc<Mutex<EventFilter>>,
+        mut send: SendStream,
+        mut recv: RecvStream,
+    ) {
         let Ok(bytes) = recv.read_to_end(MAX_MESSAGE).await else { return };
         let result = match serde_json::from_slice::<RpcRequest>(&bytes) {
             // Level read again for every request: a change or a revocation applies right away.
             Ok(request) => match self.backend.client_level(client.clone()).await {
-                Some(level) => self.backend.call(client, level, request).await,
+                Some(level) => {
+                    if request.method == "subscribe_events" {
+                        // Allowed at Read (any paired client); configures only this connection's event stream.
+                        match serde_json::from_value::<EventFilter>(request.args) {
+                            Ok(next) => {
+                                *lock(&filter) = next;
+                                Ok(Value::Null)
+                            }
+                            Err(err) => Err(AppError::Invalid(format!("subscribe_events: {err}"))),
+                        }
+                    } else {
+                        self.backend.call(client, level, request).await
+                    }
+                }
                 None => Err(AppError::Invalid(crate::tr!("appareil non appairé", "device not paired"))),
             },
             Err(err) => Err(AppError::Invalid(format!("bad request: {err}"))),
@@ -657,7 +773,7 @@ impl Node {
 
     /// Pairs with a host showing `code`; returns the host's name. The host is stored through
     /// [`Backend::host_paired`].
-    pub async fn pair(&self, host: &str, code: &str) -> AppResult<String> {
+    pub async fn pair(&self, host: &str, code: &str, kind: DeviceKind) -> AppResult<String> {
         let id = parse_id(host)?;
         let conn = tokio::time::timeout(CONNECT_TIMEOUT, self.endpoint.connect(id, PAIR_ALPN))
             .await
@@ -666,7 +782,7 @@ impl Node {
         let exchange = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(net_err)?;
             let (exchange, message) = Exchange::start(Role::Client, code, *self.id().as_bytes(), *id.as_bytes());
-            write_frame(&mut send, &PairHello { name: self.name.clone(), spake: message }).await?;
+            write_frame(&mut send, &PairHello { name: self.name.clone(), spake: message, kind }).await?;
             let (name, spake, confirm) = match read_frame_bounded::<PairReply>(&mut recv, MAX_PAIR_MESSAGE).await? {
                 PairReply::Refused { reason } => return Err(AppError::Invalid(reason)),
                 PairReply::Continue { name, spake, confirm } => (name, spake, confirm),
@@ -821,6 +937,7 @@ mod tests {
     #[derive(Default)]
     struct Mock {
         clients: Mutex<HashMap<String, AccessLevel>>,
+        client_kinds: Mutex<HashMap<String, DeviceKind>>,
         hosts: Mutex<HashMap<String, String>>,
         events: Mutex<Option<mpsc::UnboundedSender<WireEvent>>>,
     }
@@ -846,8 +963,9 @@ mod tests {
                 Ok(json!({ "reverseHost": host, "args": request.args }))
             })
         }
-        fn client_paired(&self, client: String, _name: String) -> BoxFut<AppResult<()>> {
-            lock(&self.clients).insert(client, AccessLevel::Full);
+        fn client_paired(&self, client: String, _name: String, kind: DeviceKind) -> BoxFut<AppResult<()>> {
+            lock(&self.clients).entry(client.clone()).or_insert_with(|| kind.default_level());
+            lock(&self.client_kinds).insert(client, kind);
             Box::pin(async { Ok(()) })
         }
         fn host_paired(&self, host: String, name: String) -> BoxFut<AppResult<()>> {
@@ -893,16 +1011,16 @@ mod tests {
         client.drop_host(&host_id);
 
         // No pairing window: refused. Wrong code: refused and counted.
-        assert!(client.pair(&host_id, "123456").await.is_err());
+        assert!(client.pair(&host_id, "123456", DeviceKind::Desktop).await.is_err());
         let code = host.open_pairing().unwrap();
         // Local network only (no internet mode): no invitation.
         assert!(host.invite().is_none());
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
-        assert!(client.pair(&host_id, wrong).await.is_err());
+        assert!(client.pair(&host_id, wrong, DeviceKind::Desktop).await.is_err());
         assert!(host.pairing().is_some(), "one failure leaves the window open");
 
         // Right code: both sides remember each other.
-        assert_eq!(client.pair(&host_id, &code.code).await.unwrap(), "PC");
+        assert_eq!(client.pair(&host_id, &code.code, DeviceKind::Desktop).await.unwrap(), "PC");
         assert!(host.pairing().is_none(), "the window closes once used");
         assert_eq!(lock(&host_backend.clients).get(&client_id), Some(&AccessLevel::Full));
         assert_eq!(lock(&client_backend.hosts).get(&host_id).map(String::as_str), Some("PC"));
@@ -964,10 +1082,13 @@ mod tests {
         let code = host.open_pairing().unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
         for _ in 0..3 {
-            assert!(client.pair(&host_id, wrong).await.is_err());
+            assert!(client.pair(&host_id, wrong, DeviceKind::Desktop).await.is_err());
         }
         assert!(host.pairing().is_none());
-        assert!(client.pair(&host_id, &code.code).await.is_err(), "the right code no longer works");
+        assert!(
+            client.pair(&host_id, &code.code, DeviceKind::Desktop).await.is_err(),
+            "the right code no longer works"
+        );
         client.shutdown().await;
         host.shutdown().await;
     }
@@ -982,10 +1103,10 @@ mod tests {
         let code = host.open_pairing().unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
         for _ in 0..2 {
-            assert!(client.pair(&host_id, wrong).await.is_err());
+            assert!(client.pair(&host_id, wrong, DeviceKind::Desktop).await.is_err());
         }
         assert!(host.pairing().is_some(), "two failures leave one last attempt");
-        assert_eq!(client.pair(&host_id, &code.code).await.unwrap(), "PC");
+        assert_eq!(client.pair(&host_id, &code.code, DeviceKind::Desktop).await.unwrap(), "PC");
         assert!(host.pairing().is_none());
         assert_eq!(lock(&host_backend.clients).get(&client_id), Some(&AccessLevel::Full));
         assert_eq!(lock(&client_backend.hosts).get(&host_id).map(String::as_str), Some("PC"));
@@ -1008,7 +1129,9 @@ mod tests {
             let conn = client.endpoint.connect(host_id, PAIR_ALPN).await.unwrap();
             let (mut send, mut recv) = conn.open_bi().await.unwrap();
             let (_exchange, msg) = Exchange::start(Role::Client, wrong, *client.id().as_bytes(), *host_id.as_bytes());
-            write_frame(&mut send, &PairHello { name: "Attacker".into(), spake: msg }).await.unwrap();
+            write_frame(&mut send, &PairHello { name: "Attacker".into(), spake: msg, kind: DeviceKind::Desktop })
+                .await
+                .unwrap();
             let reply: PairReply = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
             assert!(matches!(reply, PairReply::Continue { .. }), "attempt {attempt} should receive Continue");
             conn.close(0u32.into(), b"abort before confirm");
@@ -1018,7 +1141,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(host.pairing().is_none(), "aborted attempts must close the window");
         assert!(
-            client.pair(&host_id.to_string(), &code.code).await.is_err(),
+            client.pair(&host_id.to_string(), &code.code, DeviceKind::Desktop).await.is_err(),
             "the right code must no longer work after MAX_ATTEMPTS aborted exchanges"
         );
         client.shutdown().await;
@@ -1044,7 +1167,9 @@ mod tests {
                 let (mut send, mut recv) = conn.open_bi().await.unwrap();
                 let (_exchange, msg) =
                     Exchange::start(Role::Client, &wrong, *client_id.as_bytes(), *host_id.as_bytes());
-                write_frame(&mut send, &PairHello { name: "Burst".into(), spake: msg }).await.unwrap();
+                write_frame(&mut send, &PairHello { name: "Burst".into(), spake: msg, kind: DeviceKind::Desktop })
+                    .await
+                    .unwrap();
                 let reply: PairReply = read_frame_bounded(&mut recv, MAX_PAIR_MESSAGE).await.unwrap();
                 let got_oracle = matches!(reply, PairReply::Continue { .. });
                 conn.close(0u32.into(), b"done");
@@ -1061,7 +1186,7 @@ mod tests {
         assert_eq!(oracles, usize::from(super::super::pairing::MAX_ATTEMPTS));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(host.pairing().is_none());
-        assert!(client.pair(&host_id.to_string(), &code.code).await.is_err());
+        assert!(client.pair(&host_id.to_string(), &code.code, DeviceKind::Desktop).await.is_err());
         client.shutdown().await;
         host.shutdown().await;
     }
@@ -1092,11 +1217,7 @@ mod tests {
                 let keys = exchange.finish(&hello.spake).unwrap();
                 write_frame(
                     &mut send,
-                    &PairReply::Continue {
-                        name: "Fake PC".into(),
-                        spake: msg,
-                        confirm: keys.own_confirmation(),
-                    },
+                    &PairReply::Continue { name: "Fake PC".into(), spake: msg, confirm: keys.own_confirmation() },
                 )
                 .await
                 .unwrap();
@@ -1109,7 +1230,7 @@ mod tests {
 
         let (client, client_backend, _) = node("Portable", false).await;
         client.add_addr(rogue_addr);
-        let result = client.pair(&rogue_id.to_string(), "123456").await;
+        let result = client.pair(&rogue_id.to_string(), "123456", DeviceKind::Desktop).await;
         assert!(result.is_err(), "client must reject a host whose key confirmation failed");
         assert!(
             !lock(&client_backend.hosts).contains_key(&rogue_id.to_string()),
@@ -1131,7 +1252,10 @@ mod tests {
         let host_id = host.id().to_string();
         let code = host.open_pairing().unwrap();
 
-        let (res_a, res_b) = tokio::join!(client_a.pair(&host_id, &code.code), client_b.pair(&host_id, &code.code));
+        let (res_a, res_b) = tokio::join!(
+            client_a.pair(&host_id, &code.code, DeviceKind::Desktop),
+            client_b.pair(&host_id, &code.code, DeviceKind::Desktop)
+        );
         assert_eq!(usize::from(res_a.is_ok()) + usize::from(res_b.is_ok()), 1);
         assert_eq!(lock(&host_backend.clients).len(), 1);
         assert!(host.pairing().is_none());
@@ -1147,8 +1271,116 @@ mod tests {
         let (client, _, _) = node("Portable", false).await;
         client.add_addr(host.addr());
         assert!(host.open_pairing().is_err());
-        assert!(client.pair(&host.id().to_string(), "123456").await.is_err());
+        assert!(client.pair(&host.id().to_string(), "123456", DeviceKind::Desktop).await.is_err());
         client.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn event_filter_predicate() {
+        let delta = |thread_id: &str| WireEvent {
+            channel: AGENT_EVENT_CHANNEL.into(),
+            payload: json!({
+                "threadId": thread_id,
+                "ts": 1,
+                "event": { "kind": "MessageDelta", "messageId": "m1", "channel": "text", "text": "hi" }
+            }),
+        };
+        let status = |thread_id: &str| WireEvent {
+            channel: AGENT_EVENT_CHANNEL.into(),
+            payload: json!({
+                "threadId": thread_id,
+                "ts": 2,
+                "event": { "kind": "ThreadStatusChanged", "status": "done", "detail": null }
+            }),
+        };
+        let memory = WireEvent { channel: "memory://changed".into(), payload: Value::Null };
+        let resync = WireEvent { channel: RESYNC_CHANNEL.into(), payload: Value::Null };
+
+        // Default (`all`) forwards everything.
+        let all = EventFilter::default();
+        assert!(all.allows(&delta("t1")));
+        assert!(all.allows(&status("t1")));
+        assert!(all.allows(&memory));
+        assert!(all.allows(&resync));
+
+        // `summary` drops MessageDelta for non-focused threads, keeps focused deltas and all other events.
+        let summary = EventFilter { mode: EventFilterMode::Summary, focus: HashSet::from(["t1".to_string()]) };
+        assert!(summary.allows(&delta("t1")));
+        assert!(!summary.allows(&delta("t2")));
+        assert!(summary.allows(&status("t2")));
+        assert!(summary.allows(&memory));
+        assert!(summary.allows(&resync));
+
+        // Deserializing missing `focus` defaults to empty set.
+        let parsed: EventFilter = serde_json::from_value(json!({ "mode": "summary" })).unwrap();
+        assert!(!parsed.allows(&delta("t1")));
+        assert!(parsed.allows(&status("t1")));
+    }
+
+    #[tokio::test]
+    async fn phone_pairing_and_subscribe_events_filter() {
+        let (host, host_backend, host_events) = node("PC", true).await;
+        let (phone, phone_backend, _) = node("Pixel", false).await;
+        phone.add_addr(host.addr());
+        let host_id = host.id().to_string();
+        let phone_id = phone.id().to_string();
+
+        let code = host.open_pairing().unwrap();
+        assert_eq!(phone.pair(&host_id, &code.code, DeviceKind::Phone).await.unwrap(), "PC");
+        assert_eq!(lock(&host_backend.clients).get(&phone_id), Some(&AccessLevel::Chat));
+        assert_eq!(lock(&host_backend.client_kinds).get(&phone_id), Some(&DeviceKind::Phone));
+
+        // Even a Read-only client may call `subscribe_events`.
+        lock(&host_backend.clients).insert(phone_id.clone(), AccessLevel::Read);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *lock(&phone_backend.events) = Some(tx);
+
+        // Enable summary mode focused only on thread `t1`.
+        phone
+            .call(
+                &host_id,
+                RpcRequest { method: "subscribe_events".into(), args: json!({ "mode": "summary", "focus": ["t1"] }) },
+            )
+            .await
+            .unwrap();
+
+        let dropped_delta = WireEvent {
+            channel: AGENT_EVENT_CHANNEL.into(),
+            payload: json!({
+                "threadId": "t2",
+                "ts": 1,
+                "event": { "kind": "MessageDelta", "messageId": "m", "channel": "text", "text": "skip" }
+            }),
+        };
+        let focused_delta = WireEvent {
+            channel: AGENT_EVENT_CHANNEL.into(),
+            payload: json!({
+                "threadId": "t1",
+                "ts": 2,
+                "event": { "kind": "MessageDelta", "messageId": "m", "channel": "text", "text": "keep" }
+            }),
+        };
+        let unfocused_status = WireEvent {
+            channel: AGENT_EVENT_CHANNEL.into(),
+            payload: json!({
+                "threadId": "t2",
+                "ts": 3,
+                "event": { "kind": "ThreadStatusChanged", "status": "done", "detail": null }
+            }),
+        };
+
+        host_events.send(dropped_delta).unwrap();
+        host_events.send(focused_delta.clone()).unwrap();
+        host_events.send(unfocused_status.clone()).unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(first, focused_delta);
+        assert_eq!(second, unfocused_status);
+
+        phone.shutdown().await;
         host.shutdown().await;
     }
 

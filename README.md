@@ -120,6 +120,14 @@ On your PC: **Settings → Devices → Add a device**, pick the machine on your 
 - **Cross-device workspaces** (AI on your PC, files/shell on this server): enable remote tools on the target machine with `neuron remote tools on` (or `--scope full` for access outside Neuron projects), and give the PC `full` access (`neuron remote level <device> full`).
 - **Firewall**: allow UDP port `47831` (`ufw allow 47831/udp`) for direct connections.
 
+### Phone app (Android, preview)
+
+`mobile/` is Neuron for phones: follow your computers' chats, answer permission requests, start a chat in one of their projects. The phone runs no agent; it is a paired device with **Chat** access by default.
+
+- **Pair**: on the computer, **Settings → Devices → Add a device**, then scan the QR code from the phone (or `neuron remote pair` on a headless server, which prints it in the terminal).
+- **Install**: the APK is built by the *Android* workflow (run by hand) into the draft release `android-preview`, visible to the repository's collaborators only. Notifications show while the app runs; push with the app closed (ntfy / UnifiedPush) comes later.
+- **Develop**: `npm run mobile:dev` runs it in a desktop window; `npm run mobile:android dev` on a phone (Android SDK + NDK, `rustup target add aarch64-linux-android`, then `npm run mobile:android init` once).
+
 ---
 
 ## CLI reference
@@ -181,7 +189,9 @@ Run **`neuron help`** (or `neuron --help` / `neuron -h`) at any time to list eve
 ```bash
 npm ci
 npm run tauri dev        # full app in dev mode (or npm run dev:isolated for a separate data dir)
-cd src-tauri && cargo test
+npm run mobile:dev       # phone app in a desktop window
+cd src-tauri && cargo test                       # desktop
+cd src-tauri && cargo test --lib --no-default-features   # core shared with the phone app
 ```
 
-Stack: Tauri 2 (Rust, SQLite) + React 19 / TypeScript / Tailwind CSS 4. UI strings live in `src/i18n/{fr,en}/`; backend strings use `tr!` (`src-tauri/src/i18n.rs`).
+Stack: Tauri 2 (Rust, SQLite) + React 19 / TypeScript / Tailwind CSS 4. UI strings live in `src/i18n/{fr,en}/`; backend strings use `tr!` (`src-tauri/src/i18n.rs`). The Rust crate's `desktop` feature (default) holds the desktop app; without it, only the core the phone app (`mobile/src-tauri`) links: remote client, database, events, attachments.

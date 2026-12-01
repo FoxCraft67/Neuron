@@ -36,6 +36,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
+import { insertText } from "@/lib/textInsert";
 import { toast } from "@/stores/toast";
 
 type EditorViewMode = "edit" | "split" | "preview";
@@ -159,12 +160,7 @@ export function ContextEditor({
       }
 
       e.preventDefault();
-      const inserted = document.execCommand("insertText", false, "  ");
-      if (!inserted) {
-        const el = e.currentTarget;
-        el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
-        updateDraft(el.value);
-      }
+      insertText(e.currentTarget, "  ");
       return;
     }
 

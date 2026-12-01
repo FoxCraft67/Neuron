@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/input-group";
 import { ThreadSettingsBar } from "@/components/chat/ThreadSettingsBar";
 import { events, ipc, ipcErrorMessage } from "@/lib/ipc";
+import { PASTE_ATTACHMENTS_EVENT, type PastedAttachments } from "@/lib/pasteGuard";
 import { toast } from "@/stores/toast";
 import { useChat } from "@/stores/chat";
 import { NewMessagesPill } from "./NewMessagesPill";
@@ -459,6 +460,24 @@ export const Composer = memo(function Composer({
     };
   }, [addAttachments]);
 
+  // Files and images pasted while the backend reads the clipboard (WebKitGTK versions where the page's paste
+  // crashes, see lib/pasteGuard.ts): same paths as a drop and as a pasted screenshot.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const onPasted = (e: Event) => {
+      const pasted = (e as CustomEvent<PastedAttachments>).detail;
+      if (pasted.kind === "files") {
+        void addAttachments(pasted.paths.length, () => ipc.importAttachments(pasted.paths));
+      } else {
+        const name = pastedName(new File([], "image.png", { type: pasted.mime }));
+        void addAttachments(1, async () => [await ipc.pasteAttachment(name, pasted.mime, pasted.data)]);
+      }
+    };
+    el.addEventListener(PASTE_ATTACHMENTS_EVENT, onPasted);
+    return () => el.removeEventListener(PASTE_ATTACHMENTS_EVENT, onPasted);
+  }, [addAttachments]);
+
   const pickFiles = async () => {
     let paths: string[];
     try {
@@ -690,6 +709,7 @@ export const Composer = memo(function Composer({
             <InputGroupTextarea
               ref={textareaRef}
               data-composer
+              data-paste-attachments
               rows={1}
               value={value}
               onChange={onChange}

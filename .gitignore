@@ -56,3 +56,6 @@ scripts/*
 
 # Neuron project context (local)
 .neuron/
+
+# Phone app: generated Tauri schemas (gen/android is kept)
+mobile/src-tauri/gen/schemas/
