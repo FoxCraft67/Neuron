@@ -62,6 +62,11 @@ jobs:
         working-directory: mobile
         run: npx tauri android init --ci
 
+      # `init` leaves Tauri's default launcher icon: Neuron's adaptive icon (logo in the mask's safe zone, black
+      # background) is versioned in mobile/src-tauri/android-icons.
+      - name: Launcher icon
+        run: cp -r mobile/src-tauri/android-icons/. mobile/src-tauri/gen/android/app/src/main/res/
+
       - name: Build
         working-directory: mobile
         run: npx tauri android build --apk --target aarch64

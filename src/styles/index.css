@@ -4,6 +4,9 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
+/* The phone app's Vite root is mobile/: without this, the classes used only by src/ (buttons, inputs…) are missing. */
+@source "..";
+
 /*
  * Neuron — shadcn/ui variant (branch design/shadcn): "Neutral" dark theme, radix-nova style.
  *

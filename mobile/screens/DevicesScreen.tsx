@@ -11,11 +11,19 @@ import { toast } from "@/stores/toast";
 
 const EMPTY: never[] = [];
 
-/** QR code of the computer's pairing window (Settings → Devices, or `neuron remote pair`). Phone only. */
-async function scanInvite(): Promise<string | null> {
-  const { Format, scan } = await import("@tauri-apps/plugin-barcode-scanner");
-  const result = await scan({ formats: [Format.QRCode], windowed: false });
+/** QR code of the computer's pairing window (Settings → Devices, or `neuron remote pair`). Phone only.
+ *  `"denied"` when the camera permission is refused (the plugin doesn't ask for it by itself). */
+async function scanInvite(): Promise<string | null | "denied"> {
+  const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+  let permission = await scanner.checkPermissions();
+  if (permission !== "granted") permission = await scanner.requestPermissions();
+  if (permission !== "granted") return "denied";
+  const result = await scanner.scan({ formats: [scanner.Format.QRCode], windowed: false });
   return result.content || null;
+}
+
+function openAppSettings() {
+  void import("@tauri-apps/plugin-barcode-scanner").then((scanner) => scanner.openAppSettings());
 }
 
 /** Paired computers, and pairing a new one: QR code, pasted invitation, or a computer of this network + its code. */
@@ -62,11 +70,21 @@ export function DevicesScreen() {
       toast({ tone: "info", title: t("mobile.scanUnavailable") });
       return;
     }
-    let content: string | null;
+    let content: string | null | "denied";
     try {
       content = await scanInvite();
     } catch (err) {
-      toast({ tone: "danger", title: t("mobile.pairFailed"), description: ipcErrorMessage(err) });
+      toast({ tone: "danger", title: t("mobile.scanFailed"), description: ipcErrorMessage(err) });
+      return;
+    }
+    if (content === "denied") {
+      toast({
+        tone: "warn",
+        title: t("mobile.cameraDenied"),
+        description: t("mobile.cameraDeniedHint"),
+        actionLabel: t("mobile.openAppSettings"),
+        onClick: openAppSettings,
+      });
       return;
     }
     if (content) await pair(() => remote.pairInvite(content));

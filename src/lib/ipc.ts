@@ -103,6 +103,16 @@ export function isIpcError(value: unknown): value is IpcError {
 export function ipcErrorMessage(err: unknown): string {
   if (isIpcError(err)) return err.message;
   if (err instanceof Error) return err.message;
+  // Mobile plugins (camera, scanner…) reject with `{ message, code? }`, not an AppError.
+  if (typeof err === "object" && err !== null) {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === "string" && message) return message;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
   return String(err);
 }
 
