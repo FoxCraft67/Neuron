@@ -61,6 +61,7 @@ interface LiveState {
 
   hydrate: (summaries: ThreadSummary[]) => void;
   applyEvent: (envelope: AgentEventEnvelope, focusedThreadId: string | null) => void;
+  setTitle: (threadId: string, title: string) => void;
   markSeen: (id: string) => void;
   clearAttention: () => void;
   /** Hide a single thread card from the Live threads dock (does not stop or delete the chat). */
@@ -165,6 +166,11 @@ export const useLive = create<LiveState>((set, get) => ({
       return;
     }
 
+    if (event.kind === "ThreadTitleChanged") {
+      get().setTitle(threadId, event.title);
+      return;
+    }
+
     set((state) => {
       const t = state.threads[threadId];
       if (!t) return state;
@@ -228,6 +234,13 @@ export const useLive = create<LiveState>((set, get) => ({
       return { threads: { ...state.threads, [threadId]: next }, attention, dockDismissed };
     });
   },
+
+  setTitle: (threadId, title) =>
+    set((state) => {
+      const prev = state.threads[threadId];
+      if (!prev || prev.title === title) return state;
+      return { threads: { ...state.threads, [threadId]: { ...prev, title } } };
+    }),
 
   markSeen: (id) =>
     set((state) => {

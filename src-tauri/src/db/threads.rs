@@ -149,17 +149,20 @@ pub struct NewThread<'a> {
 
 pub fn create(conn: &Connection, t: &NewThread<'_>) -> AppResult<()> {
     let ws = t.workspace;
+    let title_source = if t.title.trim().is_empty() { "prompt" } else { "user" };
     conn.execute(
-        "INSERT INTO threads (id, project_id, agent, model, title, status, created_at, updated_at, cwd, permission_mode, effort,
-                              context, context_sources, workspace_device, workspace_device_name, workspace_cwd,
-                              workspace_project_id, workspace_project_name, workspace_grant_id, workspace_os)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'idle', ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        "INSERT INTO threads (id, project_id, agent, model, title, title_source, status, created_at, updated_at, cwd,
+                              permission_mode, effort, context, context_sources, workspace_device,
+                              workspace_device_name, workspace_cwd, workspace_project_id, workspace_project_name,
+                              workspace_grant_id, workspace_os)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'idle', ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         rusqlite::params![
             t.id,
             t.project_id,
             t.agent,
             t.model,
             t.title,
+            title_source,
             t.now,
             t.cwd,
             t.permission_mode,
@@ -252,6 +255,16 @@ pub fn set_title_if_empty(conn: &Connection, id: &str, title: &str) -> AppResult
     Ok(())
 }
 
+/// Set the thread's title from the agent's first answer, only if the title still comes from the prompt.
+pub fn set_agent_title(conn: &Connection, id: &str, title: &str) -> AppResult<bool> {
+    let n = conn.execute(
+        "UPDATE threads SET title = ?2, title_source = 'agent'
+         WHERE id = ?1 AND title_source = 'prompt' AND deleted_at IS NULL",
+        rusqlite::params![id, title],
+    )?;
+    Ok(n > 0)
+}
+
 /// Change model / effort / permission mode (applied when the session (re)starts).
 /// Mode switched by the agent itself (no restart).
 pub fn set_permission_mode(conn: &Connection, id: &str, mode: &str) -> AppResult<()> {
@@ -280,7 +293,10 @@ pub fn update_settings(
 }
 
 pub fn rename(conn: &Connection, id: &str, title: &str) -> AppResult<()> {
-    conn.execute("UPDATE threads SET title = ?2 WHERE id = ?1 AND deleted_at IS NULL", rusqlite::params![id, title])?;
+    conn.execute(
+        "UPDATE threads SET title = ?2, title_source = 'user' WHERE id = ?1 AND deleted_at IS NULL",
+        rusqlite::params![id, title],
+    )?;
     Ok(())
 }
 
@@ -566,6 +582,87 @@ mod tests {
             assert_eq!(count("SELECT COUNT(*) FROM tool_calls WHERE thread_id = 't1'")?, 0);
             assert_eq!(count("SELECT COUNT(*) FROM token_usage WHERE thread_id IS NULL")?, 1);
             assert!(matches!(restore(conn, "t1"), Err(AppError::NotFound(_))));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn title_source_tracks_prompt_agent_and_user() {
+        let db = Db::open_in_memory().unwrap();
+        db.call(|conn| {
+            let source_of = |id: &str| -> rusqlite::Result<String> {
+                conn.query_row("SELECT title_source FROM threads WHERE id = ?1", [id], |r| r.get(0))
+            };
+
+            // Empty title at creation starts as 'prompt'; set_agent_title succeeds once and refuses a second time.
+            create(
+                conn,
+                &NewThread {
+                    id: "t1",
+                    agent: AgentKind::ClaudeCode,
+                    project_id: None,
+                    model: None,
+                    title: "",
+                    cwd: ".",
+                    permission_mode: "manual",
+                    effort: None,
+                    context: None,
+                    workspace: None,
+                    now: 1,
+                },
+            )?;
+            set_title_if_empty(conn, "t1", "Prompt title")?;
+            assert_eq!(source_of("t1")?, "prompt");
+            assert!(set_agent_title(conn, "t1", "Agent title")?);
+            assert_eq!(get(conn, "t1")?.unwrap().title, "Agent title");
+            assert_eq!(source_of("t1")?, "agent");
+            assert!(!set_agent_title(conn, "t1", "Second agent title")?);
+            assert_eq!(get(conn, "t1")?.unwrap().title, "Agent title");
+
+            // Manual rename marks the title as 'user', blocking any agent auto-title.
+            create(
+                conn,
+                &NewThread {
+                    id: "t2",
+                    agent: AgentKind::Codex,
+                    project_id: None,
+                    model: None,
+                    title: "",
+                    cwd: ".",
+                    permission_mode: "manual",
+                    effort: None,
+                    context: None,
+                    workspace: None,
+                    now: 2,
+                },
+            )?;
+            rename(conn, "t2", "User title")?;
+            assert_eq!(source_of("t2")?, "user");
+            assert!(!set_agent_title(conn, "t2", "Agent override")?);
+            assert_eq!(get(conn, "t2")?.unwrap().title, "User title");
+
+            // Explicit non-empty title at creation starts as 'user'.
+            create(
+                conn,
+                &NewThread {
+                    id: "t3",
+                    agent: AgentKind::Antigravity,
+                    project_id: None,
+                    model: None,
+                    title: "Explicit title",
+                    cwd: ".",
+                    permission_mode: "manual",
+                    effort: None,
+                    context: None,
+                    workspace: None,
+                    now: 3,
+                },
+            )?;
+            assert_eq!(source_of("t3")?, "user");
+            assert!(!set_agent_title(conn, "t3", "Agent override")?);
+            assert_eq!(get(conn, "t3")?.unwrap().title, "Explicit title");
             Ok(())
         })
         .await

@@ -184,6 +184,9 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
     case "TurnSummary":
       // Only used for the notification (useAgentEventBridge).
       return items;
+    case "ThreadTitleChanged":
+      // Handled by the live and nav stores.
+      return items;
     case "SubagentUpdate":
       // Sub-agent progress is shown in the live dock; the chat timeline shows its tool calls.
       return items;

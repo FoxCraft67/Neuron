@@ -337,7 +337,14 @@ pub(crate) async fn rename_thread_inner(state: &AppState, thread_id: String, tit
     if title.is_empty() {
         return Err(AppError::Invalid(crate::tr!("le titre est vide", "the title is empty")));
     }
-    state.db.call(move |c| threads::rename(c, &thread_id, &title)).await
+    let (tid, t) = (thread_id.clone(), title.clone());
+    state.db.call(move |c| threads::rename(c, &tid, &t)).await?;
+    crate::agents::registry::emit_event(
+        state.events.as_ref(),
+        &thread_id,
+        crate::agents::events::AgentEvent::ThreadTitleChanged { title },
+    );
+    Ok(())
 }
 
 #[tauri::command]

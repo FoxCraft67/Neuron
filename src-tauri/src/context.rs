@@ -361,7 +361,9 @@ pub fn neuron_intro(
          Termine **chaque** réponse par une dernière ligne seule, invisible dans le chat : \
          `<!-- neuron: ok | résumé -->`. Statut : `ok` (demande accomplie), `partiel` (en partie) ou `échec` \
          (pas faite, bloquée, erreur) ; résumé : une phrase de moins de 120 caractères, en français, qui dit ce \
-         que tu as fait ou pourquoi ça a échoué. Neuron s'en sert pour la notification envoyée à l'utilisateur.\n\n\
+         que tu as fait ou pourquoi ça a échoué. Neuron s'en sert pour la notification envoyée à l'utilisateur. \
+         À ta **première** réponse dans un chat seulement, ajoute un titre court au chat : \
+         `<!-- neuron: ok | résumé | titre: 3 à 6 mots -->` (Neuron renomme le chat avec).\n\n\
          ## Mémoire globale\n\
          Neuron tient une mémoire partagée par tous les agents de l'utilisateur — profil, préférences techniques, \
          style de code, règles strictes —, comme la mémoire d'un assistant web. Elle t'est donnée au démarrage du \
@@ -380,7 +382,9 @@ pub fn neuron_intro(
          End **every** answer with one last line on its own, invisible in the chat: \
          `<!-- neuron: ok | summary -->`. Status (keep these exact words): `ok` (request done), `partiel` \
          (partly done) or `échec` (not done, blocked, error); summary: one sentence under 120 characters, in \
-         English, saying what you did or why it failed. Neuron uses it for the notification sent to the user.\n\n\
+         English, saying what you did or why it failed. Neuron uses it for the notification sent to the user. \
+         In your **first** answer in a chat only, also give the chat a short title: \
+         `<!-- neuron: ok | summary | title: 3 to 6 words -->` (Neuron renames the chat with it).\n\n\
          ## Global memory\n\
          Neuron keeps a memory shared by all the user's agents — profile, tech preferences, code style, strict \
          rules —, like a web assistant's memory. It is given to you when the chat starts if it isn't empty, and \

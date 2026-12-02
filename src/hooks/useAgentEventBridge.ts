@@ -149,6 +149,9 @@ export function useAgentEventBridge(): void {
     events
       .onAgentEvent((envelope) => {
         if (envelope.event.kind === "TurnSummary") summaries.set(envelope.threadId, envelope.event);
+        if (envelope.event.kind === "ThreadTitleChanged") {
+          useNav.getState().setChatTitle(envelope.threadId, envelope.event.title);
+        }
         useChat.getState().enqueue(envelope);
         useActivity.getState().apply(envelope);
         const live = useLive.getState();

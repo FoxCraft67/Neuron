@@ -1084,10 +1084,23 @@ impl AgentRegistry {
                     emit(sink, &id, AgentEvent::TokenUsageUpdate { delta: usage, cumulative, duration_ms });
                     let text = std::mem::take(&mut last_text);
                     if !silent && !stopped {
-                        use crate::agents::summary::{TurnOutcome, turn_summary};
+                        use crate::agents::summary::{TurnOutcome, turn_marker};
                         let (outcome, summary) = match &error {
-                            Some(message) => (TurnOutcome::Failure, turn_summary(message).1),
-                            None => turn_summary(&text),
+                            Some(message) => (TurnOutcome::Failure, turn_marker(message).summary),
+                            None => {
+                                let marker = turn_marker(&text);
+                                if let Some(title) = marker.title {
+                                    let (tid, t) = (id.clone(), title.clone());
+                                    match db.call(move |c| threads::set_agent_title(c, &tid, &t)).await {
+                                        Ok(true) => emit(sink, &id, AgentEvent::ThreadTitleChanged { title }),
+                                        Ok(false) => {}
+                                        Err(err) => {
+                                            tracing::warn!(thread = %id, %err, "agent title persist failed");
+                                        }
+                                    }
+                                }
+                                (marker.outcome, marker.summary)
+                            }
                         };
                         emit(sink, &id, AgentEvent::TurnSummary { outcome, summary });
                     }

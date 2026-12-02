@@ -23,20 +23,8 @@ function applySummary(updated: ThreadSummary): void {
 }
 
 function setOptimisticTitle(threadId: string, title: string): void {
-  useLive.setState((s) => {
-    const prev = s.threads[threadId];
-    if (!prev || prev.title === title) return s;
-    return { threads: { ...s.threads, [threadId]: { ...prev, title } } };
-  });
-  useNav.setState((s) => {
-    let changed = false;
-    const chats = s.chats.map((c) => {
-      if (c.id !== threadId || c.title === title) return c;
-      changed = true;
-      return { ...c, title };
-    });
-    return changed ? { chats } : s;
-  });
+  useLive.getState().setTitle(threadId, title);
+  useNav.getState().setChatTitle(threadId, title);
 }
 
 /** Rename a chat (optimistic, with rollback + toast on error). Returns true on success. */

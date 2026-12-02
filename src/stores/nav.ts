@@ -62,6 +62,7 @@ interface NavState {
   setDeviceOpen: (deviceId: string, open: boolean) => void;
   toggleSection: (section: SidebarSection) => void;
   setProjects: (projects: ProjectSummary[]) => void;
+  setChatTitle: (threadId: string, title: string) => void;
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -114,6 +115,17 @@ export const useNav = create<NavState>((set, get) => ({
   },
 
   setProjects: (projects) => set({ projects }),
+
+  setChatTitle: (threadId, title) =>
+    set((state) => {
+      let changed = false;
+      const chats = state.chats.map((c) => {
+        if (c.id !== threadId || c.title === title) return c;
+        changed = true;
+        return { ...c, title };
+      });
+      return changed ? { chats } : state;
+    }),
 }));
 
 /** Pinned chats first (most recently pinned first), then unpinned by recency. */

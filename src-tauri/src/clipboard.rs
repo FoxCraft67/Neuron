@@ -113,11 +113,10 @@ mod linux {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn local_file_uris_only() {
         assert_eq!(file_path("file:///home/me/a%20b.png").as_deref(), Some("/home/me/a b.png"));

@@ -18,6 +18,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0010_thread_organization", include_str!("../../migrations/0010_thread_organization.sql")),
     ("0011_remote_workspace", include_str!("../../migrations/0011_remote_workspace.sql")),
     ("0012_device_kind", include_str!("../../migrations/0012_device_kind.sql")),
+    ("0013_thread_title_source", include_str!("../../migrations/0013_thread_title_source.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -211,7 +212,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 12);
+        assert_eq!(LATEST_VERSION, 13);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {

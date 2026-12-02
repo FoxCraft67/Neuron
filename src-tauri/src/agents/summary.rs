@@ -19,8 +19,18 @@ pub enum TurnOutcome {
     Unknown,
 }
 
+/// Parsed `<!-- neuron: … -->` marker (or fallback to the first sentence when missing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnMarker {
+    pub outcome: TurnOutcome,
+    pub summary: String,
+    pub title: Option<String>,
+}
+
 /// Longest summary kept (a notification shows ~2 lines).
 const MAX_CHARS: usize = 180;
+/// Longest auto-generated chat title kept.
+const MAX_TITLE_CHARS: usize = 60;
 
 fn outcome_of(word: &str) -> Option<TurnOutcome> {
     match word.trim().to_lowercase().as_str() {
@@ -31,17 +41,34 @@ fn outcome_of(word: &str) -> Option<TurnOutcome> {
     }
 }
 
-fn shorten(text: &str) -> String {
+fn shorten_to(text: &str, max_chars: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= MAX_CHARS {
+    if flat.chars().count() <= max_chars {
         return flat;
     }
-    let cut: String = flat.chars().take(MAX_CHARS - 1).collect();
+    let cut: String = flat.chars().take(max_chars - 1).collect();
     format!("{}…", cut.trim_end())
 }
 
+fn shorten(text: &str) -> String {
+    shorten_to(text, MAX_CHARS)
+}
+
+fn strip_title_prefix(segment: &str) -> Option<&str> {
+    let trimmed = segment.trim();
+    let (prefix, rest) = trimmed.split_once(':')?;
+    if prefix.eq_ignore_ascii_case("titre") || prefix.eq_ignore_ascii_case("title") { Some(rest) } else { None }
+}
+
+fn clean_title(raw: &str) -> Option<String> {
+    let stripped = raw.replace("**", "").replace('`', "");
+    let trimmed = stripped.trim().trim_matches(['"', '\'', '«', '»', '“', '”', '‘', '’']).trim();
+    let short = shorten_to(trimmed, MAX_TITLE_CHARS);
+    if short.is_empty() { None } else { Some(short) }
+}
+
 /// The agent's `<!-- neuron: … -->` line (the last one), if any.
-fn marker(text: &str) -> Option<(TurnOutcome, String)> {
+fn marker(text: &str) -> Option<TurnMarker> {
     let mut rest = text;
     let mut found = None;
     while let Some(start) = rest.find("<!--") {
@@ -49,9 +76,21 @@ fn marker(text: &str) -> Option<(TurnOutcome, String)> {
         let Some(end) = after.find("-->") else { break };
         let body = after[..end].trim();
         if let Some(inner) = body.strip_prefix("neuron").and_then(|b| b.trim_start().strip_prefix(':')) {
-            let (word, summary) = inner.split_once('|').unwrap_or((inner, ""));
-            if let Some(outcome) = outcome_of(word) {
-                found = Some((outcome, shorten(summary)));
+            let mut segments = inner.split('|');
+            if let Some(outcome) = segments.next().and_then(outcome_of) {
+                let mut summary_parts = Vec::new();
+                let mut title = None;
+                for seg in segments {
+                    if let Some(raw_title) = strip_title_prefix(seg) {
+                        title = clean_title(raw_title);
+                    } else {
+                        let trimmed = seg.trim();
+                        if !trimmed.is_empty() {
+                            summary_parts.push(trimmed);
+                        }
+                    }
+                }
+                found = Some(TurnMarker { outcome, summary: shorten(&summary_parts.join(" | ")), title });
             }
         }
         rest = &after[end + 3..];
@@ -76,13 +115,19 @@ fn first_sentence(text: &str) -> String {
     shorten(&visible[..end])
 }
 
+/// Full end-of-turn marker (outcome, summary, optional chat title) from the agent's last message.
+pub fn turn_marker(last_text: &str) -> TurnMarker {
+    match marker(last_text) {
+        Some(TurnMarker { outcome, summary, title }) if !summary.is_empty() => TurnMarker { outcome, summary, title },
+        Some(TurnMarker { outcome, title, .. }) => TurnMarker { outcome, summary: first_sentence(last_text), title },
+        None => TurnMarker { outcome: TurnOutcome::Unknown, summary: first_sentence(last_text), title: None },
+    }
+}
+
 /// Summary of a finished turn from the agent's last message.
 pub fn turn_summary(last_text: &str) -> (TurnOutcome, String) {
-    match marker(last_text) {
-        Some((outcome, summary)) if !summary.is_empty() => (outcome, summary),
-        Some((outcome, _)) => (outcome, first_sentence(last_text)),
-        None => (TurnOutcome::Unknown, first_sentence(last_text)),
-    }
+    let m = turn_marker(last_text);
+    (m.outcome, m.summary)
 }
 
 #[cfg(test)]
@@ -112,5 +157,61 @@ mod tests {
     fn other_html_comments_are_ignored() {
         let text = "Voilà.\n<!-- note interne -->";
         assert_eq!(turn_summary(text), (TurnOutcome::Unknown, "Voilà.".into()));
+        assert_eq!(
+            turn_marker(text),
+            TurnMarker { outcome: TurnOutcome::Unknown, summary: "Voilà.".into(), title: None }
+        );
+    }
+
+    #[test]
+    fn parses_marker_with_fr_and_en_titles() {
+        let fr = "Détails.\n<!-- neuron: ok | Résumé clair | titre: Infos matérielles du serveur -->";
+        assert_eq!(
+            turn_marker(fr),
+            TurnMarker {
+                outcome: TurnOutcome::Success,
+                summary: "Résumé clair".into(),
+                title: Some("Infos matérielles du serveur".into()),
+            }
+        );
+
+        let en = "<!-- neuron: partiel | Half done | TITLE: \"Fix `login` **flow**\" -->";
+        assert_eq!(
+            turn_marker(en),
+            TurnMarker {
+                outcome: TurnOutcome::Partial,
+                summary: "Half done".into(),
+                title: Some("Fix login flow".into())
+            }
+        );
+
+        let apostrophe = "<!-- neuron: ok | Fait | titre: « Correction de l'auth » -->";
+        assert_eq!(turn_marker(apostrophe).title.as_deref(), Some("Correction de l'auth"));
+    }
+
+    #[test]
+    fn handles_missing_or_empty_title_and_pipes_in_summary() {
+        let no_title = "<!-- neuron: ok | Résumé simple -->";
+        assert_eq!(
+            turn_marker(no_title),
+            TurnMarker { outcome: TurnOutcome::Success, summary: "Résumé simple".into(), title: None }
+        );
+
+        let empty_title = "<!-- neuron: ok | Résumé simple | titre:   -->";
+        assert_eq!(
+            turn_marker(empty_title),
+            TurnMarker { outcome: TurnOutcome::Success, summary: "Résumé simple".into(), title: None }
+        );
+
+        let piped = "<!-- neuron: ok | Étape 1 | Étape 2 -->";
+        assert_eq!(
+            turn_marker(piped),
+            TurnMarker { outcome: TurnOutcome::Success, summary: "Étape 1 | Étape 2".into(), title: None }
+        );
+
+        let long_title = format!("<!-- neuron: ok | Résumé | title: {} -->", "mot ".repeat(30));
+        let title = turn_marker(&long_title).title.unwrap();
+        assert!(title.chars().count() <= MAX_TITLE_CHARS);
+        assert!(title.ends_with('…'));
     }
 }
