@@ -794,6 +794,14 @@ fn chats_read(conn: &Connection, scope: &ChatScope, calling_thread: Option<&str>
                 has_body = true;
                 blocks.push(format!("• /{name}"));
             }
+            chat::ChatItem::TaskNotification { summary, .. } => {
+                has_body = true;
+                let flat = one_line(summary);
+                blocks.push(crate::tr!(
+                    "• Tâche en arrière-plan terminée : {flat}",
+                    "• Background task finished: {flat}"
+                ));
+            }
             chat::ChatItem::Thinking { .. } | chat::ChatItem::Turn { .. } | chat::ChatItem::Permission { .. } => {}
         }
     }

@@ -232,7 +232,7 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
           {!statusMeta.active && live.backgroundTasks > 0 && (
             <Badge
               variant="outline"
-              className="hidden max-w-60 gap-1.5 border-live/30 bg-card text-live sm:inline-flex"
+              className="inline-flex max-w-60 gap-1.5 border-live/30 bg-card text-live"
             >
               <span className="size-1.5 shrink-0 rounded-full bg-live animate-pulse" aria-hidden />
               <span className="truncate">{t("chat.backgroundTaskCount", { n: live.backgroundTasks })}</span>
