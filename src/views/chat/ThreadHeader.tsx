@@ -106,13 +106,17 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
   if (!live) {
     return (
       <header className={BAR} aria-busy="true">
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-3 py-3">
-          <Skeleton className="size-9 rounded-lg" />
-          <div className="flex flex-1 flex-col gap-1.5">
-            <Skeleton className="h-4 w-48" />
-            <Skeleton className="h-3 w-64" />
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <Skeleton className="size-9 shrink-0 rounded-lg" />
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <Skeleton className="h-4 w-48 max-w-full" />
+              <Skeleton className="h-3 w-64 max-w-full" />
+            </div>
           </div>
-          <Skeleton className="h-6 w-28 rounded-full" />
+          <div className="flex shrink-0 items-center justify-end sm:justify-start">
+            <Skeleton className="h-6 w-28 rounded-full" />
+          </div>
         </div>
       </header>
     );
@@ -165,53 +169,55 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
 
   return (
     <header className={BAR}>
-      <div className="mx-auto flex w-full max-w-3xl items-center gap-3 py-3">
-        <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
-          <AgentLogo agent={live.agent} size={18} />
-          {statusMeta.active && (
-            <span className="absolute -right-0.5 -top-0.5 flex size-2.5 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
-              <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
-              <span className="relative size-2.5 rounded-full bg-live ring-2 ring-background" />
-            </span>
-          )}
-        </div>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
+            <AgentLogo agent={live.agent} size={18} />
+            {statusMeta.active && (
+              <span className="absolute -right-0.5 -top-0.5 flex size-2.5 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
+                <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
+                <span className="relative size-2.5 rounded-full bg-live ring-2 ring-background" />
+              </span>
+            )}
+          </div>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          {editing ? (
-            <Input
-              ref={inputRef}
-              type="text"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={onInputKeyDown}
-              onBlur={() => void commit()}
-              aria-label={t("chat.chatName")}
-              className="h-7 max-w-[480px] rounded-md bg-transparent px-1.5 text-sm font-semibold md:text-sm dark:bg-transparent"
+          <div className="flex min-w-0 flex-1 flex-col">
+            {editing ? (
+              <Input
+                ref={inputRef}
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={onInputKeyDown}
+                onBlur={() => void commit()}
+                aria-label={t("chat.chatName")}
+                className="h-7 max-w-[480px] rounded-md bg-transparent px-1.5 text-sm font-semibold md:text-sm dark:bg-transparent"
+              />
+            ) : (
+              <button
+                type="button"
+                title={t("chat.rename")}
+                onClick={startEdit}
+                className="group flex min-w-0 max-w-full items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <span className="truncate text-sm font-semibold text-foreground">{displayTitle || t("common.untitledChat")}</span>
+                <Pencil className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+              </button>
+            )}
+            <HeaderMeta
+              agentLabel={agentMeta.label}
+              agent={live.agent}
+              model={live.model}
+              effort={live.effort}
+              cwd={workspace ? workspace.cwd : live.cwd}
+              device={device}
+              workspace={workspace}
+              canOpenLocalFolder={Boolean(localFolderPath)}
             />
-          ) : (
-            <button
-              type="button"
-              title={t("chat.rename")}
-              onClick={startEdit}
-              className="group flex min-w-0 max-w-full items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              <span className="truncate text-sm font-semibold text-foreground">{displayTitle || t("common.untitledChat")}</span>
-              <Pencil className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
-            </button>
-          )}
-          <HeaderMeta
-            agentLabel={agentMeta.label}
-            agent={live.agent}
-            model={live.model}
-            effort={live.effort}
-            cwd={workspace ? workspace.cwd : live.cwd}
-            device={device}
-            workspace={workspace}
-            canOpenLocalFolder={Boolean(localFolderPath)}
-          />
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center justify-end gap-1.5">
           {/* Status only while it says something: working, waiting for an approval, failed (not « Terminé »). */}
           {(statusMeta.active || live.status === "error") && (
             <Badge
@@ -374,7 +380,7 @@ const HeaderMeta = memo(function HeaderMeta({
       : workspace.deviceName || t("shell.unknownDevice")
     : null;
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground max-sm:flex-wrap max-sm:gap-y-1">
       <span className="truncate">{parts.join(" · ")}</span>
       {workspace ? (
         <span
@@ -390,7 +396,7 @@ const HeaderMeta = memo(function HeaderMeta({
           <span className="max-w-24 truncate text-foreground">{workspaceLabel}</span>
         </span>
       ) : (
-        <DeviceBadge device={device} />
+        <DeviceBadge device={device} className="max-sm:shrink-0" />
       )}
       {cwd && (
         <TooltipProvider delayDuration={300}>
