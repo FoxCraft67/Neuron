@@ -426,6 +426,86 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ThreadSummary>> {
     Ok(stmt.query_row([id], from_row).optional()?)
 }
 
+/// Filter options for [`list_filtered`].
+#[derive(Debug, Clone)]
+pub struct ThreadFilter {
+    pub project_id: Option<String>,
+    pub only_without_project: bool,
+    pub agent: Option<AgentKind>,
+    pub status: Option<ThreadStatus>,
+    pub title_query: Option<String>,
+    pub include_archived: bool,
+    pub limit: u32,
+}
+
+impl Default for ThreadFilter {
+    fn default() -> Self {
+        Self {
+            project_id: None,
+            only_without_project: false,
+            agent: None,
+            status: None,
+            title_query: None,
+            include_archived: false,
+            limit: 20,
+        }
+    }
+}
+
+/// Filtered list of threads (deleted always excluded, archived excluded unless requested, newest first, capped at 50).
+pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<ThreadSummary>> {
+    if filter.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let cap = filter.limit.min(50);
+    let mut sql = format!("{SELECT} WHERE t.deleted_at IS NULL");
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if !filter.include_archived {
+        sql.push_str(" AND t.archived_at IS NULL");
+    }
+    if filter.only_without_project {
+        sql.push_str(" AND t.project_id IS NULL");
+    } else if let Some(ref pid) = filter.project_id {
+        params.push(rusqlite::types::Value::Text(pid.clone()));
+        sql.push_str(&format!(" AND t.project_id = ?{}", params.len()));
+    }
+    if let Some(agent) = filter.agent {
+        params.push(rusqlite::types::Value::Text(agent.as_str().to_string()));
+        sql.push_str(&format!(" AND t.agent = ?{}", params.len()));
+    }
+    if let Some(status) = filter.status {
+        params.push(rusqlite::types::Value::Text(status.as_str().to_string()));
+        sql.push_str(&format!(" AND t.status = ?{}", params.len()));
+    }
+    sql.push_str(" ORDER BY t.updated_at DESC");
+
+    let needle = filter.title_query.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    if needle.is_none() {
+        params.push(rusqlite::types::Value::Integer(i64::from(cap)));
+        sql.push_str(&format!(" LIMIT ?{}", params.len()));
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), from_row)?;
+    let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
+    if let Some(needle) = needle {
+        threads.retain(|t| t.title.to_lowercase().contains(&needle));
+        threads.truncate(cap as usize);
+    }
+    Ok(threads)
+}
+
+/// Content of the most recent non-empty assistant message in a thread, if any.
+pub fn last_assistant_text(conn: &Connection, thread_id: &str) -> AppResult<Option<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.content FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+         WHERE m.thread_id = ?1 AND t.deleted_at IS NULL AND m.role = 'assistant' AND TRIM(m.content) != ''
+         ORDER BY m.seq DESC LIMIT 1",
+    )?;
+    Ok(stmt.query_row([thread_id], |r| r.get(0)).optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +743,65 @@ mod tests {
             assert_eq!(source_of("t3")?, "user");
             assert!(!set_agent_title(conn, "t3", "Agent override")?);
             assert_eq!(get(conn, "t3")?.unwrap().title, "Explicit title");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_filtered_and_last_assistant_text() {
+        let db = Db::open_in_memory().unwrap();
+        db.call(|conn| {
+            conn.execute_batch(
+                "INSERT INTO projects (id, name, path, created_at) VALUES
+                   ('p1', 'Neuron', '/n', 1),
+                   ('p2', 'Other', '/o', 2);
+                 INSERT INTO threads (id, project_id, agent, title, status, created_at, updated_at, archived_at, deleted_at) VALUES
+                   ('t1', 'p1', 'claude_code', 'Édition du menu', 'done', 1, 50, NULL, NULL),
+                   ('t2', 'p2', 'codex', 'Deploy script', 'error', 1, 40, NULL, NULL),
+                   ('t3', NULL, 'antigravity', 'Libre', 'done', 1, 60, NULL, NULL),
+                   ('t4', 'p1', 'claude_code', 'Archivé', 'done', 1, 70, 100, NULL),
+                   ('t5', 'p1', 'claude_code', 'Supprimé', 'done', 1, 80, NULL, 200);
+                 INSERT INTO messages (id, thread_id, seq, role, content, created_at) VALUES
+                   ('m1', 't1', 1, 'user', 'salut', 1),
+                   ('m2', 't1', 2, 'assistant', 'première réponse', 2),
+                   ('m3', 't1', 3, 'assistant', 'dernière réponse', 3),
+                   ('m4', 't5', 1, 'assistant', 'caché', 4);",
+            )?;
+
+            // Default excludes deleted and archived, newest first.
+            let ids = |items: Vec<ThreadSummary>| items.into_iter().map(|t| t.id).collect::<Vec<_>>();
+            assert_eq!(ids(list_filtered(conn, &ThreadFilter::default())?), ["t3", "t1", "t2"]);
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { include_archived: true, ..Default::default() })?),
+                ["t4", "t3", "t1", "t2"]
+            );
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { project_id: Some("p1".into()), ..Default::default() })?),
+                ["t1"]
+            );
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { only_without_project: true, ..Default::default() })?),
+                ["t3"]
+            );
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { agent: Some(AgentKind::Codex), ..Default::default() })?),
+                ["t2"]
+            );
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { status: Some(ThreadStatus::Error), ..Default::default() })?),
+                ["t2"]
+            );
+            assert_eq!(
+                ids(list_filtered(conn, &ThreadFilter { title_query: Some("édition".into()), ..Default::default() })?),
+                ["t1"]
+            );
+            assert_eq!(ids(list_filtered(conn, &ThreadFilter { limit: 1, ..Default::default() })?), ["t3"]);
+
+            assert_eq!(last_assistant_text(conn, "t1")?.as_deref(), Some("dernière réponse"));
+            assert_eq!(last_assistant_text(conn, "t2")?, None);
+            assert_eq!(last_assistant_text(conn, "t5")?, None, "deleted thread excluded");
             Ok(())
         })
         .await

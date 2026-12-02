@@ -31,6 +31,7 @@ import { t, type MessageKey } from "@/i18n";
 const MCP_TOOLS: ReadonlyArray<{ name: string; description: MessageKey }> = [
   { name: "neuron_memory", description: "settings.toolMemory" },
   { name: "neuron_project_context", description: "settings.toolContext" },
+  { name: "neuron_chats", description: "settings.toolChats" },
 ];
 
 export function AgentsMcpCard() {

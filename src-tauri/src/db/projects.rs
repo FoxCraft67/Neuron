@@ -73,6 +73,41 @@ pub fn path_of(conn: &Connection, id: &str) -> AppResult<Option<String>> {
     Ok(conn.query_row("SELECT path FROM projects WHERE id = ?1", [id], |r| r.get(0)).optional()?)
 }
 
+fn normalize_path(path: &str) -> String {
+    let mut s = path.trim().replace('\\', "/");
+    while s.len() > 1 && s.ends_with('/') {
+        if s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    #[cfg(windows)]
+    {
+        s = s.to_lowercase();
+    }
+    s
+}
+
+/// Find the registered project whose stored path matches `path` (normalized separators, trailing slashes, and case on Windows).
+pub fn id_by_path(conn: &Connection, path: &std::path::Path) -> AppResult<Option<String>> {
+    let target = normalize_path(&path.to_string_lossy());
+    let canon_target = std::fs::canonicalize(path).ok();
+    let mut stmt = conn.prepare_cached("SELECT id, path FROM projects")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (id, stored) = row?;
+        if normalize_path(&stored) == target {
+            return Ok(Some(id));
+        }
+        if let Some(ref ct) = canon_target {
+            if std::fs::canonicalize(&stored).ok().as_ref() == Some(ct) {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn touch(conn: &Connection, id: &str, now: i64) -> AppResult<()> {
     conn.execute("UPDATE projects SET last_opened_at = ?2 WHERE id = ?1", params![id, now])?;
     Ok(())
@@ -116,6 +151,8 @@ mod tests {
             let b = create(c, "neuron", "C:/code/neuron", 2)?;
             assert_eq!(a, b);
             assert_eq!(path_of(c, &a)?.as_deref(), Some("C:/code/neuron"));
+            assert_eq!(id_by_path(c, std::path::Path::new("C:\\code\\neuron\\"))?.as_deref(), Some(a.as_str()));
+            assert_eq!(id_by_path(c, std::path::Path::new("C:/code/other"))?, None);
             c.execute(
                 "INSERT INTO threads (id, project_id, agent, title, status, created_at, updated_at) VALUES ('t', ?1, 'claude_code', '', 'idle', 0, 0)",
                 [&a],

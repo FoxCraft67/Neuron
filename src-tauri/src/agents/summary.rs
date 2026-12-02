@@ -130,6 +130,45 @@ pub fn turn_summary(last_text: &str) -> (TurnOutcome, String) {
     (m.outcome, m.summary)
 }
 
+/// If `line` ends with an unquoted `<!-- neuron: … -->` marker, return the prefix before it (trimmed right).
+fn strip_marker_from_line(line: &str) -> Option<&str> {
+    let trimmed_end = line.trim_end_matches([' ', '\t']);
+    let without_close = trimmed_end.strip_suffix("-->")?;
+    let open = without_close.rfind("<!--")?;
+    let before = &without_close[..open];
+    if !before.is_empty() && !before.ends_with([' ', '\t']) {
+        return None;
+    }
+    let body = without_close[open + 4..].trim();
+    if body.len() < 6 || !body.as_bytes()[..6].eq_ignore_ascii_case(b"neuron") {
+        return None;
+    }
+    if !body[6..].trim_start().starts_with(':') {
+        return None;
+    }
+    Some(before.trim_end_matches([' ', '\t']))
+}
+
+/// Remove hidden `<!-- neuron: … -->` summary lines from an assistant message.
+/// Keeps other HTML comments and inline examples quoted in backticks.
+pub fn strip_marker(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(prefix) = strip_marker_from_line(line) {
+            if !prefix.is_empty() {
+                kept.push(prefix);
+            }
+        } else {
+            kept.push(line);
+        }
+    }
+    while kept.last().is_some_and(|l| l.trim().is_empty()) {
+        kept.pop();
+    }
+    kept.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +252,22 @@ mod tests {
         let title = turn_marker(&long_title).title.unwrap();
         assert!(title.chars().count() <= MAX_TITLE_CHARS);
         assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn strip_marker_removes_summary_line_and_keeps_other_content() {
+        assert_eq!(strip_marker("J'ai corrigé le bug.\n\n<!-- neuron: ok | Bug corrigé -->"), "J'ai corrigé le bug.");
+        assert_eq!(
+            strip_marker("Ligne 1\nLigne 2\n<!-- NEURON: partiel | En cours | titre: Test -->  \n"),
+            "Ligne 1\nLigne 2"
+        );
+        assert_eq!(strip_marker("Fait. <!-- neuron: ok | Terminé -->"), "Fait.");
+        assert_eq!(strip_marker("<!-- neuron: ok | Seul -->"), "");
+        assert_eq!(strip_marker("Texte.\n<!-- autre commentaire -->"), "Texte.\n<!-- autre commentaire -->");
+        assert_eq!(
+            strip_marker("Utilise `<!-- neuron: ok | résumé -->` à la fin."),
+            "Utilise `<!-- neuron: ok | résumé -->` à la fin."
+        );
+        assert_eq!(strip_marker("Format : `<!-- neuron: ok | résumé -->`"), "Format : `<!-- neuron: ok | résumé -->`");
     }
 }

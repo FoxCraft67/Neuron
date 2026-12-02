@@ -349,6 +349,7 @@ pub fn neuron_intro(
     memory_file: Option<&Path>,
     project: Option<&Path>,
     remote_workspace: Option<&crate::db::threads::WorkspaceTarget>,
+    inter_chat: bool,
 ) -> String {
     let mut md = crate::tr!(
         "# Neuron\n\
@@ -400,6 +401,16 @@ pub fn neuron_intro(
              la bonne section) : Neuron reprend ses modifications.\n",
             "If these tools are not available, edit the file `{file}` directly (one bullet per memory under the \
              right section): Neuron picks up the changes.\n"
+        ));
+    }
+    if inter_chat {
+        md.push_str(&crate::tr!(
+            "\n## Autres chats\n\
+             Tu peux consulter les autres chats de l'utilisateur (tous agents, tous projets) avec l'outil MCP \
+             `neuron_chats` (actions list, read, search) : utile pour reprendre un travail fait ailleurs. Lecture seule.\n",
+            "\n## Other chats\n\
+             You can look up the user's other chats (all agents, all projects) with the MCP tool `neuron_chats` \
+             (actions list, read, search): useful to pick up work done elsewhere. Read only.\n"
         ));
     }
     if let Some(root) = project {
@@ -504,5 +515,14 @@ mod tests {
         // The test runs inside the Neuron repo (src-tauri): a branch must be found.
         let snapshot = git_snapshot(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("git available");
         assert!(snapshot.branch.is_some());
+    }
+
+    #[test]
+    fn neuron_intro_mentions_chats_only_when_enabled() {
+        let with = neuron_intro(None, None, None, true);
+        assert!(with.contains("neuron_chats"));
+        assert!(with.contains("Lecture seule"));
+        let without = neuron_intro(None, None, None, false);
+        assert!(!without.contains("neuron_chats"));
     }
 }

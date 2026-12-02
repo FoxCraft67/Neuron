@@ -206,16 +206,22 @@ fn project_root(runtime: &ThreadRuntime) -> Option<&std::path::Path> {
 }
 
 impl AgentRegistry {
-    /// What the agent is told about Neuron (memory, project context, remote workspace). None for generic CLIs.
-    fn intro(&self, runtime: &ThreadRuntime) -> Option<String> {
+    /// What the agent is told about Neuron (memory, inter-chat, project context, remote workspace). None for generic CLIs.
+    async fn intro(&self, db: &Db, runtime: &ThreadRuntime) -> Option<String> {
         if runtime.agent == AgentKind::Generic {
             return None;
         }
+        let inter_chat = db
+            .call(|c| crate::app_settings::load(c))
+            .await
+            .map(|s| s.inter_chat.mode != crate::app_settings::InterChatMode::Off)
+            .unwrap_or(true);
         let memory_file = self.mcp.as_ref().map(|(_, paths)| paths.file_path.as_path());
         Some(crate::context::neuron_intro(
             memory_file,
             project_root(runtime),
             runtime.workspace.as_ref().map(|w| &w.target),
+            inter_chat,
         ))
     }
 
@@ -354,7 +360,7 @@ impl AgentRegistry {
         // message (the stored message stays what the user typed).
         let supports_system = self.adapters.get(&runtime.agent).is_some_and(|a| a.supports_system_prompt());
         let text = if first_message && !supports_system {
-            match (self.intro(&runtime), runtime.context.as_deref()) {
+            match (self.intro(db, &runtime).await, runtime.context.as_deref()) {
                 (Some(intro), ctx) => {
                     crate::context::as_preamble(&crate::context::session_instructions(&intro, ctx), &text)
                 }
@@ -485,7 +491,7 @@ impl AgentRegistry {
             // Neuron intro + project context: system prompt when the CLI supports it (re-applied on every
             // restart/resume).
             append_system_prompt: if adapter.supports_system_prompt() {
-                match self.intro(runtime) {
+                match self.intro(&state.db, runtime).await {
                     Some(intro) => Some(crate::context::session_instructions(&intro, runtime.context.as_deref())),
                     None => runtime.context.clone(),
                 }
@@ -501,6 +507,7 @@ impl AgentRegistry {
                         paths,
                         runtime.agent.as_str(),
                         project_root(runtime),
+                        Some(&runtime.id),
                     )
                 })
                 .filter(|_| runtime.agent != AgentKind::Generic),

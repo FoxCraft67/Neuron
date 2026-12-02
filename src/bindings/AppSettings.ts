@@ -2,6 +2,7 @@
 import type { BackgroundSettings } from "./BackgroundSettings";
 import type { ContextSettings } from "./ContextSettings";
 import type { GenericCliProfile } from "./GenericCliProfile";
+import type { InterChatSettings } from "./InterChatSettings";
 import type { Language } from "./Language";
 import type { NotificationSettings } from "./NotificationSettings";
 import type { QuickLauncherSettings } from "./QuickLauncherSettings";
@@ -19,4 +20,4 @@ idleShutdownMinutes: number, notifications: NotificationSettings, context: Conte
 /**
  * User-defined CLIs usable as the "Generic" agent (each one appears as a model).
  */
-genericClis: Array<GenericCliProfile>, background: BackgroundSettings, quickLauncher: QuickLauncherSettings, updates: UpdateSettings, };
+genericClis: Array<GenericCliProfile>, background: BackgroundSettings, quickLauncher: QuickLauncherSettings, updates: UpdateSettings, interChat: InterChatSettings, };

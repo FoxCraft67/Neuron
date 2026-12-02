@@ -123,6 +123,7 @@ const settings: Translation<typeof fr> = {
   // AgentsMcpCard
   toolMemory: "Reads, searches, saves, fixes or removes memories.",
   toolContext: "Reads or updates the chat project's .neuron/context.md.",
+  toolChats: "List, read and search your other chats.",
   copyCommandFailed: "Couldn't copy the command",
   mcpTitle: "Agents & MCP",
   mcpDescription:

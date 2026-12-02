@@ -124,6 +124,7 @@ const settings = {
   // AgentsMcpCard
   toolMemory: "Lit, cherche, enregistre, corrige ou retire des souvenirs.",
   toolContext: "Lit ou met à jour le .neuron/context.md du projet du chat.",
+  toolChats: "Lister, lire et chercher dans vos autres chats.",
   copyCommandFailed: "Impossible de copier la commande",
   mcpTitle: "Agents & MCP",
   mcpDescription:

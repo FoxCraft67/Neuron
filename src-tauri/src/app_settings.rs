@@ -25,6 +25,7 @@ pub struct AppSettings {
     pub background: BackgroundSettings,
     pub quick_launcher: QuickLauncherSettings,
     pub updates: UpdateSettings,
+    pub inter_chat: InterChatSettings,
 }
 
 impl Default for AppSettings {
@@ -38,6 +39,7 @@ impl Default for AppSettings {
             background: BackgroundSettings::default(),
             quick_launcher: QuickLauncherSettings::default(),
             updates: UpdateSettings::default(),
+            inter_chat: InterChatSettings::default(),
         }
     }
 }
@@ -126,6 +128,46 @@ pub struct ContextSettings {
 impl Default for ContextSettings {
     fn default() -> Self {
         Self { inject_memory: true, git_snapshot: true, recent_files: true }
+    }
+}
+
+/// What agents may do with the user's other Neuron chats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum InterChatMode {
+    Off,
+    #[default]
+    Read,
+    Send,
+}
+
+/// Which chats agents can see via `neuron_chats`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum InterChatScope {
+    #[default]
+    All,
+    Project,
+}
+
+/// Inter-chat access settings (MCP `neuron_chats` tool).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct InterChatSettings {
+    /// What agents may do with the user's other chats.
+    pub mode: InterChatMode,
+    /// Which chats they see.
+    pub scope: InterChatScope,
+    /// Codex and Antigravity can't ask for approval in Neuron: let them send without asking (phase C).
+    pub auto_send_cli: bool,
+}
+
+impl Default for InterChatSettings {
+    fn default() -> Self {
+        Self { mode: InterChatMode::Read, scope: InterChatScope::All, auto_send_cli: false }
     }
 }
 
@@ -239,6 +281,16 @@ mod tests {
             let legacy = load(c)?;
             assert!(legacy.notifications.enabled);
             assert!(!legacy.notifications.remote_devices);
+            // Old settings without `interChat` load with the defaults.
+            assert_eq!(legacy.inter_chat, InterChatSettings::default());
+            assert_eq!(legacy.inter_chat.mode, InterChatMode::Read);
+            assert_eq!(legacy.inter_chat.scope, InterChatScope::All);
+            assert!(!legacy.inter_chat.auto_send_cli);
+            assert_eq!(serde_json::to_value(InterChatMode::Off)?, serde_json::json!("off"));
+            assert_eq!(serde_json::to_value(InterChatMode::Read)?, serde_json::json!("read"));
+            assert_eq!(serde_json::to_value(InterChatMode::Send)?, serde_json::json!("send"));
+            assert_eq!(serde_json::to_value(InterChatScope::All)?, serde_json::json!("all"));
+            assert_eq!(serde_json::to_value(InterChatScope::Project)?, serde_json::json!("project"));
 
             let mut next = s.clone();
             next.generic_clis = vec![

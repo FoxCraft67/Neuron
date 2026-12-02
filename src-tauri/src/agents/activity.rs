@@ -25,6 +25,7 @@ fn truncate(text: &str, max: usize) -> String {
 /// Returns the status and detail to show while `tool` runs with `input`.
 pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>) {
     let base = tool.rsplit("__").next().unwrap_or(tool);
+    let base = base.rsplit('/').next().unwrap_or(base);
     let base = base.rsplit('.').next().unwrap_or(base);
     let lower = base.to_ascii_lowercase();
     let path = str_field(
@@ -75,6 +76,30 @@ pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>
                 crate::tr!("Sous-agent : {d}", "Sub-agent: {d}")
             }),
         ),
+        "neuron_chats" => {
+            let detail = match str_field(input, &["action"]) {
+                Some("list") => str_field(input, &["query", "project"])
+                    .map(|q| {
+                        let q = truncate(q, 48);
+                        crate::tr!("chats : {q}", "chats: {q}")
+                    })
+                    .unwrap_or_else(|| crate::tr!("liste des chats", "chat list")),
+                Some("read") => str_field(input, &["id"])
+                    .map(|id| {
+                        let short: String = id.trim().trim_matches(['[', ']']).chars().take(8).collect();
+                        crate::tr!("chat {short}", "chat {short}")
+                    })
+                    .unwrap_or_else(|| crate::tr!("un autre chat", "another chat")),
+                Some("search") => str_field(input, &["query"])
+                    .map(|q| {
+                        let q = truncate(q, 48);
+                        crate::tr!("chats : « {q} »", "chats: “{q}”")
+                    })
+                    .unwrap_or_else(|| crate::tr!("recherche dans les chats", "chat search")),
+                _ => crate::tr!("autres chats", "other chats"),
+            };
+            (ThreadStatus::Reading, Some(detail))
+        }
         _ => (ThreadStatus::Running, Some(tool.to_string())),
     }
 }
@@ -113,6 +138,18 @@ mod tests {
         assert_eq!(
             tool_activity("FileChange", &json!({"changes": [{"path": "src/a.rs", "kind": "update"}]})),
             (ThreadStatus::Editing, Some("a.rs".into()))
+        );
+        assert_eq!(
+            tool_activity("mcp__neuron__neuron_chats", &json!({"action": "list"})),
+            (ThreadStatus::Reading, Some("liste des chats".into()))
+        );
+        assert_eq!(
+            tool_activity("mcp__neuron__neuron_chats", &json!({"action": "read", "id": "a1b2c3d4-9999"})),
+            (ThreadStatus::Reading, Some("chat a1b2c3d4".into()))
+        );
+        assert_eq!(
+            tool_activity("mcp__neuron__neuron_chats", &json!({"action": "search", "query": "deploy"})),
+            (ThreadStatus::Reading, Some("chats : « deploy »".into()))
         );
     }
 }
