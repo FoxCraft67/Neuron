@@ -168,14 +168,22 @@ pub enum AgentEvent {
         /// Set when a sub-agent made this call: the id of the tool call that launched the sub-agent.
         parent_tool_call_id: Option<String>,
     },
-    /// A tool invocation finished.
+    /// A tool invocation finished (or moved to the background).
     ToolCallResult {
         tool_call_id: String,
         output: String,
         is_error: bool,
+        /// Explicit tool status (`background` while running in the background, `cancelled` when killed/stopped;
+        /// `None` derives `error`/`ok` from `is_error`).
+        #[serde(default)]
+        status: Option<crate::db::chat::ToolStatus>,
         /// Files the call modified, with their diff (edit tools only).
         changes: Vec<crate::agents::file_changes::FileChange>,
     },
+    /// Number of background tasks currently running in this thread's live session (0 when none / session stopped).
+    BackgroundTasksChanged { running: u32 },
+    /// A background task finished and injected a notification turn (rendered as a compact system line).
+    TaskNotification { message_id: String, status: crate::db::chat::ToolStatus, summary: String },
     /// The agent asks for approval before running a tool.
     PermissionRequest { request_id: String, tool_name: String, description: String, input: serde_json::Value },
     /// A pending permission request was answered (keeps other open windows and paired devices in sync).

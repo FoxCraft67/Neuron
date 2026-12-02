@@ -34,25 +34,31 @@ pub struct MessageHit {
 #[ts(export)]
 pub enum ToolStatus {
     Running,
+    Background,
     Ok,
     Error,
     Denied,
+    Cancelled,
 }
 
 impl ToolStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             ToolStatus::Running => "running",
+            ToolStatus::Background => "background",
             ToolStatus::Ok => "ok",
             ToolStatus::Error => "error",
             ToolStatus::Denied => "denied",
+            ToolStatus::Cancelled => "cancelled",
         }
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "background" => ToolStatus::Background,
             "ok" => ToolStatus::Ok,
             "error" => ToolStatus::Error,
             "denied" => ToolStatus::Denied,
+            "cancelled" => ToolStatus::Cancelled,
             _ => ToolStatus::Running,
         }
     }
@@ -120,6 +126,14 @@ pub enum ChatItem {
         usage: TokenUsage,
         #[ts(type = "number | null")]
         duration_ms: Option<i64>,
+        #[ts(type = "number")]
+        ts: i64,
+    },
+    /// System line injected when a background task finishes (not typed by the user).
+    TaskNotification {
+        id: String,
+        status: ToolStatus,
+        summary: String,
         #[ts(type = "number")]
         ts: i64,
     },
@@ -198,6 +212,43 @@ pub fn finish_tool_call(
     Ok(())
 }
 
+/// Mark a tool call as running in the background (keeps `ended_at` NULL so its live timer keeps ticking).
+pub fn set_tool_background(conn: &Connection, id: &str, output: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE tool_calls SET output = ?2, status = 'background', ended_at = NULL WHERE id = ?1",
+        params![id, output],
+    )?;
+    Ok(())
+}
+
+/// Complete a background tool call, appending its completion summary to the launch notice and setting `ended_at`.
+/// Returns the resulting combined output string.
+pub fn finish_background_tool_call(
+    conn: &Connection,
+    id: &str,
+    summary: Option<&str>,
+    status: ToolStatus,
+    ts: i64,
+) -> AppResult<String> {
+    let existing: Option<String> =
+        conn.query_row("SELECT output FROM tool_calls WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+    let combined = match (
+        existing.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        summary.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(prev), Some(sum)) if prev.ends_with(sum) => prev.to_string(),
+        (Some(prev), Some(sum)) => format!("{prev}\n\n{sum}"),
+        (None, Some(sum)) => sum.to_string(),
+        (Some(prev), None) => prev.to_string(),
+        (None, None) => String::new(),
+    };
+    conn.execute(
+        "UPDATE tool_calls SET output = ?2, status = ?3, ended_at = ?4 WHERE id = ?1",
+        params![id, combined, status.as_str(), ts],
+    )?;
+    Ok(combined)
+}
+
 /// Tool calls still marked running (e.g. process killed mid-tool) → error.
 pub fn close_dangling_tools(conn: &Connection, thread_id: &str, ts: i64) -> AppResult<()> {
     conn.execute(
@@ -205,6 +256,27 @@ pub fn close_dangling_tools(conn: &Connection, thread_id: &str, ts: i64) -> AppR
          WHERE thread_id = ?1 AND status = 'running'",
         params![thread_id, ts],
     )?;
+    Ok(())
+}
+
+/// Background tool calls of a thread whose agent session stopped / exited → cancelled.
+pub fn close_background_tools(conn: &Connection, thread_id: &str, ts: i64) -> AppResult<()> {
+    conn.execute(
+        "UPDATE tool_calls SET status = 'cancelled', ended_at = ?2
+         WHERE thread_id = ?1 AND status = 'background'",
+        params![thread_id, ts],
+    )?;
+    Ok(())
+}
+
+/// Specific background tool calls whose owning process exited → cancelled (leaves newer sessions' tasks untouched).
+pub fn close_background_tool_ids(conn: &Connection, ids: &[String], ts: i64) -> AppResult<()> {
+    for id in ids {
+        conn.execute(
+            "UPDATE tool_calls SET status = 'cancelled', ended_at = ?2 WHERE id = ?1 AND status = 'background'",
+            params![id, ts],
+        )?;
+    }
     Ok(())
 }
 
@@ -252,16 +324,33 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
         let meta: Option<Value> = r.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str(&s).ok());
         let ts: i64 = r.get(6)?;
         Ok(match role.as_str() {
-            "user" => ChatItem::User {
-                id,
-                text: content,
-                ts,
-                attachments: meta
+            "user" => {
+                let notifs = crate::agents::claude::parser::parse_task_notifications(&content);
+                if let Some(first) = notifs.first() {
+                    let summary = notifs.iter().filter_map(|n| n.summary.as_deref()).collect::<Vec<_>>().join(" · ");
+                    ChatItem::TaskNotification { id, status: first.status.to_tool_status(), summary, ts }
+                } else {
+                    ChatItem::User {
+                        id,
+                        text: content,
+                        ts,
+                        attachments: meta
+                            .as_ref()
+                            .and_then(|m| m.get("attachments"))
+                            .and_then(|a| serde_json::from_value(a.clone()).ok())
+                            .unwrap_or_default(),
+                    }
+                }
+            }
+            "task_notification" => {
+                let status = meta
                     .as_ref()
-                    .and_then(|m| m.get("attachments"))
-                    .and_then(|a| serde_json::from_value(a.clone()).ok())
-                    .unwrap_or_default(),
-            },
+                    .and_then(|m| m.get("status"))
+                    .and_then(Value::as_str)
+                    .map(ToolStatus::parse)
+                    .unwrap_or(ToolStatus::Ok);
+                ChatItem::TaskNotification { id, status, summary: content, ts }
+            }
             "thinking" => ChatItem::Thinking { id, text: content, streaming: false },
             "error" => ChatItem::Error {
                 id,
@@ -507,6 +596,69 @@ mod tests {
             assert_eq!(crate::db::threads::purge_deleted(c, 1_000)?, 1);
             assert_eq!(search_messages(c, "deploiement", 30)?.len(), 2);
             c.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn background_tool_and_task_notifications_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        db.call(|c| {
+            c.execute(
+                "INSERT INTO threads (id, agent, title, status, created_at, updated_at) VALUES ('t', 'claude_code', '', 'done', 0, 0)",
+                [],
+            )?;
+            insert_tool_call(c, "bg1", "t", "Bash", &json!({"command": "watch", "run_in_background": true}), 10)?;
+            set_tool_background(c, "bg1", "Command running in background with ID: b1.")?;
+            // Dangling foreground cleanup at turn end must NOT touch background tools.
+            close_dangling_tools(c, "t", 20)?;
+            let mid = history(c, "t")?;
+            assert!(matches!(
+                &mid[0],
+                ChatItem::Tool { id, status: ToolStatus::Background, ended_at: None, output: Some(o), .. }
+                    if id == "bg1" && o.contains("b1")
+            ));
+
+            // Finish background tool and record notification.
+            let combined = finish_background_tool_call(c, "bg1", Some("Completed (exit code 0)"), ToolStatus::Ok, 50)?;
+            assert!(combined.contains("b1") && combined.contains("Completed (exit code 0)"));
+            insert_message(
+                c,
+                "n1",
+                "t",
+                "task_notification",
+                "Completed (exit code 0)",
+                Some(&json!({"status": "ok"})),
+                50,
+            )?;
+            // Legacy persisted user message containing <task-notification> also becomes TaskNotification.
+            insert_message(
+                c,
+                "n2",
+                "t",
+                "user",
+                "<task-notification>\n<task-id>b2</task-id>\n<status>failed</status>\n<summary>Build failed</summary>\n</task-notification>",
+                None,
+                60,
+            )?;
+
+            let items = history(c, "t")?;
+            assert!(matches!(
+                &items[0],
+                ChatItem::Tool { status: ToolStatus::Ok, ended_at: Some(50), .. }
+            ));
+            assert!(matches!(
+                &items[1],
+                ChatItem::TaskNotification { id, status: ToolStatus::Ok, summary, ts: 50 }
+                    if id == "n1" && summary == "Completed (exit code 0)"
+            ));
+            assert!(matches!(
+                &items[2],
+                ChatItem::TaskNotification { id, status: ToolStatus::Error, summary, ts: 60 }
+                    if id == "n2" && summary == "Build failed"
+            ));
             Ok(())
         })
         .await

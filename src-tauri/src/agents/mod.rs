@@ -121,6 +121,34 @@ pub struct RateLimitWindow {
     pub models: Vec<String>,
 }
 
+/// Terminal outcome of a background task (Claude Code `<task-notification>` / `KillShell` / `TaskStop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundTaskStatus {
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl BackgroundTaskStatus {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("completed" | "done" | "ok" | "success") => Self::Completed,
+            Some("killed" | "stopped" | "cancelled" | "canceled") => Self::Killed,
+            Some("failed" | "error") => Self::Failed,
+            None => Self::Completed,
+            Some(_) => Self::Failed,
+        }
+    }
+
+    pub fn to_tool_status(self) -> crate::db::chat::ToolStatus {
+        match self {
+            Self::Completed => crate::db::chat::ToolStatus::Ok,
+            Self::Failed => crate::db::chat::ToolStatus::Error,
+            Self::Killed => crate::db::chat::ToolStatus::Cancelled,
+        }
+    }
+}
+
 /// Normalized events produced by adapters, consumed by the registry pump.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AdapterEvent {
@@ -178,6 +206,22 @@ pub enum AdapterEvent {
         id: String,
         output: String,
         is_error: bool,
+    },
+    /// A tool call with `run_in_background: true` returned its launch notice and keeps running in the background.
+    BackgroundTaskStarted {
+        tool_call_id: String,
+        task_id: Option<String>,
+        output: String,
+    },
+    /// A background task finished (from a `<task-notification>` turn or a `KillShell`/`TaskStop` call).
+    BackgroundTaskFinished {
+        tool_call_id: Option<String>,
+        task_id: Option<String>,
+        status: BackgroundTaskStatus,
+        summary: Option<String>,
+        output_file: Option<String>,
+        /// True when emitted from a `<task-notification>` user turn (shown as a compact system line in the chat).
+        from_notification: bool,
     },
     PermissionRequest {
         request_id: String,

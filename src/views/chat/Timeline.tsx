@@ -11,6 +11,7 @@ import { PlanApproval } from "./PlanApproval";
 import { PlanBlock } from "./PlanBlock";
 import { QuestionCard } from "./QuestionCard";
 import { QuestionSummary } from "./QuestionSummary";
+import { TaskNotificationLine } from "./TaskNotificationLine";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolBlock } from "./ToolBlock";
 import { baseToolName } from "./toolMeta";
@@ -95,6 +96,8 @@ const TimelineItem = memo(function TimelineItem({
       return <CommandOutput item={item} />;
     case "turn":
       return <TurnMarker item={item} agent={agent} />;
+    case "task_notification":
+      return <TaskNotificationLine item={item} />;
   }
 });
 
@@ -108,6 +111,7 @@ const ENTER: Record<ChatItem["kind"], string> = {
   error: "animate-in fade-in-0 slide-in-from-bottom-1 duration-300",
   command: "animate-in fade-in-0 slide-in-from-bottom-1 duration-300",
   turn: "animate-in fade-in-0 duration-500",
+  task_notification: "animate-in fade-in-0 duration-300",
 };
 
 export const Timeline = memo(function Timeline({

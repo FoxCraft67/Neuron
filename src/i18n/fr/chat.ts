@@ -164,8 +164,19 @@ const chat = {
   thinking: "Réflexion",
   // ToolBlock / ToolBody
   toolRunning: "En cours",
+  toolBackground: "En arrière-plan",
   toolDone: "Terminé",
+  toolCancelled: "Annulé",
   output: "Sortie",
+  // Background tasks (ThreadHeader, DockCard, TaskNotificationLine)
+  backgroundTaskCount: (v) =>
+    Number(v.n) <= 1 ? `${v.n} tâche en arrière-plan` : `${v.n} tâches en arrière-plan`,
+  taskNotificationDone: "Tâche en arrière-plan terminée",
+  taskNotificationDoneWithSummary: "Tâche en arrière-plan terminée : {summary}",
+  taskNotificationFailed: "Tâche en arrière-plan en échec",
+  taskNotificationFailedWithSummary: "Tâche en arrière-plan en échec : {summary}",
+  taskNotificationStopped: "Tâche en arrière-plan arrêtée",
+  taskNotificationStoppedWithSummary: "Tâche en arrière-plan arrêtée : {summary}",
   // OutputBlock / DiffView / UnifiedDiff
   outputTruncated: "(sortie tronquée)",
   collapse: "Réduire",

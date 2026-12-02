@@ -7,6 +7,7 @@ import type { SubagentSource } from "./SubagentSource";
 import type { SubagentStatus } from "./SubagentStatus";
 import type { ThreadStatus } from "./ThreadStatus";
 import type { TokenUsage } from "./TokenUsage";
+import type { ToolStatus } from "./ToolStatus";
 import type { TurnOutcome } from "./TurnOutcome";
 import type { JsonValue } from "./serde_json/JsonValue";
 
@@ -19,9 +20,14 @@ export type AgentEvent = { "kind": "UserMessage", messageId: string, text: strin
  */
 parentToolCallId: string | null, } | { "kind": "ToolCallResult", toolCallId: string, output: string, isError: boolean, 
 /**
+ * Explicit tool status (`background` while running in the background, `cancelled` when killed/stopped;
+ * `None` derives `error`/`ok` from `is_error`).
+ */
+status: ToolStatus | null, 
+/**
  * Files the call modified, with their diff (edit tools only).
  */
-changes: Array<FileChange>, } | { "kind": "PermissionRequest", requestId: string, toolName: string, description: string, input: JsonValue, } | { "kind": "PermissionResolved", requestId: string, allow: boolean, } | { "kind": "TokenUsageUpdate", delta: TokenUsage, cumulative: TokenUsage, 
+changes: Array<FileChange>, } | { "kind": "BackgroundTasksChanged", running: number, } | { "kind": "TaskNotification", messageId: string, status: ToolStatus, summary: string, } | { "kind": "PermissionRequest", requestId: string, toolName: string, description: string, input: JsonValue, } | { "kind": "PermissionResolved", requestId: string, allow: boolean, } | { "kind": "TokenUsageUpdate", delta: TokenUsage, cumulative: TokenUsage, 
 /**
  * Total time of the turn (send → answer), in milliseconds.
  */

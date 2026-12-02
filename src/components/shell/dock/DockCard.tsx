@@ -41,6 +41,8 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
   if (!thread) return null;
 
   const meta = STATUS[thread.status];
+  const showBgTasks = !meta.active && thread.backgroundTasks > 0;
+  const statusLabel = showBgTasks ? t("chat.backgroundTaskCount", { n: thread.backgroundTasks }) : meta.label;
   const attn = attention ? ATTENTION_LABEL[attention] : null;
   const title = thread.title || t("common.untitledChat");
   const agentLabel = AGENTS[thread.agent].label;
@@ -57,7 +59,7 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
     <div
       role="group"
       tabIndex={0}
-      aria-label={t("shell.dockCardAria", { title, agent: agentLabel, status: meta.label })}
+      aria-label={t("shell.dockCardAria", { title, agent: agentLabel, status: statusLabel })}
       aria-current={focused ? "true" : undefined}
       onClick={openChat}
       onKeyDown={(e) => {
@@ -175,8 +177,17 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
 
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          <StatusDot status={thread.status} />
-          <span className={cn("shrink-0", TONE_TEXT[meta.tone])}>{meta.label}</span>
+          {showBgTasks ? (
+            <>
+              <span className="size-1.5 shrink-0 rounded-full bg-live animate-pulse" aria-hidden />
+              <span className="shrink-0 text-live">{statusLabel}</span>
+            </>
+          ) : (
+            <>
+              <StatusDot status={thread.status} />
+              <span className={cn("shrink-0", TONE_TEXT[meta.tone])}>{meta.label}</span>
+            </>
+          )}
           {device && <DeviceBadge device={device} className="max-w-24 text-[11px]" />}
           {(thread.projectName ?? thread.workspace?.projectName) && (
             <span
