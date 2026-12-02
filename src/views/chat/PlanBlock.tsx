@@ -13,7 +13,7 @@ export const PlanBlock = memo(function PlanBlock({ item }: { item: ToolItem }) {
   const plan = str(input, "plan") ?? "";
   const file = str(input, "planFilePath");
   // Refused from the approval bar: Claude keeps planning (the result is an error).
-  const dropped = item.status === "error" || item.status === "denied";
+  const dropped = item.status === "error" || item.status === "denied" || item.status === "cancelled";
 
   return (
     <MarkdownFileCard

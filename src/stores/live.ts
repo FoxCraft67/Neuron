@@ -17,6 +17,8 @@ export interface LiveThread extends ThreadSummary {
   runStartedAt: number;
   lastEventAt: number;
   errorMessage: string | null;
+  /** Background tasks currently running in this chat's live session (0 when none). */
+  backgroundTasks: number;
 }
 
 /** Why a background thread wants attention. */
@@ -83,6 +85,7 @@ function fromSummary(s: ThreadSummary, previous?: LiveThread): LiveThread {
     runStartedAt: samePhase ? previous.runStartedAt : active ? s.updatedAt : s.createdAt,
     lastEventAt: Math.max(previous?.lastEventAt ?? 0, s.updatedAt),
     errorMessage: samePhase && !active ? previous.errorMessage : null,
+    backgroundTasks: previous?.backgroundTasks ?? 0,
   };
 }
 
@@ -226,6 +229,10 @@ export const useLive = create<LiveState>((set, get) => ({
         case "PermissionModeChanged":
           next = { ...next, permissionMode: event.mode };
           break;
+        case "BackgroundTasksChanged":
+          next = { ...next, backgroundTasks: event.running };
+          break;
+        case "TaskNotification":
         case "MessageDelta":
         case "ToolCallStart":
         case "ToolCallResult":
@@ -313,7 +320,7 @@ export function selectDockIds(state: LiveState, now: number): string[] {
       (t) =>
         !STATUS[t.status].active &&
         t.status !== "idle" &&
-        (t.id in state.attention || now - (t.endedAt ?? t.updatedAt) < DOCK_LINGER_MS),
+        (t.id in state.attention || t.backgroundTasks > 0 || now - (t.endedAt ?? t.updatedAt) < DOCK_LINGER_MS),
     )
     .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt));
   return [...active, ...recent].map((t) => t.id);

@@ -6,7 +6,73 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use crate::agents::events::{DeltaChannel, SubagentStatus, ThreadStatus, TokenUsage};
-use crate::agents::{AdapterEvent, RateLimitWindow};
+use crate::agents::{AdapterEvent, BackgroundTaskStatus, RateLimitWindow};
+
+/// Parsed `<task-notification>` block injected by Claude Code when a background task finishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTaskNotification {
+    pub task_id: Option<String>,
+    pub tool_use_id: Option<String>,
+    pub output_file: Option<String>,
+    pub status: BackgroundTaskStatus,
+    pub summary: Option<String>,
+}
+
+fn xml_tag(block: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)? + start;
+    let value = block[start..end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Extract all `<task-notification>…</task-notification>` blocks from a message text.
+pub fn parse_task_notifications(text: &str) -> Vec<ParsedTaskNotification> {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        let after_open = &rest[start + OPEN.len()..];
+        let Some(end) = after_open.find(CLOSE) else { break };
+        let block = &after_open[..end];
+        out.push(ParsedTaskNotification {
+            task_id: xml_tag(block, "task-id"),
+            tool_use_id: xml_tag(block, "tool-use-id"),
+            output_file: xml_tag(block, "output-file"),
+            status: BackgroundTaskStatus::parse(xml_tag(block, "status").as_deref()),
+            summary: xml_tag(block, "summary"),
+        });
+        rest = &after_open[end + CLOSE.len()..];
+    }
+    out
+}
+
+/// Extract the background task id from a `tool_result` envelope or launch notice text
+/// (e.g. `"Command running in background with ID: bdtktrowu. Output is being written to: …"`).
+fn extract_task_id(parent: &Value, output: &str) -> Option<String> {
+    if let Some(res) = parent.get("tool_use_result") {
+        for key in ["backgroundTaskId", "task_id", "taskId", "agentId", "shell_id", "shellId"] {
+            if let Some(id) = res.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    let lower = output.to_ascii_lowercase();
+    for marker in ["with id:", "task id:", "task_id:", "agentid:", "agent_id:", "shell id:", "shell_id:"] {
+        if let Some(pos) = lower.find(marker) {
+            let after = &output[pos + marker.len()..];
+            if let Some(tok) = after.split_whitespace().next() {
+                let id = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 #[derive(Debug)]
 struct Block {
@@ -24,6 +90,14 @@ pub struct ClaudeParser {
     streamed_messages: HashSet<String>,
     /// Tool calls already announced (assistant events can repeat content).
     started_tools: HashSet<String>,
+    /// Tool calls launched with `run_in_background: true` awaiting their initial `tool_result`.
+    background_tools: HashSet<String>,
+    /// `tool_use_id` → `task_id` learned from `system/task_started` before `tool_result` arrives.
+    tool_task_ids: HashMap<String, String>,
+    /// `task_id` → `tool_use_id` for running background tasks (resolves `KillShell`/`TaskStop` and notifications).
+    task_to_tool: HashMap<String, String>,
+    /// Pending `KillShell`/`TaskStop` tool calls: `tool_use_id` → target `task_id` / `shell_id`.
+    stop_tools: HashMap<String, String>,
     /// Tasks that are not sub-agents, by tool call id: the CLI also reports a long Bash command as a task
     /// (`task_type: local_bash`), its progress and end without the type.
     other_tasks: HashSet<String>,
@@ -106,6 +180,45 @@ impl ClaudeParser {
     /// Sub-agent lifecycle (`task_started` / `task_progress` / `task_notification`).
     fn on_task(&mut self, subtype: &str, v: &Value) -> Vec<AdapterEvent> {
         let Some(tool_call_id) = s(v, "tool_use_id") else { return Vec::new() };
+        if subtype == "task_started" {
+            let backgrounded = v.get("is_backgrounded").and_then(Value::as_bool) == Some(true)
+                || self.background_tools.contains(&tool_call_id);
+            if backgrounded {
+                self.background_tools.insert(tool_call_id.clone());
+                if let Some(task_id) = s(v, "task_id") {
+                    self.tool_task_ids.insert(tool_call_id.clone(), task_id.clone());
+                    self.task_to_tool.insert(task_id, tool_call_id.clone());
+                }
+            }
+        }
+        // In stream-json, the end of a background task arrives as `system/task_notification` (then a new turn
+        // without any user message), not as a `<task-notification>` user message.
+        let mut finished = Vec::new();
+        if subtype == "task_notification" {
+            let task_id = s(v, "task_id");
+            let known = task_id.as_deref().is_some_and(|t| self.task_to_tool.contains_key(t))
+                || self.task_to_tool.values().any(|t| *t == tool_call_id)
+                || self.background_tools.contains(&tool_call_id);
+            if known {
+                if let Some(t) = &task_id {
+                    self.task_to_tool.remove(t);
+                }
+                self.task_to_tool.retain(|_, t| *t != tool_call_id);
+                self.background_tools.remove(&tool_call_id);
+                self.tool_task_ids.remove(&tool_call_id);
+                finished.push(AdapterEvent::BackgroundTaskFinished {
+                    tool_call_id: Some(tool_call_id.clone()),
+                    task_id,
+                    status: BackgroundTaskStatus::parse(s(v, "status").as_deref()),
+                    summary: s(v, "summary"),
+                    output_file: s(v, "output_file"),
+                    from_notification: true,
+                });
+            }
+        }
+        if !finished.is_empty() && self.other_tasks.remove(&tool_call_id) {
+            return finished;
+        }
         if s(v, "task_type").is_some_and(|t| !t.ends_with("_agent")) {
             self.other_tasks.insert(tool_call_id);
             return Vec::new();
@@ -122,7 +235,9 @@ impl ClaudeParser {
             _ => SubagentStatus::Running,
         };
         let usage = v.get("usage");
-        vec![AdapterEvent::Subagent {
+        // A background sub-agent: its card finishes too (after the background task itself).
+        let mut out = finished;
+        out.push(AdapterEvent::Subagent {
             tool_call_id,
             description: s(v, "description"),
             subagent_type: s(v, "subagent_type"),
@@ -133,7 +248,8 @@ impl ClaudeParser {
             agent: None,
             parent_id: None,
             output: None,
-        }]
+        });
+        out
     }
 
     fn on_stream_event(&mut self, e: &Value) -> Vec<AdapterEvent> {
@@ -209,12 +325,23 @@ impl ClaudeParser {
                     if !self.started_tools.insert(id.clone()) {
                         continue;
                     }
-                    out.push(AdapterEvent::ToolCallStart {
-                        id,
-                        name: s(block, "name").unwrap_or_else(|| "outil".into()),
-                        input: block.get("input").cloned().unwrap_or(Value::Null),
-                        parent_id: parent.clone(),
-                    });
+                    let name = s(block, "name").unwrap_or_else(|| "outil".into());
+                    let input = block.get("input").cloned().unwrap_or(Value::Null);
+                    if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+                        self.background_tools.insert(id.clone());
+                    }
+                    if matches!(name.as_str(), "KillShell" | "TaskStop") {
+                        if let Some(target) = input
+                            .get("task_id")
+                            .or_else(|| input.get("shell_id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            self.stop_tools.insert(id.clone(), target.to_string());
+                        }
+                    }
+                    out.push(AdapterEvent::ToolCallStart { id, name, input, parent_id: parent.clone() });
                 }
                 // Fallback when partial messages are not streamed. A sub-agent's own text is not the answer:
                 // it reaches the conversation through the launching tool's result.
@@ -239,20 +366,89 @@ impl ClaudeParser {
     }
 
     fn on_user(&mut self, v: &Value) -> Vec<AdapterEvent> {
-        let Some(content) = v.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) else {
+        let Some(raw_content) = v.get("message").and_then(|m| m.get("content")) else {
             return Vec::new();
         };
-        let mut out: Vec<AdapterEvent> = content
-            .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-            .filter_map(|b| {
-                Some(AdapterEvent::ToolCallResult {
-                    id: s(b, "tool_use_id")?,
-                    output: tool_result_text(b.get("content").unwrap_or(&Value::Null)),
-                    is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-                })
-            })
-            .collect();
+        let is_notif_origin = v.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str)
+            == Some("task-notification")
+            || v.get("turnOrigin").and_then(Value::as_str) == Some("task_notification");
+        let text_content = match raw_content {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(parts) => {
+                let joined = parts
+                    .iter()
+                    .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (!joined.is_empty()).then_some(joined)
+            }
+            _ => None,
+        };
+        if let Some(text) = text_content {
+            let parsed = parse_task_notifications(&text);
+            if !parsed.is_empty() || is_notif_origin {
+                // Already finished by its `system/task_notification` (the stream-json path): never twice.
+                return parsed
+                    .into_iter()
+                    .filter_map(|n| {
+                        let mapped = n.task_id.as_deref().and_then(|tid| self.task_to_tool.remove(tid));
+                        let known_tool = n
+                            .tool_use_id
+                            .clone()
+                            .filter(|t| self.background_tools.contains(t) || self.tool_task_ids.contains_key(t));
+                        let tool_call_id = mapped.or(known_tool)?;
+                        self.task_to_tool.retain(|_, t| *t != tool_call_id);
+                        self.background_tools.remove(&tool_call_id);
+                        self.tool_task_ids.remove(&tool_call_id);
+                        Some(AdapterEvent::BackgroundTaskFinished {
+                            tool_call_id: Some(tool_call_id),
+                            task_id: n.task_id,
+                            status: n.status,
+                            summary: n.summary,
+                            output_file: n.output_file,
+                            from_notification: true,
+                        })
+                    })
+                    .collect();
+            }
+        }
+        let Some(content) = raw_content.as_array() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for b in content.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
+            let Some(id) = s(b, "tool_use_id") else { continue };
+            let output = tool_result_text(b.get("content").unwrap_or(&Value::Null));
+            let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            if self.background_tools.remove(&id) {
+                if is_error {
+                    self.tool_task_ids.remove(&id);
+                    out.push(AdapterEvent::ToolCallResult { id, output, is_error: true });
+                } else {
+                    let task_id = self.tool_task_ids.remove(&id).or_else(|| extract_task_id(v, &output));
+                    if let Some(tid) = &task_id {
+                        self.task_to_tool.insert(tid.clone(), id.clone());
+                    }
+                    out.push(AdapterEvent::BackgroundTaskStarted { tool_call_id: id, task_id, output });
+                }
+            } else {
+                out.push(AdapterEvent::ToolCallResult { id: id.clone(), output, is_error });
+                if let Some(target_task_id) = self.stop_tools.remove(&id) {
+                    if !is_error {
+                        let tool_call_id = self.task_to_tool.remove(&target_task_id);
+                        out.push(AdapterEvent::BackgroundTaskFinished {
+                            tool_call_id,
+                            task_id: Some(target_task_id),
+                            status: BackgroundTaskStatus::Killed,
+                            summary: None,
+                            output_file: None,
+                            from_notification: false,
+                        });
+                    }
+                }
+            }
+        }
         if !out.is_empty() {
             out.push(AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None });
         }
@@ -400,6 +596,135 @@ mod tests {
     const PERMISSION: &str = include_str!("fixtures/permission_write.jsonl");
     const SUBAGENT: &str = include_str!("fixtures/subagent.jsonl");
     const LOCAL_COMMAND: &str = include_str!("fixtures/local_command.jsonl");
+    const BACKGROUND_TASK: &str = include_str!("fixtures/background_task.jsonl");
+
+    #[test]
+    fn background_task_lifecycle_from_fixture() {
+        let events = run(BACKGROUND_TASK);
+
+        let tool_id = "toolu_013oAGzxteTJ3LjaDGhnHQAL";
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AdapterEvent::ToolCallStart { id, name, input, .. }
+                if id == tool_id && name == "Bash" && input["run_in_background"] == true
+        )));
+        // Launch tool_result produces BackgroundTaskStarted, NOT ToolCallResult.
+        assert!(!events.iter().any(|e| matches!(e, AdapterEvent::ToolCallResult { id, .. } if id == tool_id)));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AdapterEvent::BackgroundTaskStarted { tool_call_id, task_id, output }
+                if tool_call_id == tool_id
+                    && task_id.as_deref() == Some("bdtktrowu")
+                    && output.contains("bdtktrowu")
+        )));
+        // local_bash must not emit Subagent events.
+        assert!(!events.iter().any(|e| matches!(e, AdapterEvent::Subagent { .. })));
+
+        // Notification turn emits one BackgroundTaskFinished with parsed fields.
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AdapterEvent::BackgroundTaskFinished {
+                    tool_call_id,
+                    task_id,
+                    status,
+                    summary,
+                    output_file,
+                    from_notification,
+                } => Some((tool_call_id, task_id, *status, summary, output_file, *from_notification)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].0.as_deref(), Some(tool_id));
+        assert_eq!(finished[0].1.as_deref(), Some("bdtktrowu"));
+        assert_eq!(finished[0].2, BackgroundTaskStatus::Completed);
+        assert_eq!(
+            finished[0].3.as_deref(),
+            Some("Background command \"Wait for the Android workflow run to finish\" completed (exit code 0)")
+        );
+        assert_eq!(finished[0].4.as_deref(), Some("C:\\work\\tasks\\bdtktrowu.output"));
+        assert!(finished[0].5);
+
+        let turn_count = events.iter().filter(|e| matches!(e, AdapterEvent::TurnComplete { error: None, .. })).count();
+        assert_eq!(turn_count, 2);
+    }
+
+    #[test]
+    fn background_task_error_failed_and_kill_tools() {
+        let mut p = ClaudeParser::new();
+
+        // A background tool whose launch tool_result errors immediately is a normal error ToolCallResult.
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_err","name":"Bash","input":{"command":"bad","run_in_background":true}}]}}"#);
+        let ev = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_err","type":"tool_result","content":"Permission denied","is_error":true}]}}"#);
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, AdapterEvent::ToolCallResult { id, is_error: true, .. } if id == "toolu_err"))
+        );
+        assert!(!ev.iter().any(|e| matches!(e, AdapterEvent::BackgroundTaskStarted { .. })));
+
+        // Launch a background task (without system task_started: task_id extracted from tool_result text),
+        // then stop it with TaskStop.
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_bg2","name":"Bash","input":{"command":"sleep 99","run_in_background":true}}]}}"#);
+        let started = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_bg2","type":"tool_result","content":"Command running in background with ID: task99. Output is being written to: /tmp/task99.out","is_error":false}]}}"#);
+        assert!(started.iter().any(|e| matches!(
+            e,
+            AdapterEvent::BackgroundTaskStarted { tool_call_id, task_id, .. }
+                if tool_call_id == "toolu_bg2" && task_id.as_deref() == Some("task99")
+        )));
+
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"toolu_stop","name":"TaskStop","input":{"task_id":"task99"}}]}}"#);
+        let stopped = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_stop","type":"tool_result","content":"Stopped task task99","is_error":false}]}}"#);
+        assert!(
+            stopped
+                .iter()
+                .any(|e| matches!(e, AdapterEvent::ToolCallResult { id, is_error: false, .. } if id == "toolu_stop"))
+        );
+        assert!(stopped.iter().any(|e| matches!(
+            e,
+            AdapterEvent::BackgroundTaskFinished { tool_call_id, task_id, status: BackgroundTaskStatus::Killed, from_notification: false, .. }
+                if tool_call_id.as_deref() == Some("toolu_bg2") && task_id.as_deref() == Some("task99")
+        )));
+
+        // Failed & stopped <task-notification> user messages (including array content form), for tasks this
+        // parser saw start.
+        for (tool, task) in [("toolu_f", "t2"), ("toolu_k", "t3")] {
+            let _ = p.feed(&format!(
+                r#"{{"type":"assistant","message":{{"id":"m-{tool}","content":[{{"type":"tool_use","id":"{tool}","name":"Bash","input":{{"command":"x","run_in_background":true}}}}]}}}}"#
+            ));
+            let _ = p.feed(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"{tool}","type":"tool_result","content":"Command running in background with ID: {task}.","is_error":false}}]}}}}"#
+            ));
+        }
+        let failed = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<task-notification>\n<task-id>t2</task-id>\n<tool-use-id>toolu_f</tool-use-id>\n<status>failed</status>\n<summary>Build failed (exit code 1)</summary>\n</task-notification>"}]}}"#);
+        assert!(matches!(
+            failed.as_slice(),
+            [AdapterEvent::BackgroundTaskFinished {
+                tool_call_id: Some(id),
+                task_id: Some(tid),
+                status: BackgroundTaskStatus::Failed,
+                summary: Some(sum),
+                from_notification: true,
+                ..
+            }] if id == "toolu_f" && tid == "t2" && sum == "Build failed (exit code 1)"
+        ));
+
+        let killed = p.feed(r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>t3</task-id>\n<tool-use-id>toolu_k</tool-use-id>\n<status>stopped</status>\n<summary>Command stopped</summary>\n</task-notification>"}}"#);
+        assert!(matches!(
+            killed.as_slice(),
+            [AdapterEvent::BackgroundTaskFinished {
+                status: BackgroundTaskStatus::Killed,
+                from_notification: true,
+                ..
+            }]
+        ));
+
+        // Already finished (or never seen): a repeated notification is ignored, never a second line.
+        let again = p.feed(
+            r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>t3</task-id>\n<tool-use-id>toolu_k</tool-use-id>\n<status>stopped</status>\n</task-notification>"}}"#,
+        );
+        assert!(again.is_empty());
+    }
 
     #[test]
     fn permission_mode_changes_are_reported() {

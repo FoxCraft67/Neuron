@@ -124,14 +124,25 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
       const i = indexOf(event.toolCallId);
       const it = items[i];
       if (!it || it.kind !== "tool") return items;
+      const status = event.status ?? (event.isError ? "error" : "ok");
+      const active = status === "running" || status === "background";
       return replaceAt(i, {
         ...it,
-        status: event.isError ? "error" : "ok",
-        output: event.output,
-        endedAt: ts,
-        changes: event.changes,
+        status,
+        output: event.output || it.output,
+        endedAt: active ? null : ts,
+        changes: event.changes.length > 0 ? event.changes : it.changes,
       });
     }
+    case "TaskNotification":
+      if (indexOf(event.messageId) >= 0) return items;
+      return [
+        ...endStreaming(items),
+        { kind: "task_notification", id: event.messageId, status: event.status, summary: event.summary, ts },
+      ];
+    case "BackgroundTasksChanged":
+      // Shown in ThreadHeader and DockCard via the live store.
+      return items;
     case "PermissionRequest":
       if (indexOf(event.requestId) >= 0) return items;
       return [

@@ -278,14 +278,16 @@ export const useActivity = create<ActivityState>((set, get) => {
           return;
         }
         case "ToolCallResult": {
+          const isBackground = event.status === "background";
           const prev = (get().lines[threadId] ?? EMPTY_LINES).find((l) => l.id === event.toolCallId);
           if (prev) {
             push(threadId, {
               ...prev,
-              state: event.isError ? "error" : "ok",
-              result: lastLine(event.output.split("\n").find((l) => l.trim()) ?? "") || null,
+              state: isBackground ? "running" : event.isError ? "error" : "ok",
+              result: isBackground ? prev.result : (lastLine(event.output.split("\n").find((l) => l.trim()) ?? "") || null),
             });
           }
+          if (isBackground) return;
           // `command` / `process` sub-agents get their own SubagentUpdate from the backend (background ones keep running).
           const sub = get().subagents[threadId]?.[event.toolCallId];
           if (sub && sub.source === "task" && sub.status === "running") {

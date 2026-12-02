@@ -18,4 +18,4 @@ changes: Array<FileChange>, } | { "kind": "permission", id: string, toolName: st
 /**
  * Set when Neuron can offer the fix (install the CLI, sign in).
  */
-issue: AccessIssue | null, } | { "kind": "command", id: string, name: string, output: string, } | { "kind": "turn", id: string, usage: TokenUsage, durationMs: number | null, ts: number, };
+issue: AccessIssue | null, } | { "kind": "command", id: string, name: string, output: string, } | { "kind": "turn", id: string, usage: TokenUsage, durationMs: number | null, ts: number, } | { "kind": "task_notification", id: string, status: ToolStatus, summary: string, ts: number, };

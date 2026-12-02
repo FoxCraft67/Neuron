@@ -15,6 +15,7 @@ export const ToolBlock = memo(function ToolBlock({ item, defaultOpen = false }: 
   const [manual, setManual] = useState<boolean | null>(null);
   const open = manual ?? (defaultOpen || item.status === "error");
   const statusMeta = TOOL_STATUS[item.status];
+  const isLive = item.status === "running" || item.status === "background";
   const Icon = toolIcon(item.name);
 
   return (
@@ -34,7 +35,7 @@ export const ToolBlock = memo(function ToolBlock({ item, defaultOpen = false }: 
           <Icon
             className={cn(
               "size-4 shrink-0 text-muted-foreground",
-              item.status === "running" && "chat-pulse text-live",
+              isLive && "chat-pulse text-live",
             )}
           />
           <span className="max-w-[50%] shrink-0 truncate font-medium text-foreground" title={item.name}>
@@ -47,7 +48,7 @@ export const ToolBlock = memo(function ToolBlock({ item, defaultOpen = false }: 
             {item.activity ?? ""}
           </span>
           {/* A settled tool without endedAt (denied, interrupted) must not tick forever. */}
-          {(item.status === "running" || item.endedAt != null) && (
+          {(isLive || item.endedAt != null) && (
             <LiveTimer
               startedAt={item.startedAt}
               endedAt={item.endedAt}
@@ -55,7 +56,7 @@ export const ToolBlock = memo(function ToolBlock({ item, defaultOpen = false }: 
             />
           )}
           <Badge variant="outline" className={cn("shrink-0", statusMeta.text, statusMeta.border)}>
-            {item.status === "running" && (
+            {isLive && (
               <span className="size-1.5 rounded-full bg-live animate-pulse" aria-hidden />
             )}
             {t(statusMeta.label)}

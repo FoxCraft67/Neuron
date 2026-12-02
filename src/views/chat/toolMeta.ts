@@ -52,7 +52,9 @@ export const TOOL_STATUS: Record<
   { label: MessageKey; text: string; border: string }
 > = {
   running: { label: "chat.toolRunning", text: "text-live", border: "border-live/30" },
+  background: { label: "chat.toolBackground", text: "text-live", border: "border-live/30" },
   ok: { label: "chat.toolDone", text: "text-muted-foreground", border: "border-border" },
   error: { label: "common.error", text: "text-destructive", border: "border-destructive/40" },
   denied: { label: "chat.denied", text: "text-warn", border: "border-warn/40" },
+  cancelled: { label: "chat.toolCancelled", text: "text-muted-foreground", border: "border-border" },
 };

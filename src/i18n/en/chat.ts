@@ -161,8 +161,18 @@ const chat: Translation<typeof fr> = {
   thinking: "Thinking",
   // ToolBlock / ToolBody
   toolRunning: "Running",
+  toolBackground: "Background",
   toolDone: "Done",
+  toolCancelled: "Cancelled",
   output: "Output",
+  // Background tasks (ThreadHeader, DockCard, TaskNotificationLine)
+  backgroundTaskCount: (v) => (Number(v.n) === 1 ? `${v.n} background task` : `${v.n} background tasks`),
+  taskNotificationDone: "Background task finished",
+  taskNotificationDoneWithSummary: "Background task finished: {summary}",
+  taskNotificationFailed: "Background task failed",
+  taskNotificationFailedWithSummary: "Background task failed: {summary}",
+  taskNotificationStopped: "Background task stopped",
+  taskNotificationStoppedWithSummary: "Background task stopped: {summary}",
   // OutputBlock / DiffView / UnifiedDiff
   outputTruncated: "(output truncated)",
   collapse: "Collapse",

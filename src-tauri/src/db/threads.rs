@@ -345,6 +345,7 @@ pub fn move_to_project(conn: &Connection, id: &str, project_id: Option<&str>) ->
 /// Any active status is cancelled and dangling running tools are closed since its agent has been shut down.
 pub fn soft_delete(conn: &Connection, id: &str, now: i64) -> AppResult<()> {
     crate::db::chat::close_dangling_tools(conn, id, now)?;
+    crate::db::chat::close_background_tools(conn, id, now)?;
     let sql = format!(
         "UPDATE threads
          SET deleted_at = ?2,
@@ -401,6 +402,7 @@ pub fn reset_stale_active(conn: &Connection, now: i64) -> AppResult<usize> {
          WHERE status = 'running'",
         [now],
     )?;
+    conn.execute("UPDATE tool_calls SET status = 'cancelled', ended_at = ?1 WHERE status = 'background'", [now])?;
     Ok(n)
 }
 

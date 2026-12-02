@@ -36,6 +36,12 @@ use crate::util::now_ms;
 /// How long a stop request may take before the process tree is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// One background task currently running under a live session (Claude Code `run_in_background: true`).
+#[derive(Debug, Clone)]
+struct BackgroundTask {
+    task_id: Option<String>,
+}
+
 struct ActiveSession {
     commands: mpsc::UnboundedSender<SessionCommand>,
     pid: Option<u32>,
@@ -43,6 +49,8 @@ struct ActiveSession {
     turn_pid: Option<TurnPid>,
     /// Agent CLIs this session started (commands, process tree).
     subagents: SubagentTracker,
+    /// Running background tasks launched by this session: `tool_call_id` → task metadata.
+    bg_tasks: HashMap<String, BackgroundTask>,
     /// Unique per spawn, so a late `Exited` from an old process never removes a newer session.
     generation: u64,
     /// Pending permission requests: request id → (tool name, tool input echoed back on allow).
@@ -527,6 +535,7 @@ impl AgentRegistry {
                 pid: handle.pid,
                 turn_pid: handle.turn_pid,
                 subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
                 generation: gen_id,
                 pending: HashMap::new(),
                 inject,
@@ -676,16 +685,37 @@ impl AgentRegistry {
                 if let Some(pid) = pid {
                     kill_process_tree(pid);
                 }
-                let dangling = registry.lock().remove(&id).map(|mut s| s.subagents.finish_all()).unwrap_or_default();
+                let (dangling, bg_ids) = registry
+                    .lock()
+                    .remove(&id)
+                    .map(|mut s| (s.subagents.finish_all(), s.bg_tasks.into_keys().collect::<Vec<_>>()))
+                    .unwrap_or_default();
                 let tid = id.clone();
                 let _ = db
                     .call(move |c| {
                         let now = now_ms();
                         chat::close_dangling_tools(c, &tid, now)?;
+                        chat::close_background_tools(c, &tid, now)?;
                         threads::set_status(c, &tid, ThreadStatus::Cancelled, now)
                     })
                     .await;
                 finish_subagents(events.as_ref(), &id, dangling, SubagentStatus::Failed);
+                for tool_call_id in &bg_ids {
+                    emit(
+                        events.as_ref(),
+                        &id,
+                        AgentEvent::ToolCallResult {
+                            tool_call_id: tool_call_id.clone(),
+                            output: String::new(),
+                            is_error: false,
+                            status: Some(ToolStatus::Cancelled),
+                            changes: Vec::new(),
+                        },
+                    );
+                }
+                if !bg_ids.is_empty() {
+                    emit(events.as_ref(), &id, AgentEvent::BackgroundTasksChanged { running: 0 });
+                }
                 emit(
                     events.as_ref(),
                     &id,
@@ -769,7 +799,9 @@ impl AgentRegistry {
         let ids: Vec<String> = self
             .lock()
             .iter()
-            .filter(|(_, s)| !s.busy && s.pending.is_empty() && s.idle_since.elapsed() >= max_idle)
+            .filter(|(_, s)| {
+                !s.busy && s.pending.is_empty() && s.bg_tasks.is_empty() && s.idle_since.elapsed() >= max_idle
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in &ids {
@@ -827,6 +859,8 @@ impl AgentRegistry {
         let mut files = crate::agents::file_changes::FileTracker::new(rt.cwd.as_deref().map(PathBuf::from));
         // Path hints of in-flight remote write/edit tool calls so returned remote FileChanges attach accurately.
         let mut remote_edit_tools: HashMap<String, Option<String>> = HashMap::new();
+        // Background tool calls launched by THIS process (kept locally too so Exited cleans them up even after shutdown).
+        let mut bg_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         macro_rules! persist {
             ($body:expr) => {{
@@ -999,7 +1033,151 @@ impl AgentRegistry {
                         let (tool, out, ch) = (tool_id.clone(), output.clone(), changes.clone());
                         persist!(move |c| chat::finish_tool_call(c, &tool, &out, status, &ch, now_ms()));
                     }
-                    emit(sink, &id, AgentEvent::ToolCallResult { tool_call_id: tool_id, output, is_error, changes });
+                    emit(
+                        sink,
+                        &id,
+                        AgentEvent::ToolCallResult { tool_call_id: tool_id, output, is_error, status: None, changes },
+                    );
+                }
+                AdapterEvent::BackgroundTaskStarted { tool_call_id, task_id, output } => {
+                    let (returned, count_changed, running) = {
+                        let mut sessions = self.lock();
+                        if let Some(s) = sessions.get_mut(&id).filter(|s| s.generation == generation) {
+                            let returned = if s.subagents.is_tracked_command(&tool_call_id) {
+                                Some(s.subagents.command_returned(&tool_call_id, Instant::now()))
+                            } else {
+                                None
+                            };
+                            let prev_len = s.bg_tasks.len();
+                            s.bg_tasks.insert(tool_call_id.clone(), BackgroundTask { task_id });
+                            let now_len = s.bg_tasks.len();
+                            (returned, now_len != prev_len, now_len as u32)
+                        } else {
+                            (None, false, 0)
+                        }
+                    };
+                    bg_tool_ids.insert(tool_call_id.clone());
+                    if let Some(over) = returned {
+                        let status = if over { SubagentStatus::Completed } else { SubagentStatus::Running };
+                        let mut event = cli_subagent_event(tool_call_id.clone(), status, SubagentSource::Command);
+                        if let AgentEvent::SubagentUpdate { output: tail, .. } = &mut event {
+                            *tail = Some(subagents::output_tail(&output, 12)).filter(|t| !t.is_empty());
+                        }
+                        emit(sink, &id, event);
+                    }
+                    {
+                        let (tool, out) = (tool_call_id.clone(), output.clone());
+                        persist!(move |c| chat::set_tool_background(c, &tool, &out));
+                    }
+                    emit(
+                        sink,
+                        &id,
+                        AgentEvent::ToolCallResult {
+                            tool_call_id,
+                            output,
+                            is_error: false,
+                            status: Some(ToolStatus::Background),
+                            changes: Vec::new(),
+                        },
+                    );
+                    if count_changed {
+                        emit(sink, &id, AgentEvent::BackgroundTasksChanged { running });
+                    }
+                }
+                AdapterEvent::BackgroundTaskFinished {
+                    tool_call_id,
+                    task_id,
+                    status,
+                    summary,
+                    from_notification,
+                    ..
+                } => {
+                    let (resolved_id, count_changed, running) = {
+                        let mut sessions = self.lock();
+                        if let Some(s) = sessions.get_mut(&id).filter(|s| s.generation == generation) {
+                            let prev_len = s.bg_tasks.len();
+                            let found_key =
+                                tool_call_id.as_ref().filter(|k| s.bg_tasks.contains_key(*k)).cloned().or_else(|| {
+                                    task_id.as_deref().and_then(|tid| {
+                                        s.bg_tasks
+                                            .iter()
+                                            .find(|(_, t)| t.task_id.as_deref() == Some(tid))
+                                            .map(|(k, _)| k.clone())
+                                    })
+                                });
+                            if let Some(key) = &found_key {
+                                s.bg_tasks.remove(key);
+                            }
+                            let now_len = s.bg_tasks.len();
+                            let changed = now_len != prev_len;
+                            if changed && now_len == 0 && !s.busy {
+                                s.idle_since = Instant::now();
+                            }
+                            (found_key.or(tool_call_id), changed, now_len as u32)
+                        } else {
+                            (tool_call_id, false, 0)
+                        }
+                    };
+                    if let Some(tid) = &resolved_id {
+                        bg_tool_ids.remove(tid);
+                    }
+                    let tool_status = status.to_tool_status();
+                    let is_error = tool_status == ToolStatus::Error;
+                    if let Some(tool_id) = resolved_id.clone().filter(|_| count_changed || from_notification) {
+                        let combined = {
+                            let (tool, sum) = (tool_id.clone(), summary.clone());
+                            match db
+                                .call(move |c| {
+                                    chat::finish_background_tool_call(c, &tool, sum.as_deref(), tool_status, now_ms())
+                                })
+                                .await
+                            {
+                                Ok(out) => out,
+                                Err(err) => {
+                                    tracing::warn!(thread = %id, %err, "finish background tool persist failed");
+                                    summary.clone().unwrap_or_default()
+                                }
+                            }
+                        };
+                        emit(
+                            sink,
+                            &id,
+                            AgentEvent::ToolCallResult {
+                                tool_call_id: tool_id,
+                                output: combined,
+                                is_error,
+                                status: Some(tool_status),
+                                changes: Vec::new(),
+                            },
+                        );
+                    }
+                    if count_changed {
+                        emit(sink, &id, AgentEvent::BackgroundTasksChanged { running });
+                    }
+                    if from_notification {
+                        let msg_id = uuid::Uuid::new_v4().to_string();
+                        let summary_text = summary.unwrap_or_default();
+                        let meta = json!({
+                            "status": tool_status.as_str(),
+                            "taskId": task_id,
+                            "toolCallId": resolved_id,
+                        });
+                        {
+                            let (tid, mid, text) = (id.clone(), msg_id.clone(), summary_text.clone());
+                            persist!(move |c| {
+                                chat::insert_message(c, &mid, &tid, "task_notification", &text, Some(&meta), now_ms())
+                            });
+                        }
+                        emit(
+                            sink,
+                            &id,
+                            AgentEvent::TaskNotification {
+                                message_id: msg_id,
+                                status: tool_status,
+                                summary: summary_text,
+                            },
+                        );
+                    }
                 }
                 AdapterEvent::PermissionRequest { request_id, tool_name, description, input, .. } => {
                     if let Some(s) = self.lock().get_mut(&id) {
@@ -1171,19 +1349,45 @@ impl AgentRegistry {
                 }
                 AdapterEvent::Warning(w) => tracing::debug!(thread = %id, "{w}"),
                 AdapterEvent::Exited { code, stderr_tail } => {
-                    let (stopped, shutdown, dangling_subs) = {
+                    let (stopped, shutdown, dangling_subs, running_now) = {
                         let mut sessions = self.lock();
                         let flags = match sessions.get(&id) {
                             Some(s) if s.generation == generation => (s.stop_requested, s.shutdown_requested),
                             _ => (false, true),
                         };
                         let dangling = if sessions.get(&id).is_some_and(|s| s.generation == generation) {
-                            sessions.remove(&id).map(|mut s| s.subagents.finish_all()).unwrap_or_default()
+                            sessions
+                                .remove(&id)
+                                .map(|mut s| {
+                                    bg_tool_ids.extend(s.bg_tasks.into_keys());
+                                    s.subagents.finish_all()
+                                })
+                                .unwrap_or_default()
                         } else {
                             Vec::new()
                         };
-                        (flags.0, flags.1, dangling)
+                        let running_now = sessions.get(&id).map_or(0, |s| s.bg_tasks.len() as u32);
+                        (flags.0, flags.1, dangling, running_now)
                     };
+                    if !bg_tool_ids.is_empty() {
+                        let ids: Vec<String> = bg_tool_ids.drain().collect();
+                        let ids_db = ids.clone();
+                        persist!(move |c| chat::close_background_tool_ids(c, &ids_db, now_ms()));
+                        for tool_call_id in ids {
+                            emit(
+                                sink,
+                                &id,
+                                AgentEvent::ToolCallResult {
+                                    tool_call_id,
+                                    output: String::new(),
+                                    is_error: false,
+                                    status: Some(ToolStatus::Cancelled),
+                                    changes: Vec::new(),
+                                },
+                            );
+                        }
+                        emit(sink, &id, AgentEvent::BackgroundTasksChanged { running: running_now });
+                    }
                     if !shutdown {
                         finish_subagents(sink, &id, dangling_subs, SubagentStatus::Failed);
                     }
@@ -1242,6 +1446,33 @@ impl AgentRegistry {
                     break;
                 }
             }
+        }
+        // Safety cleanup if the adapter's event channel closed without sending AdapterEvent::Exited.
+        if !bg_tool_ids.is_empty() {
+            let running_now = {
+                let mut sessions = self.lock();
+                if let Some(s) = sessions.get_mut(&id).filter(|s| s.generation == generation) {
+                    bg_tool_ids.extend(s.bg_tasks.drain().map(|(k, _)| k));
+                }
+                sessions.get(&id).map_or(0, |s| s.bg_tasks.len() as u32)
+            };
+            let ids: Vec<String> = bg_tool_ids.drain().collect();
+            let ids_db = ids.clone();
+            persist!(move |c| chat::close_background_tool_ids(c, &ids_db, now_ms()));
+            for tool_call_id in ids {
+                emit(
+                    sink,
+                    &id,
+                    AgentEvent::ToolCallResult {
+                        tool_call_id,
+                        output: String::new(),
+                        is_error: false,
+                        status: Some(ToolStatus::Cancelled),
+                        changes: Vec::new(),
+                    },
+                );
+            }
+            emit(sink, &id, AgentEvent::BackgroundTasksChanged { running: running_now });
         }
     }
 }
@@ -1303,6 +1534,7 @@ mod tests {
                 pid: None,
                 turn_pid: None,
                 subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
                 generation: 1,
                 pending,
                 inject,
@@ -1328,5 +1560,177 @@ mod tests {
             Ok(AdapterEvent::Status { status: ThreadStatus::Running, detail: Some(d) }) if d == "cargo build"
         ));
         assert!(registry.respond_permission("t", "r1", true, None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn pump_tracks_background_tasks_across_turn_end_finish_and_exit() {
+        use crate::agents::BackgroundTaskStatus;
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-bg-pump-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                     VALUES ('t1', 'claude_code', 'BG', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        registry.lock().insert(
+            "t1".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: None,
+                idle_since: Instant::now() - Duration::from_secs(600),
+                workspace: None,
+                permission_mode: "manual".into(),
+                remote_changes: Vec::new(),
+            },
+        );
+        let rt = ThreadRuntime {
+            id: "t1".into(),
+            agent: AgentKind::ClaudeCode,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "BG".into(),
+            workspace: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+            })
+        };
+
+        // 1. Start two background tasks, finish the turn while both are still running.
+        ev_tx
+            .send(AdapterEvent::ToolCallStart {
+                id: "bg1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "watch1", "run_in_background": true}),
+                parent_id: None,
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::BackgroundTaskStarted {
+                tool_call_id: "bg1".into(),
+                task_id: Some("task1".into()),
+                output: "Command running in background with ID: task1.".into(),
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::ToolCallStart {
+                id: "bg2".into(),
+                name: "Bash".into(),
+                input: json!({"command": "watch2", "run_in_background": true}),
+                parent_id: None,
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::BackgroundTaskStarted {
+                tool_call_id: "bg2".into(),
+                task_id: Some("task2".into()),
+                output: "Command running in background with ID: task2.".into(),
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::TurnComplete { usage: TokenUsage::default(), duration_ms: Some(100), error: None })
+            .unwrap();
+
+        // 2. First task completes via notification turn; second dies when the process exits.
+        ev_tx
+            .send(AdapterEvent::BackgroundTaskFinished {
+                tool_call_id: Some("bg1".into()),
+                task_id: Some("task1".into()),
+                status: BackgroundTaskStatus::Completed,
+                summary: Some("watch1 completed (exit code 0)".into()),
+                output_file: None,
+                from_notification: true,
+            })
+            .unwrap();
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        // Check emitted events: running 1 -> 2 -> 1 -> 0, plus TaskNotification and ToolCallResult flips.
+        let events = collector.0.lock().unwrap().clone();
+        let counts: Vec<u64> = events
+            .iter()
+            .filter_map(|e| {
+                let ev = e.get("event")?;
+                (ev.get("kind")?.as_str()? == "BackgroundTasksChanged").then(|| ev.get("running")?.as_u64())?
+            })
+            .collect();
+        assert_eq!(counts, [1, 2, 1, 0]);
+        assert!(events.iter().any(|e| {
+            e["event"]["kind"] == "TaskNotification"
+                && e["event"]["status"] == "ok"
+                && e["event"]["summary"] == "watch1 completed (exit code 0)"
+        }));
+
+        // Check DB history: bg1 is Ok with ended_at, bg2 is Cancelled with ended_at, TaskNotification persisted.
+        let items = state.db.call(|c| chat::history(c, "t1")).await.unwrap();
+        assert!(items.iter().any(|i| matches!(
+            i,
+            chat::ChatItem::Tool { id, status: ToolStatus::Ok, ended_at: Some(_), output: Some(o), .. }
+                if id == "bg1" && o.contains("watch1 completed")
+        )));
+        assert!(items.iter().any(|i| matches!(
+            i,
+            chat::ChatItem::Tool { id, status: ToolStatus::Cancelled, ended_at: Some(_), .. } if id == "bg2"
+        )));
+        assert!(items.iter().any(|i| matches!(
+            i,
+            chat::ChatItem::TaskNotification { status: ToolStatus::Ok, summary, .. }
+                if summary == "watch1 completed (exit code 0)"
+        )));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

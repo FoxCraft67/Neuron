@@ -11,7 +11,7 @@ export const QuestionSummary = memo(function QuestionSummary({ item }: { item: T
   const questions = useMemo(() => parseQuestions(item.input), [item.input]);
   const answers = useMemo(() => parseAnswers(item.output), [item.output]);
   // Still waiting: the question card below is the one to use.
-  if (item.status === "running") return null;
+  if (item.status === "running" || item.status === "background") return null;
   const skipped = item.status !== "ok";
 
   return (
