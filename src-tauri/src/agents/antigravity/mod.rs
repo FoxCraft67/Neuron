@@ -6,9 +6,9 @@
 pub mod parser;
 pub mod quota;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::agents::events::AgentKind;
 use crate::agents::process::{Delivery, spawn_stream_session};
@@ -76,7 +76,39 @@ fn read_file_dir_rule(dir: &Path) -> String {
     format!("read_file({normalized})")
 }
 
+/// Default location of Antigravity CLI's user settings (`~/.gemini/antigravity-cli/settings.json`).
+fn user_settings_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".gemini").join("antigravity-cli").join("settings.json"))
+}
+
+/// Builds the JSON payload for `agy --settings`.
+///
+/// `agy --settings '{"permissions": ...}'` replaces the entire `permissions` object from
+/// `settings.json` rather than merging it. For local sessions we therefore read the user's
+/// existing `permissions` (`allow`, `ask`, `deny`, …) and append Neuron's extra `allow` rules
+/// so rules like `command(*)` configured in `/permissions` stay active.
+fn merged_permissions_settings(user_settings: Option<&Path>, extra_allow: &[String]) -> Value {
+    let mut perms: Map<String, Value> = user_settings
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(raw.strip_prefix('\u{feff}').unwrap_or(&raw)).ok())
+        .and_then(|v| v.get("permissions").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+
+    let mut allow: Vec<Value> = perms.remove("allow").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    for rule in extra_allow {
+        if !allow.iter().any(|v| v.as_str() == Some(rule.as_str())) {
+            allow.push(Value::String(rule.clone()));
+        }
+    }
+    perms.insert("allow".into(), Value::Array(allow));
+    json!({ "permissions": Value::Object(perms) })
+}
+
 pub fn build_args(spec: &SessionSpec) -> Vec<String> {
+    build_args_with_settings(spec, user_settings_path().as_deref())
+}
+
+fn build_args_with_settings(spec: &SessionSpec, user_settings: Option<&Path>) -> Vec<String> {
     let mut args: Vec<String> =
         ["--input-format", "stream-json", "--output-format", "stream-json"].iter().map(|s| s.to_string()).collect();
     if spec.remote_mcp.is_some() {
@@ -123,7 +155,9 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
         allow.push(read_file_dir_rule(dir));
     }
     if !allow.is_empty() {
-        let settings = json!({ "permissions": { "allow": allow } });
+        // Never inherit host allow rules (e.g. `command(*)`) in cross-device mode so local tools stay denied.
+        let base = if spec.remote_mcp.is_some() { None } else { user_settings };
+        let settings = merged_permissions_settings(base, &allow);
         args.extend(["--settings".into(), settings.to_string()]);
     }
     // `-p` takes a value: give it an empty one so stdin drives the turns. Must stay last.
@@ -234,6 +268,56 @@ mod tests {
         assert_eq!(cfg["mcpServers"]["remote"]["command"], "/bin/neuron");
         assert!(tmp.join(".agents/plugins/neuron/plugin.json").is_file());
         assert!(tmp.join(".agents/plugins/neuron/rules/AGENTS.md").is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merges_user_permissions_for_local_sessions_only() {
+        let tmp = std::env::temp_dir().join(format!("neuron-agy-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings_file = tmp.join("settings.json");
+        // Include a UTF-8 BOM (as written by Windows editors) plus allow/ask/deny rules.
+        std::fs::write(
+            &settings_file,
+            "\u{feff}{\"permissions\":{\"allow\":[\"command(*)\",\"read_file(/att/)\"],\"ask\":[\"command(git push)\"],\"deny\":[\"write_file(.env)\"]}}",
+        )
+        .unwrap();
+
+        let local_spec = SessionSpec {
+            thread_id: "t".into(),
+            cwd: PathBuf::from("."),
+            model: None,
+            effort: None,
+            permission_mode: "plan".into(),
+            resume: None,
+            append_system_prompt: None,
+            mcp: None,
+            remote_mcp: None,
+            attachments_dir: Some(PathBuf::from("/att")),
+            generic: None,
+        };
+        let args = build_args_with_settings(&local_spec, Some(&settings_file));
+        let idx = args.iter().position(|a| a == "--settings").expect("--settings present");
+        let parsed: Value = serde_json::from_str(&args[idx + 1]).unwrap();
+        let allow = parsed["permissions"]["allow"].as_array().unwrap();
+        assert_eq!(allow, &vec![json!("command(*)"), json!("read_file(/att/)")], "keeps user rules and deduplicates");
+        assert_eq!(parsed["permissions"]["ask"], json!(["command(git push)"]));
+        assert_eq!(parsed["permissions"]["deny"], json!(["write_file(.env)"]));
+
+        // Cross-device sessions must NOT inherit host allow rules like `command(*)`.
+        let mut remote_spec = local_spec;
+        remote_spec.remote_mcp = Some(RemoteMcpLaunch::new(PathBuf::from("/bin/neuron"), Path::new("/data"), "t"));
+        let r_args = build_args_with_settings(&remote_spec, Some(&settings_file));
+        let r_idx = r_args.iter().position(|a| a == "--settings").expect("--settings present");
+        let r_parsed: Value = serde_json::from_str(&r_args[r_idx + 1]).unwrap();
+        assert!(!r_parsed["permissions"]["allow"].as_array().unwrap().contains(&json!("command(*)")));
+        assert!(r_parsed["permissions"].get("ask").is_none());
+
+        // Missing or invalid settings.json falls back cleanly to Neuron's allow list.
+        let missing = tmp.join("missing.json");
+        let fallback = merged_permissions_settings(Some(&missing), &["read_file(/att/)".into()]);
+        assert_eq!(fallback, json!({ "permissions": { "allow": ["read_file(/att/)"] } }));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
