@@ -205,6 +205,9 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
     case "SubagentUpdate":
       // Sub-agent progress is shown in the live dock; the chat timeline shows its tool calls.
       return items;
+    case "TaskPlanUpdated":
+      // Stored in the live store and rendered in place of the planning tool calls.
+      return items;
   }
 }
 

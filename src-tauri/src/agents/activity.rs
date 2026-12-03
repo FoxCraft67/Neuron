@@ -76,6 +76,9 @@ pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>
                 crate::tr!("Sous-agent : {d}", "Sub-agent: {d}")
             }),
         ),
+        "taskcreate" | "taskupdate" | "tasklist" | "taskget" | "update_steps" | "todo_list" => {
+            (ThreadStatus::Thinking, None)
+        }
         "neuron_chats" => {
             let detail = match str_field(input, &["action"]) {
                 Some("list") => str_field(input, &["query", "project"])

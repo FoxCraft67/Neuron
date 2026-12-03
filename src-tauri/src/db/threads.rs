@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::agents::events::{AgentKind, ThreadStatus};
+use crate::agents::events::{AgentKind, PlanTask, ThreadStatus};
 use crate::error::{AppError, AppResult};
 
 /// Soft-deleted threads stay restorable for this long before background purge removes them.
@@ -80,13 +80,17 @@ pub struct ThreadSummary {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub context_compacted_at: Option<i64>,
+    /// Latest live task plan / steps reported by the agent for this chat.
+    #[serde(default)]
+    pub task_plan: Vec<PlanTask>,
 }
 
 const SELECT: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t.title, t.status,
             t.created_at, t.updated_at, t.ended_at, t.pinned_at, t.archived_at,
             COALESCE(u.tokens, 0), COALESCE(u.cost, 0.0), t.cwd, t.permission_mode, t.effort, t.context IS NOT NULL,
             t.workspace_device, t.workspace_device_name, t.workspace_cwd, t.workspace_project_id,
-            t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at
+            t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at,
+            t.task_plan_json
      FROM threads t
      LEFT JOIN projects p ON p.id = t.project_id
      LEFT JOIN (SELECT thread_id, SUM(input_tokens + output_tokens) AS tokens, SUM(cost_usd) AS cost
@@ -108,6 +112,8 @@ fn workspace_from_cols(
 fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
     let workspace =
         workspace_from_cols(row.get(18)?, row.get(19)?, row.get(20)?, row.get(21)?, row.get(22)?, row.get(23)?);
+    let task_plan: Vec<PlanTask> =
+        row.get::<_, Option<String>>(27)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     Ok(ThreadSummary {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -132,6 +138,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         context_window: row.get(25)?,
         context_compact_percent: None,
         context_compacted_at: row.get(26)?,
+        task_plan,
     })
 }
 
@@ -333,6 +340,25 @@ pub fn set_permission_mode(conn: &Connection, id: &str, mode: &str) -> AppResult
         rusqlite::params![id, mode],
     )?;
     Ok(())
+}
+
+/// Persists the chat's live task plan as JSON (`NULL` when empty).
+pub fn set_task_plan(conn: &Connection, id: &str, tasks: &[PlanTask]) -> AppResult<()> {
+    let json = if tasks.is_empty() { None } else { Some(serde_json::to_string(tasks)?) };
+    conn.execute(
+        "UPDATE threads SET task_plan_json = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        rusqlite::params![id, json],
+    )?;
+    Ok(())
+}
+
+/// Loads the persisted task plan for a chat (empty when none or invalid JSON).
+pub fn get_task_plan(conn: &Connection, id: &str) -> AppResult<Vec<PlanTask>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT task_plan_json FROM threads WHERE id = ?1 AND deleted_at IS NULL", [id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
 }
 
 pub fn update_settings(
@@ -873,6 +899,50 @@ mod tests {
             assert_eq!(last_assistant_text(conn, "t1")?.as_deref(), Some("dernière réponse"));
             assert_eq!(last_assistant_text(conn, "t2")?, None);
             assert_eq!(last_assistant_text(conn, "t5")?, None, "deleted thread excluded");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_plan_roundtrip_on_thread_summary() {
+        use crate::agents::events::PlanTaskStatus;
+
+        let db = Db::open_in_memory().unwrap();
+        db.call(|conn| {
+            conn.execute(
+                "INSERT INTO threads (id, agent, title, status, created_at, updated_at)
+                 VALUES ('t1', 'claude_code', 'Steps', 'running', 1, 2)",
+                [],
+            )?;
+            assert!(get(conn, "t1")?.unwrap().task_plan.is_empty());
+            assert!(get_task_plan(conn, "t1")?.is_empty());
+
+            let plan = vec![
+                PlanTask {
+                    id: "1".into(),
+                    title: "Write a.txt".into(),
+                    active_label: Some("Writing a.txt".into()),
+                    status: PlanTaskStatus::Completed,
+                    started_at: Some(100),
+                    ended_at: Some(350),
+                },
+                PlanTask {
+                    id: "2".into(),
+                    title: "Write b.txt".into(),
+                    active_label: Some("Writing b.txt".into()),
+                    status: PlanTaskStatus::InProgress,
+                    started_at: Some(400),
+                    ended_at: None,
+                },
+            ];
+            set_task_plan(conn, "t1", &plan)?;
+            assert_eq!(get_task_plan(conn, "t1")?, plan);
+            assert_eq!(get(conn, "t1")?.unwrap().task_plan, plan);
+
+            set_task_plan(conn, "t1", &[])?;
+            assert!(get(conn, "t1")?.unwrap().task_plan.is_empty());
             Ok(())
         })
         .await

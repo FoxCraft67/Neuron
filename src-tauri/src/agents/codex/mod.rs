@@ -294,6 +294,7 @@ mod tests {
             remote_mcp: None,
             attachments_dir: None,
             generic: None,
+            claude_default_tools: Vec::new(),
         }
     }
 

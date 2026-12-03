@@ -19,6 +19,40 @@ use parser::ClaudeParser;
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// Per-process env for Claude Code: raise MCP tool timeout to 660 s so `neuron_chats_send` wait (max 600 s) fits.
 pub const EXTRA_ENV: &[(&str, &str)] = &[("MCP_TOOL_TIMEOUT", "660000")];
+/// Task-planning tools enabled on top of Claude Code's built-in defaults (headless `-p` hides them unless passed
+/// explicitly in `--tools` alongside the full built-in list).
+pub const TASK_PLAN_TOOLS: &[&str] = &["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
+
+/// Keeps built-in default tool names from Claude Code's `system/init`, excluding MCP tools (`mcp__*`) and
+/// the task-plan tools we append ourselves, preserving order without duplicates.
+pub fn filter_default_tools(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for tool in raw {
+        let name = tool.trim();
+        if name.is_empty() || name.starts_with("mcp__") || TASK_PLAN_TOOLS.contains(&name) {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Builds the comma-separated value for Claude Code's `--tools=...` flag.
+/// Returns `None` when no default built-in list has been observed yet (first launch: keep CLI defaults).
+pub fn build_tools_arg(default_tools: &[String]) -> Option<String> {
+    let mut tools = filter_default_tools(default_tools);
+    if tools.is_empty() {
+        return None;
+    }
+    for task_tool in TASK_PLAN_TOOLS {
+        if !tools.iter().any(|t| t == task_tool) {
+            tools.push((*task_tool).to_string());
+        }
+    }
+    Some(tools.join(","))
+}
 
 pub struct ClaudeCodeAdapter {
     /// Executable name or path (default `claude`, resolved through PATH).
@@ -68,6 +102,10 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
     }
     if let Some(extra) = spec.append_system_prompt.as_deref().filter(|s| !s.trim().is_empty()) {
         args.extend(["--append-system-prompt".into(), extra.into()]);
+    }
+    if let Some(tools) = build_tools_arg(&spec.claude_default_tools) {
+        // `=` form: `--tools` is variadic and must not swallow the next option.
+        args.push(format!("--tools={tools}"));
     }
     let mut mcp_servers = serde_json::Map::new();
     let mut allowed: Vec<String> = Vec::new();
@@ -235,6 +273,7 @@ mod tests {
             remote_mcp: None,
             attachments_dir: None,
             generic: None,
+            claude_default_tools: Vec::new(),
         }
     }
 
@@ -338,5 +377,49 @@ mod tests {
         let joined = build_args(&s).join(" ");
         assert!(joined.contains("mcp__neuron__neuron_chats"));
         assert!(!joined.contains("mcp__neuron__neuron_chats_send"));
+    }
+
+    #[test]
+    fn tools_arg_builder_filters_mcp_and_appends_task_tools() {
+        // First launch (no defaults known yet): no `--tools` flag.
+        let base = spec();
+        assert_eq!(build_tools_arg(&[]), None);
+        assert!(!build_args(&base).iter().any(|a| a.starts_with("--tools")));
+
+        // Filter excludes `mcp__*` and the 4 task-plan tools, preserves `Task` & `TaskStop` and deduplicates.
+        let raw: Vec<String> = [
+            "Task",
+            "Bash",
+            "Edit",
+            "Read",
+            "TaskCreate",
+            "TaskGet",
+            "TaskList",
+            "TaskStop",
+            "TaskUpdate",
+            "Write",
+            "Bash",
+            "mcp__neuron__memory_read",
+            "  ",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(filter_default_tools(&raw), ["Task", "Bash", "Edit", "Read", "TaskStop", "Write"]);
+
+        let flag = build_tools_arg(&raw).expect("tools arg");
+        assert_eq!(flag, "Task,Bash,Edit,Read,TaskStop,Write,TaskCreate,TaskGet,TaskList,TaskUpdate");
+
+        // `build_args` passes `--tools=...` and keeps `--disallowedTools=...` for remote workspaces.
+        let mut with_tools = spec();
+        with_tools.claude_default_tools = filter_default_tools(&raw);
+        with_tools.remote_mcp = Some(crate::remote::mcp::RemoteMcpLaunch::new(
+            PathBuf::from("neuron"),
+            std::path::Path::new("/data"),
+            "th-remote",
+        ));
+        let args = build_args(&with_tools);
+        assert!(args.contains(&format!("--tools={flag}")));
+        assert!(args.iter().any(|a| a == "--disallowedTools=Bash,Read,Edit,Write,Glob,Grep,NotebookEdit,LS"));
     }
 }

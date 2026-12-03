@@ -230,6 +230,8 @@ pub enum AgentEvent {
         /// Set when Neuron can offer the fix (install the CLI, sign in).
         issue: Option<crate::agents::access::AccessIssue>,
     },
+    /// The chat's task plan / step list changed (full current list; timestamps set on transitions).
+    TaskPlanUpdated { tasks: Vec<PlanTask> },
     /// A sub-agent started, progressed or ended: a Claude Code `Agent`/`Task` (its own tool calls carry
     /// `toolCallId` as `parentToolCallId`), or another agent CLI the agent started (`agents::subagents`): then
     /// `toolCallId` is the shell call that launched it, or `proc:<pid>` when only the process tree showed it.
@@ -262,6 +264,31 @@ pub enum AgentEvent {
         #[serde(default)]
         parent_tool_call_id: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PlanTaskStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+/// One step of an agent's live task plan (Claude Code TaskCreate/Update, Codex todo_list, Antigravity update_steps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlanTask {
+    pub id: String,
+    pub title: String,
+    pub active_label: Option<String>,
+    pub status: PlanTaskStatus,
+    #[ts(type = "number | null")]
+    pub started_at: Option<i64>,
+    #[ts(type = "number | null")]
+    pub ended_at: Option<i64>,
 }
 
 /// Where a sub-agent was seen.

@@ -13,7 +13,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use crate::agents::AdapterEvent;
-use crate::agents::events::{DeltaChannel, SubagentStatus, ThreadStatus, TokenUsage};
+use crate::agents::events::{DeltaChannel, PlanTaskStatus, SubagentStatus, ThreadStatus, TokenUsage};
+use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp, parse_status};
 
 #[derive(Debug)]
 pub struct AntigravityParser {
@@ -197,6 +198,31 @@ impl AntigravityParser {
                         out.extend(self.end_subagents(SubagentStatus::Completed, |role| {
                             kill_all || role.is_some_and(|r| roles.contains(&r))
                         }));
+                    }
+                    if name == "update_steps" && !is_error {
+                        let drafts: Vec<PlanTaskDraft> = s
+                            .pointer("/tool_info/parameters/steps")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|step_val| {
+                                let title = step_val
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|t| !t.is_empty())?
+                                    .to_string();
+                                let status = step_val
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .and_then(parse_status)
+                                    .unwrap_or(PlanTaskStatus::Pending);
+                                Some(PlanTaskDraft { id: None, title, active_label: None, status })
+                            })
+                            .collect();
+                        if !drafts.is_empty() {
+                            out.push(AdapterEvent::TaskPlan(TaskPlanOp::ReplaceList(drafts)));
+                        }
                     }
                     let err_text = s
                         .get("error")
@@ -490,5 +516,47 @@ mod tests {
             e,
             AdapterEvent::ToolCallResult { output, is_error: true, .. } if output == "permission denied"
         )));
+    }
+
+    const TASK_PLAN: &str = include_str!("fixtures/task_plan.jsonl");
+
+    #[test]
+    fn task_plan_from_update_steps_fixture() {
+        use crate::agents::task_plan::TaskPlanTracker;
+
+        let mut p = AntigravityParser::new("n");
+        let events: Vec<AdapterEvent> = TASK_PLAN.lines().flat_map(|l| p.feed(l)).collect();
+        let ops: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AdapterEvent::TaskPlan(op) => Some(op.clone()),
+                _ => None,
+            })
+            .collect();
+        // Emitted once per DONE `update_steps`, not duplicated on ACTIVE.
+        assert_eq!(ops.len(), 4);
+
+        let mut tracker = TaskPlanTracker::default();
+        let mut t = 1_000_i64;
+        for op in ops {
+            t += 2_000;
+            tracker.apply(op, t);
+        }
+        let tasks = tracker.tasks();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].id, "0:Write a.txt with A");
+        assert_eq!(tasks[0].status, PlanTaskStatus::Completed);
+        assert_eq!((tasks[0].started_at, tasks[0].ended_at), (Some(3_000), Some(5_000)));
+        assert_eq!(tasks[1].id, "1:Write b.txt with B");
+        assert_eq!(tasks[1].status, PlanTaskStatus::Completed);
+        assert_eq!((tasks[1].started_at, tasks[1].ended_at), (Some(5_000), Some(7_000)));
+        assert_eq!(tasks[2].id, "2:List files");
+        assert_eq!(tasks[2].status, PlanTaskStatus::Completed);
+        assert_eq!((tasks[2].started_at, tasks[2].ended_at), (Some(7_000), Some(9_000)));
+
+        // A failed update_steps does not emit a plan update.
+        let mut p2 = AntigravityParser::new("e");
+        let failed = p2.feed(r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"update_steps","tool_info":{"name":"update_steps","parameters":{"steps":[{"status":"done","title":"Bad"}]}}}}"#);
+        assert!(!failed.iter().any(|e| matches!(e, AdapterEvent::TaskPlan(_))));
     }
 }

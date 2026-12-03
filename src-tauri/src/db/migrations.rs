@@ -20,6 +20,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0012_device_kind", include_str!("../../migrations/0012_device_kind.sql")),
     ("0013_thread_title_source", include_str!("../../migrations/0013_thread_title_source.sql")),
     ("0014_thread_context_usage", include_str!("../../migrations/0014_thread_context_usage.sql")),
+    ("0015_thread_task_plan", include_str!("../../migrations/0015_thread_task_plan.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -213,7 +214,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 14);
+        assert_eq!(LATEST_VERSION, 15);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {
@@ -252,7 +253,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(apply(&mut conn).unwrap(), 14);
+        assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
 
         let before: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row(
@@ -283,5 +284,36 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", LATEST_VERSION + 1).unwrap();
         assert!(apply(&mut conn).is_err());
+    }
+
+    #[test]
+    fn migrates_and_adds_thread_task_plan_column() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for (_, sql) in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as u32).unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, agent, title, status, created_at, updated_at)
+             VALUES ('t1', 'claude_code', 'Plan chat', 'done', 10, 20)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
+        let plan: Option<String> =
+            conn.query_row("SELECT task_plan_json FROM threads WHERE id = 't1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(plan, None);
+
+        conn.execute(
+            "UPDATE threads SET task_plan_json = ?1 WHERE id = 't1'",
+            [r#"[{"id":"1","title":"Write a.txt","activeLabel":"Writing a.txt","status":"completed","startedAt":100,"endedAt":200}]"#],
+        )
+        .unwrap();
+        let stored: Option<String> =
+            conn.query_row("SELECT task_plan_json FROM threads WHERE id = 't1'", [], |r| r.get(0)).unwrap();
+        assert!(stored.as_deref().is_some_and(|s| s.contains("Write a.txt")));
     }
 }

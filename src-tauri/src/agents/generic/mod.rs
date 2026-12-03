@@ -375,6 +375,7 @@ pub async fn test_profile(profile: GenericCliProfile, cwd: std::path::PathBuf) -
         remote_mcp: None,
         attachments_dir: None,
         generic: Some(profile.clone()),
+        claude_default_tools: Vec::new(),
     };
     let handle = GenericAdapter.start(&spec)?;
     let mut events = handle.events;
