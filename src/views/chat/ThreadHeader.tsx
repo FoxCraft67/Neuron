@@ -127,7 +127,7 @@ export const ThreadHeader = memo(function ThreadHeader({
     return (
       <header className={BAR} aria-busy="true">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
             <Skeleton className="size-9 shrink-0 rounded-lg" />
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <Skeleton className="h-4 w-48 max-w-full" />
@@ -190,7 +190,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   return (
     <header className={BAR}>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
           <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
             <AgentLogo agent={live.agent} size={18} />
             {statusMeta.active && (
@@ -237,12 +237,12 @@ export const ThreadHeader = memo(function ThreadHeader({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5 max-sm:flex-wrap">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           {/* Status only while it says something: working, waiting for an approval, failed (not « Terminé »). */}
           {(statusMeta.active || live.status === "error") && (
             <Badge
               variant="outline"
-              className={cn("hidden max-w-60 gap-1.5 bg-card sm:inline-flex", TONE_TEXT[statusMeta.tone])}
+              className={cn("hidden max-w-44 gap-1.5 bg-card sm:inline-flex lg:max-w-60", TONE_TEXT[statusMeta.tone])}
             >
               <StatusDot status={live.status} />
               <span className="truncate">{describeStatus(live.status, live.detail)}</span>
