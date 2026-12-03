@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { ChevronRight } from "lucide-react";
 import type { ChatItem } from "@/bindings/ChatItem";
@@ -11,8 +11,23 @@ import { t } from "@/i18n";
 
 type ToolItem = Extract<ChatItem, { kind: "tool" }>;
 
-export const ToolBlock = memo(function ToolBlock({ item, defaultOpen = false }: { item: ToolItem; defaultOpen?: boolean }) {
+export const ToolBlock = memo(function ToolBlock({
+  item,
+  defaultOpen = false,
+  expandSeq = 0,
+}: {
+  item: ToolItem;
+  defaultOpen?: boolean;
+  expandSeq?: number;
+}) {
   const [manual, setManual] = useState<boolean | null>(null);
+  const prevExpandSeq = useRef(expandSeq);
+  useEffect(() => {
+    if (expandSeq > 0 && expandSeq !== prevExpandSeq.current) {
+      setManual(true);
+    }
+    prevExpandSeq.current = expandSeq;
+  }, [expandSeq]);
   const open = manual ?? (defaultOpen || item.status === "error");
   const statusMeta = TOOL_STATUS[item.status];
   const isLive = item.status === "running" || item.status === "background";

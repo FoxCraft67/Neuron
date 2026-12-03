@@ -188,9 +188,12 @@ const chat = {
   toolDone: "Terminé",
   toolCancelled: "Annulé",
   output: "Sortie",
-  // Background tasks (ThreadHeader, DockCard, TaskNotificationLine)
+  // Background tasks (ThreadHeader, DockCard, TaskNotificationLine, BackgroundTaskLine)
   backgroundTaskCount: (v) =>
     Number(v.n) <= 1 ? `${v.n} tâche en arrière-plan` : `${v.n} tâches en arrière-plan`,
+  backgroundTaskRunning: "Tâche en arrière-plan en cours",
+  backgroundTaskRunningWithLabel: "Tâche en arrière-plan en cours : {label}",
+  backgroundTaskJump: "Voir l'outil dans la conversation",
   taskNotificationDone: "Tâche en arrière-plan terminée",
   taskNotificationDoneWithSummary: "Tâche en arrière-plan terminée : {summary}",
   taskNotificationFailed: "Tâche en arrière-plan en échec",

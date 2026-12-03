@@ -1,8 +1,9 @@
-import { memo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { ChatItem } from "@/bindings/ChatItem";
 import { AssistantText } from "./AssistantText";
+import { BackgroundTaskLine } from "./BackgroundTaskLine";
 import { CommandOutput } from "./CommandOutput";
 import { ErrorItem } from "./ErrorItem";
 import { FileEditBlock } from "./FileEditBlock";
@@ -30,7 +31,7 @@ type ToolItem = Extract<ChatItem, { kind: "tool" }>;
 const INPUT_DIFF_TOOLS = new Set(["Edit", "MultiEdit", "Write"]);
 
 /** File modifications are shown as code blocks in the conversation; other tools as collapsed rows. */
-function ToolItemView({ item }: { item: ToolItem }) {
+function ToolItemView({ item, expandSeq }: { item: ToolItem; expandSeq: number }) {
   if (baseToolName(item.name) === "ExitPlanMode") return <PlanBlock item={item} />;
   if (baseToolName(item.name) === "AskUserQuestion") return <QuestionSummary item={item} />;
   // Claude's own plan file (Plan mode) duplicates the plan block: keep it as a collapsed row.
@@ -58,7 +59,7 @@ function ToolItemView({ item }: { item: ToolItem }) {
     );
   }
   const inputDiff = item.status === "ok" && INPUT_DIFF_TOOLS.has(baseToolName(item.name));
-  return <ToolBlock item={item} defaultOpen={inputDiff} />;
+  return <ToolBlock item={item} defaultOpen={inputDiff} expandSeq={expandSeq} />;
 }
 
 const TimelineItem = memo(function TimelineItem({
@@ -68,6 +69,7 @@ const TimelineItem = memo(function TimelineItem({
   agent,
   isLastUser,
   canResend,
+  expandSeq,
 }: {
   item: ChatItem;
   threadId: string;
@@ -75,6 +77,7 @@ const TimelineItem = memo(function TimelineItem({
   agent: AgentKind;
   isLastUser: boolean;
   canResend: boolean;
+  expandSeq: number;
 }) {
   switch (item.kind) {
     case "user":
@@ -84,7 +87,7 @@ const TimelineItem = memo(function TimelineItem({
     case "thinking":
       return <ThinkingBlock item={item} />;
     case "tool":
-      return <ToolItemView item={item} />;
+      return <ToolItemView item={item} expandSeq={expandSeq} />;
     case "permission":
       return item.toolName === "ExitPlanMode" ? (
         <PlanApproval item={item} threadId={threadId} />
@@ -137,6 +140,16 @@ export const Timeline = memo(function Timeline({
   const firstPlanToolIdx = items.findIndex((i) => i.kind === "tool" && isPlanToolName(i.name));
   const foldPlanTools = taskPlan.length > 0 || active;
 
+  const backgroundTools = useMemo(
+    () => items.filter((item): item is ToolItem => item.kind === "tool" && item.status === "background"),
+    [items],
+  );
+  const [expandedTool, setExpandedTool] = useState<{ id: string; seq: number } | null>(null);
+  const handleJumpToTool = useCallback((toolId: string) => {
+    document.getElementById(`tool-item-${toolId}`)?.scrollIntoView({ behavior: "auto", block: "center" });
+    setExpandedTool((prev) => ({ id: toolId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   let lastUserId: string | null = null;
   for (let i = items.length - 1; i >= 0; i--) {
     if (items[i]?.kind === "user") {
@@ -160,7 +173,15 @@ export const Timeline = memo(function Timeline({
           return null;
         }
         return (
-          <div key={item.id} className={cn("min-w-0", !seen.has(item.id) && ENTER[item.kind])}>
+          <div
+            key={item.id}
+            id={item.kind === "tool" ? `tool-item-${item.id}` : undefined}
+            className={cn(
+              "min-w-0",
+              item.kind === "tool" && "scroll-mt-24",
+              !seen.has(item.id) && ENTER[item.kind],
+            )}
+          >
             <TimelineItem
               item={item}
               threadId={threadId}
@@ -168,6 +189,7 @@ export const Timeline = memo(function Timeline({
               agent={agent}
               isLastUser={item.kind === "user" && item.id === lastUserId}
               canResend={item.kind === "error" && hasUser}
+              expandSeq={item.kind === "tool" && expandedTool?.id === item.id ? expandedTool.seq : 0}
             />
           </div>
         );
@@ -175,6 +197,18 @@ export const Timeline = memo(function Timeline({
       {taskPlan.length > 0 && firstPlanToolIdx === -1 && (
         <div key="task-plan-card" className="min-w-0">
           <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} />
+        </div>
+      )}
+      {backgroundTools.length > 0 && (
+        <div data-cursor-skip className="flex min-w-0 flex-col gap-1">
+          {backgroundTools.map((tool) => (
+            <BackgroundTaskLine
+              key={tool.id}
+              item={tool}
+              fresh={!seen.has(tool.id)}
+              onJump={handleJumpToTool}
+            />
+          ))}
         </div>
       )}
     </>

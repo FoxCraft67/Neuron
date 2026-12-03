@@ -19,7 +19,9 @@ interface AgentCursorProps {
 /** Bottom line of the latest element of the conversation (text line, shell/code block, "Working" row…). */
 function targetY(container: HTMLElement, self: HTMLElement): number {
   let last = container.lastElementChild as HTMLElement | null;
-  while (last && last === self) last = last.previousElementSibling as HTMLElement | null;
+  while (last && (last === self || last.hasAttribute("data-cursor-skip"))) {
+    last = last.previousElementSibling as HTMLElement | null;
+  }
   if (!last) return 0;
   return Math.max(last.offsetTop, last.offsetTop + last.offsetHeight - LINE);
 }
