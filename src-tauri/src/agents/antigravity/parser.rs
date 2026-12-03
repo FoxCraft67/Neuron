@@ -23,12 +23,23 @@ pub struct AntigravityParser {
     started_tools: HashSet<u64>,
     finished_tools: HashSet<u64>,
     turn_usage: TokenUsage,
+    /// True once at least one step in the current turn reported per-step usage (used for context size).
+    turn_saw_step_context: bool,
     /// Running sub-agents: (id, role).
     subagents: Vec<(String, Option<String>)>,
 }
 
 fn u(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Context tokens from an Antigravity `usage` object (`step_update.usage` or fallback `result.usage`).
+fn context_from_usage(usage: Option<&Value>) -> Option<i64> {
+    let u_ = usage?;
+    let input = u(u_, "input_tokens") + u(u_, "cache_read_tokens");
+    let output = u(u_, "output_tokens");
+    let used = if input > 0 { input + output } else { u(u_, "total_tokens") };
+    (used > 0).then(|| i64::try_from(used).unwrap_or(i64::MAX))
 }
 
 fn s_(v: &Value, key: &str) -> Option<String> {
@@ -68,6 +79,7 @@ impl AntigravityParser {
             started_tools: HashSet::new(),
             finished_tools: HashSet::new(),
             turn_usage: TokenUsage::default(),
+            turn_saw_step_context: false,
             subagents: Vec::new(),
         }
     }
@@ -101,7 +113,7 @@ impl AntigravityParser {
         }
     }
 
-    fn add_usage(&mut self, usage: Option<&Value>) {
+    fn add_usage(&mut self, usage: Option<&Value>, out: &mut Vec<AdapterEvent>) {
         if let Some(u_) = usage {
             self.turn_usage.add(&TokenUsage {
                 input: u(u_, "input_tokens"),
@@ -110,6 +122,10 @@ impl AntigravityParser {
                 cache_write: 0,
                 cost_usd: 0.0,
             });
+            if let Some(used_tokens) = context_from_usage(Some(u_)) {
+                self.turn_saw_step_context = true;
+                out.push(AdapterEvent::ContextUsage { used_tokens, window_tokens: None });
+            }
         }
     }
 
@@ -132,7 +148,7 @@ impl AntigravityParser {
                     });
                 }
                 if done {
-                    self.add_usage(s.get("usage"));
+                    self.add_usage(s.get("usage"), &mut out);
                     if let Some(text) = self.texts.remove(&step).filter(|t| !t.trim().is_empty()) {
                         out.push(AdapterEvent::BlockCompleted {
                             item_id: self.id(step),
@@ -171,7 +187,7 @@ impl AntigravityParser {
                     });
                 }
                 if done && self.finished_tools.insert(step) {
-                    self.add_usage(s.get("usage"));
+                    self.add_usage(s.get("usage"), &mut out);
                     let is_error = state != "DONE";
                     let output = s.pointer("/tool_info/output").and_then(Value::as_str).unwrap_or_default();
                     if name == "manage_subagents" && !is_error {
@@ -225,7 +241,7 @@ impl AntigravityParser {
                     }
                 }
                 if done && self.finished_tools.insert(step) {
-                    self.add_usage(s.get("usage"));
+                    self.add_usage(s.get("usage"), &mut out);
                     let is_error = state != "DONE";
                     if is_error {
                         let prefix = format!("{launcher}:");
@@ -272,6 +288,12 @@ impl AntigravityParser {
         // Sub-agents still listed: the turn is over, so are they.
         let mut out = self.end_subagents(SubagentStatus::Completed, |_| true);
         let usage = std::mem::take(&mut self.turn_usage);
+        let saw_step = std::mem::take(&mut self.turn_saw_step_context);
+        if !saw_step {
+            if let Some(used_tokens) = context_from_usage(r.get("usage")) {
+                out.push(AdapterEvent::ContextUsage { used_tokens, window_tokens: None });
+            }
+        }
         self.texts.clear();
         let ok = r.get("status").and_then(Value::as_str) == Some("SUCCESS");
         let empty_response = r.get("response").and_then(Value::as_str).unwrap_or_default().trim().is_empty();
@@ -348,6 +370,16 @@ mod tests {
         // Turn 2 counts only its own step (2137 input), not the cumulative session total.
         assert_eq!(turns[1].input, 2137);
         assert_eq!(turns[0].input, 10251 + 2452);
+
+        // Context size tracks each step's last request (input + cache_read + output) with unknown window.
+        let ctx: Vec<(i64, Option<i64>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                AdapterEvent::ContextUsage { used_tokens, window_tokens } => Some((*used_tokens, *window_tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ctx, [(10_251 + 312, None), (2_452 + 8_194 + 13, None), (2_137 + 8_597 + 12, None)]);
     }
 
     const SUBAGENTS: &str = include_str!("fixtures/subagents.jsonl");

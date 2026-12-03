@@ -65,13 +65,28 @@ pub struct ThreadSummary {
     /// Remote workspace target when this chat's AI acts on another paired device.
     #[serde(default)]
     pub workspace: Option<WorkspaceTarget>,
+    /// Context tokens of the last request in this chat (None before the first answer).
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub context_tokens: Option<i64>,
+    /// Model context window size in tokens (None when unknown, e.g. Antigravity).
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub context_window: Option<i64>,
+    /// Observed automatic compaction threshold (% of window) for this chat's model, when known.
+    #[serde(default)]
+    pub context_compact_percent: Option<u8>,
+    /// Unix ms of the last context compaction in this chat, when one happened.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub context_compacted_at: Option<i64>,
 }
 
 const SELECT: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t.title, t.status,
             t.created_at, t.updated_at, t.ended_at, t.pinned_at, t.archived_at,
             COALESCE(u.tokens, 0), COALESCE(u.cost, 0.0), t.cwd, t.permission_mode, t.effort, t.context IS NOT NULL,
             t.workspace_device, t.workspace_device_name, t.workspace_cwd, t.workspace_project_id,
-            t.workspace_project_name, t.workspace_os
+            t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at
      FROM threads t
      LEFT JOIN projects p ON p.id = t.project_id
      LEFT JOIN (SELECT thread_id, SUM(input_tokens + output_tokens) AS tokens, SUM(cost_usd) AS cost
@@ -113,7 +128,27 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         effort: row.get(16)?,
         has_context: row.get(17)?,
         workspace,
+        context_tokens: row.get(24)?,
+        context_window: row.get(25)?,
+        context_compact_percent: None,
+        context_compacted_at: row.get(26)?,
     })
+}
+
+/// Fill `context_compact_percent` on summaries from the observed per-model thresholds in `settings`.
+fn attach_compact_percents(conn: &Connection, threads: &mut [ThreadSummary]) {
+    if threads.is_empty() {
+        return;
+    }
+    let Ok(map) = crate::db::settings::auto_compact_percents(conn) else { return };
+    if map.is_empty() {
+        return;
+    }
+    for t in threads {
+        if let Some(model) = t.model.as_deref() {
+            t.context_compact_percent = map.get(model).copied();
+        }
+    }
 }
 
 /// Fields needed to (re)start a session.
@@ -131,6 +166,9 @@ pub struct ThreadRuntime {
     pub context: Option<String>,
     pub title: String,
     pub workspace: Option<WorkspaceRuntime>,
+    pub context_tokens: Option<i64>,
+    pub context_window: Option<i64>,
+    pub context_compacted_at: Option<i64>,
 }
 
 pub struct NewThread<'a> {
@@ -185,7 +223,7 @@ pub fn runtime(conn: &Connection, id: &str) -> AppResult<Option<ThreadRuntime>> 
     let mut stmt = conn.prepare_cached(
         "SELECT id, agent, project_id, model, cwd, permission_mode, session_ref, title, effort, context,
                 workspace_device, workspace_device_name, workspace_cwd, workspace_project_id, workspace_project_name,
-                workspace_grant_id, workspace_os
+                workspace_grant_id, workspace_os, context_tokens, context_window, context_compacted_at
          FROM threads WHERE id = ?1 AND deleted_at IS NULL",
     )?;
     Ok(stmt
@@ -205,6 +243,9 @@ pub fn runtime(conn: &Connection, id: &str) -> AppResult<Option<ThreadRuntime>> 
                 effort: r.get(8)?,
                 context: r.get(9)?,
                 workspace,
+                context_tokens: r.get(17)?,
+                context_window: r.get(18)?,
+                context_compacted_at: r.get(19)?,
             })
         })
         .optional()?)
@@ -243,6 +284,25 @@ pub fn set_session(conn: &Connection, id: &str, session_ref: &str, model: Option
     conn.execute(
         "UPDATE threads SET session_ref = ?2, model = COALESCE(model, ?3) WHERE id = ?1 AND deleted_at IS NULL",
         rusqlite::params![id, session_ref, model],
+    )?;
+    Ok(())
+}
+
+/// Persist the latest context window usage (and optional compaction timestamp) for a chat.
+pub fn set_context_usage(
+    conn: &Connection,
+    id: &str,
+    tokens: Option<i64>,
+    window: Option<i64>,
+    compacted_at: Option<i64>,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE threads
+         SET context_tokens = COALESCE(?2, context_tokens),
+             context_window = COALESCE(?3, context_window),
+             context_compacted_at = COALESCE(?4, context_compacted_at)
+         WHERE id = ?1 AND deleted_at IS NULL",
+        rusqlite::params![id, tokens, window, compacted_at],
     )?;
     Ok(())
 }
@@ -410,7 +470,9 @@ pub fn list_recent(conn: &Connection, limit: u32) -> AppResult<Vec<ThreadSummary
     let mut stmt =
         conn.prepare_cached(&format!("{SELECT} WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC LIMIT ?1"))?;
     let rows = stmt.query_map([limit], from_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
+    attach_compact_percents(conn, &mut threads);
+    Ok(threads)
 }
 
 pub fn list_active(conn: &Connection) -> AppResult<Vec<ThreadSummary>> {
@@ -420,12 +482,18 @@ pub fn list_active(conn: &Connection) -> AppResult<Vec<ThreadSummary>> {
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([], from_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
+    attach_compact_percents(conn, &mut threads);
+    Ok(threads)
 }
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ThreadSummary>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT} WHERE t.id = ?1 AND t.deleted_at IS NULL"))?;
-    Ok(stmt.query_row([id], from_row).optional()?)
+    let mut thread = stmt.query_row([id], from_row).optional()?;
+    if let Some(t) = thread.as_mut() {
+        attach_compact_percents(conn, std::slice::from_mut(t));
+    }
+    Ok(thread)
 }
 
 /// Filter options for [`list_filtered`].
@@ -494,6 +562,7 @@ pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<
         threads.retain(|t| t.title.to_lowercase().contains(&needle));
         threads.truncate(cap as usize);
     }
+    attach_compact_percents(conn, &mut threads);
     Ok(threads)
 }
 

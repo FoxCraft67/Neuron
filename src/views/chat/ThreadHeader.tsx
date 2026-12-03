@@ -1,6 +1,7 @@
 import { IS_LINUX } from "@/lib/platform";
 import { type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
+import { ContextMeter } from "@/components/chat/ContextMeter";
 import { ContextIndicator } from "@/components/context/ContextIndicator";
 import {
   ArrowRight,
@@ -217,7 +218,7 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5">
+        <div className="flex shrink-0 items-center justify-end gap-1.5 max-sm:flex-wrap">
           {/* Status only while it says something: working, waiting for an approval, failed (not « Terminé »). */}
           {(statusMeta.active || live.status === "error") && (
             <Badge
@@ -237,6 +238,17 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
               <span className="size-1.5 shrink-0 rounded-full bg-live animate-pulse" aria-hidden />
               <span className="truncate">{t("chat.backgroundTaskCount", { n: live.backgroundTasks })}</span>
             </Badge>
+          )}
+          {live.contextTokens !== null && (
+            <ContextMeter
+              usedTokens={live.contextTokens}
+              windowTokens={live.contextWindow}
+              compactPercent={live.contextCompactPercent}
+              compactedAt={live.contextCompactedAt}
+              agent={live.agent}
+              model={live.model}
+              device={device}
+            />
           )}
           <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} />
           {live.hasContext && <ContextIndicator threadId={threadId} projectId={live.projectId} />}

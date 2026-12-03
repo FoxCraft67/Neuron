@@ -90,11 +90,66 @@ pub fn from_log_line(line: &str) -> Option<(i64, Vec<RateLimitWindow>)> {
     (!windows.is_empty()).then_some((at, windows))
 }
 
-/// Latest limits recorded for a Codex thread, if any.
-pub fn read_for_thread(thread_id: &str) -> Option<Vec<RateLimitWindow>> {
-    let file = find_session(&codex_home()?.join("sessions"), thread_id)?;
-    let text = std::fs::read_to_string(file).ok()?;
-    text.lines().rev().find_map(from_log_line).map(|(_, windows)| windows)
+/// Context window usage read from a Codex rollout `token_count` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexContextUsage {
+    pub used_tokens: i64,
+    pub window_tokens: Option<i64>,
+}
+
+/// Latest rate limits and context usage recorded for a Codex thread.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ThreadSnapshot {
+    pub limits: Option<Vec<RateLimitWindow>>,
+    pub context: Option<CodexContextUsage>,
+}
+
+/// Context usage of one Codex rollout line (`event_msg` with `payload.type == "token_count"`).
+///
+/// `info.last_token_usage.input_tokens` already includes `cached_input_tokens` in Codex / OpenAI usage payloads;
+/// `info.model_context_window` carries the active window size.
+pub fn context_from_log_line(line: &str) -> Option<CodexContextUsage> {
+    if !line.contains("\"token_count\"") || !line.contains("\"last_token_usage\"") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("event_msg") {
+        return None;
+    }
+    let payload = value.get("payload")?;
+    if payload.get("type").and_then(Value::as_str) != Some("token_count") {
+        return None;
+    }
+    let info = payload.get("info")?;
+    let last = info.get("last_token_usage")?;
+    let input = last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let cached = last.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let used = input.max(cached);
+    if used == 0 {
+        return None;
+    }
+    let window_tokens = info.get("model_context_window").and_then(Value::as_i64).filter(|&w| w > 0);
+    Some(CodexContextUsage { used_tokens: i64::try_from(used).unwrap_or(i64::MAX), window_tokens })
+}
+
+fn read_snapshot_in(root: &Path, thread_id: &str) -> ThreadSnapshot {
+    let Some(file) = find_session(root, thread_id) else {
+        return ThreadSnapshot::default();
+    };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return ThreadSnapshot::default();
+    };
+    let limits = text.lines().rev().find_map(from_log_line).map(|(_, windows)| windows);
+    let context = text.lines().rev().find_map(context_from_log_line);
+    ThreadSnapshot { limits, context }
+}
+
+/// Latest limits and context usage recorded for a Codex thread, if any.
+pub fn read_thread_snapshot(thread_id: &str) -> ThreadSnapshot {
+    let Some(home) = codex_home() else {
+        return ThreadSnapshot::default();
+    };
+    read_snapshot_in(&home.join("sessions"), thread_id)
 }
 
 #[cfg(test)]
@@ -144,6 +199,29 @@ mod tests {
         .unwrap();
         assert!(find_session(&root, "abc123").is_some());
         assert!(find_session(&root, "zzz").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reads_context_usage_from_rollout_token_count() {
+        let root = std::env::temp_dir().join(format!("neuron-codex-ctx-{}", uuid::Uuid::new_v4().simple()));
+        let day = root.join("2026").join("12").join("03");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = concat!(
+            "{\"timestamp\":\"2026-12-03T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"th-ctx\"}}\n",
+            "{\"timestamp\":\"2026-12-03T10:01:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":40000,\"cached_input_tokens\":20000,\"output_tokens\":500},\"last_token_usage\":{\"input_tokens\":18400,\"cached_input_tokens\":12000,\"output_tokens\":210},\"model_context_window\":258400}}}\n",
+            "{\"timestamp\":\"2026-12-03T10:02:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":190000,\"cached_input_tokens\":140000,\"output_tokens\":1500},\"last_token_usage\":{\"input_tokens\":152300,\"cached_input_tokens\":110000,\"output_tokens\":420},\"model_context_window\":258400},\"rate_limits\":{\"primary\":{\"used_percent\":15,\"window_minutes\":300,\"resets_at\":1800000000}}}}\n",
+            // A trailing token_count with null info (rate-limit-only update) must not erase the last real usage.
+            "{\"timestamp\":\"2026-12-03T10:02:05Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":null,\"rate_limits\":{\"primary\":{\"used_percent\":16,\"window_minutes\":300,\"resets_at\":1800000000}}}}\n",
+        );
+        std::fs::write(day.join("rollout-2026-12-03T10-00-00-th-ctx.jsonl"), rollout).unwrap();
+
+        let snap = read_snapshot_in(&root, "th-ctx");
+        assert_eq!(snap.context, Some(CodexContextUsage { used_tokens: 152_300, window_tokens: Some(258_400) }));
+        assert_eq!(snap.limits.as_ref().map(|w| w.len()), Some(1));
+        assert!(
+            context_from_log_line(r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#).is_none()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

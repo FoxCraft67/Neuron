@@ -144,6 +144,9 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
     case "BackgroundTasksChanged":
       // Shown in ThreadHeader and DockCard via the live store.
       return items;
+    case "ContextUsage":
+      // Shown in ThreadHeader and DockCard via the live store.
+      return items;
     case "PermissionRequest":
       if (indexOf(event.requestId) >= 0) return items;
       return [

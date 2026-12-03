@@ -89,6 +89,16 @@ const chat: Translation<typeof fr> = {
   usageSubscription: "{agent} subscription",
   usageResetIn: "Resets in {time}",
   usageUpdated: "Updated {time}",
+  // ContextMeter
+  contextMeter: "Context {percent} · {used} / {window}",
+  contextMeterUnknown: "Context {used}",
+  contextMeterAria: "Context window: {label}",
+  contextTokensOfWindow: "{used} / {window} tokens ({percent})",
+  contextTokensUnknownWindow: "{used} tokens (unknown window)",
+  contextModel: "Model: {model}",
+  contextAutoCompactAt: "Auto-compaction around ~{percent}",
+  contextAutoCompactUnknown: "Percentage of full window (auto-compaction threshold not yet measured)",
+  contextLastCompacted: "Last compaction: {time}",
   // TurnMarker
   requestTotalTime: "Total request time",
 

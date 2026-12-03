@@ -107,6 +107,12 @@ pub struct ClaudeParser {
     /// `total_cost_usd` of the previous `result`: the CLI reports the cost of the whole process so far (it starts
     /// again from zero in a new process, `--resume` included), a turn costs the difference.
     cost_so_far: f64,
+    /// Main model id seen from `system/init` or main `assistant` messages (selects the right entry in `modelUsage`).
+    model: Option<String>,
+    /// Context window size learned from `result.modelUsage`.
+    context_window: Option<i64>,
+    /// Last context token count from a main `assistant` message (or `compact_boundary.postTokens`).
+    last_context_tokens: Option<i64>,
 }
 
 fn s(v: &Value, key: &str) -> Option<String> {
@@ -158,9 +164,16 @@ impl ClaudeParser {
     fn on_system(&mut self, v: &Value) -> Vec<AdapterEvent> {
         match v.get("subtype").and_then(Value::as_str) {
             Some("init") => match s(v, "session_id") {
-                Some(session_ref) => vec![AdapterEvent::SessionInit { session_ref, model: s(v, "model") }],
+                Some(session_ref) => {
+                    let model = s(v, "model");
+                    if let Some(m) = model.as_deref().filter(|m| !m.starts_with('<')) {
+                        self.model = Some(m.to_string());
+                    }
+                    vec![AdapterEvent::SessionInit { session_ref, model }]
+                }
                 None => Vec::new(),
             },
+            Some("compact_boundary") => self.on_compact_boundary(v),
             Some("status") => {
                 let mut out = Vec::new();
                 // Plan approved with a mode, EnterPlanMode, live switch: `{"subtype":"status","permissionMode":"..."}`.
@@ -175,6 +188,23 @@ impl ClaudeParser {
             Some(sub @ ("task_started" | "task_progress" | "task_notification")) => self.on_task(sub, v),
             _ => Vec::new(),
         }
+    }
+
+    fn on_compact_boundary(&mut self, v: &Value) -> Vec<AdapterEvent> {
+        let meta = v.get("compact_metadata").or_else(|| v.get("compactMetadata"));
+        let trigger = meta.and_then(|m| s(m, "trigger"));
+        let pre_tokens = meta
+            .and_then(|m| m.get("pre_tokens").or_else(|| m.get("preTokens")))
+            .and_then(Value::as_i64)
+            .filter(|&n| n > 0);
+        let post_tokens = meta
+            .and_then(|m| m.get("post_tokens").or_else(|| m.get("postTokens")))
+            .and_then(Value::as_i64)
+            .filter(|&n| n >= 0);
+        if let Some(post) = post_tokens {
+            self.last_context_tokens = Some(post);
+        }
+        vec![AdapterEvent::ContextCompacted { trigger, pre_tokens, post_tokens }]
     }
 
     /// Sub-agent lifecycle (`task_started` / `task_progress` / `task_notification`).
@@ -317,6 +347,23 @@ impl ClaudeParser {
         let parent = s(v, "parent_tool_use_id");
         let synthetic = s(message, "model").as_deref() == Some("<synthetic>") && parent.is_none() && !streamed;
         let mut out = if synthetic { Vec::new() } else { self.flush_synthetic() };
+        // Track the main agent's context size from its latest request (skip sub-agent and synthetic messages).
+        if parent.is_none() && !synthetic {
+            if let Some(m) = s(message, "model").filter(|m| !m.starts_with('<')) {
+                self.model = Some(m);
+            }
+            if let Some(usage) = message.get("usage") {
+                let used = u(usage, "input_tokens")
+                    + u(usage, "cache_read_input_tokens")
+                    + u(usage, "cache_creation_input_tokens")
+                    + u(usage, "output_tokens");
+                if used > 0 {
+                    let used_tokens = i64::try_from(used).unwrap_or(i64::MAX);
+                    self.last_context_tokens = Some(used_tokens);
+                    out.push(AdapterEvent::ContextUsage { used_tokens, window_tokens: self.context_window });
+                }
+            }
+        }
         let Some(content) = message.get("content").and_then(Value::as_array) else { return out };
         for (n, block) in content.iter().enumerate() {
             match block.get("type").and_then(Value::as_str) {
@@ -524,12 +571,59 @@ impl ClaudeParser {
                 .or_else(|| s(v, "subtype"))
                 .unwrap_or_else(|| "Erreur inconnue".into())
         });
+        if let Some(window) = self.extract_context_window(v) {
+            let changed = self.context_window != Some(window);
+            self.context_window = Some(window);
+            if changed {
+                if let Some(used_tokens) = self.last_context_tokens {
+                    out.push(AdapterEvent::ContextUsage { used_tokens, window_tokens: Some(window) });
+                }
+            }
+        }
         out.push(AdapterEvent::TurnComplete {
             usage: tokens,
             duration_ms: v.get("duration_ms").and_then(Value::as_i64),
             error,
         });
         out
+    }
+
+    /// Context window size for the chat's main model from `result.modelUsage`.
+    fn extract_context_window(&self, result: &Value) -> Option<i64> {
+        let map = result.get("modelUsage").or_else(|| result.get("model_usage")).and_then(Value::as_object)?;
+        let read_window = |entry: &Value| {
+            entry
+                .get("contextWindow")
+                .or_else(|| entry.get("context_window"))
+                .and_then(Value::as_i64)
+                .filter(|&w| w > 0)
+        };
+        if let Some(model) = self.model.as_deref() {
+            if let Some(w) = map.get(model).and_then(read_window) {
+                return Some(w);
+            }
+            if let Some(w) = map
+                .values()
+                .find(|entry| entry.get("canonicalModel").and_then(Value::as_str) == Some(model))
+                .and_then(read_window)
+            {
+                return Some(w);
+            }
+        }
+        if map.len() == 1 {
+            return map.values().next().and_then(read_window);
+        }
+        map.values()
+            .filter_map(|entry| {
+                let w = read_window(entry)?;
+                let activity = u(entry, "inputTokens")
+                    + u(entry, "cacheReadInputTokens")
+                    + u(entry, "cacheCreationInputTokens")
+                    + u(entry, "outputTokens");
+                Some((activity, w))
+            })
+            .max_by_key(|(activity, _)| *activity)
+            .map(|(_, w)| w)
     }
 
     /// Cost of this turn from the process' running total.
@@ -893,6 +987,48 @@ mod tests {
         let err = p.feed(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{}}"#);
         assert!(
             matches!(err.as_slice(), [AdapterEvent::TurnComplete { error: Some(e), .. }] if e == "error_during_execution")
+        );
+    }
+
+    #[test]
+    fn parses_context_usage_model_window_and_compact_boundary() {
+        let events = run(include_str!("fixtures/context_compact.jsonl"));
+
+        let ctx: Vec<(i64, Option<i64>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                AdapterEvent::ContextUsage { used_tokens, window_tokens } => Some((*used_tokens, *window_tokens)),
+                _ => None,
+            })
+            .collect();
+        // 1) Main assistant message (sub-agent assistant message skipped): 12 + 120000 + 4000 + 388 = 124400, window unknown yet.
+        // 2) Result learns claude-opus-5-5's 1_000_000 window (ignoring haiku's 200_000) and re-emits 124400 / 1_000_000.
+        // 3) Post-compact assistant message drops to 10 + 50000 + 2500 + 190 = 52700 / 1_000_000.
+        assert_eq!(ctx, [(124_400, None), (124_400, Some(1_000_000)), (52_700, Some(1_000_000))]);
+
+        let compacted: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AdapterEvent::ContextCompacted { trigger, pre_tokens, post_tokens } => {
+                    Some((trigger.as_deref(), *pre_tokens, *post_tokens))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(compacted, [(Some("auto"), Some(968_828), Some(52_208))]);
+
+        // Also accepts snake_case compact_metadata / pre_tokens / post_tokens.
+        let mut p = ClaudeParser::new();
+        let snake = p.feed(
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":180000,"post_tokens":24000}}"#,
+        );
+        assert_eq!(
+            snake,
+            vec![AdapterEvent::ContextCompacted {
+                trigger: Some("manual".into()),
+                pre_tokens: Some(180_000),
+                post_tokens: Some(24_000),
+            }]
         );
     }
 }
