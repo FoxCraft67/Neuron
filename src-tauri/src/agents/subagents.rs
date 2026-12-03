@@ -104,22 +104,136 @@ pub struct Detected {
     pub prompt: Option<String>,
 }
 
-/// Words of a shell command, quotes removed; `&&`, `||`, `|`, `;`, `&` and newlines become `None` (separators).
-fn tokenize(command: &str) -> Vec<Option<String>> {
+/// Maximum nesting depth when recursively inspecting `bash -c` / `sh -c` inline scripts.
+const MAX_SCRIPT_DEPTH: u8 = 4;
+
+/// Shell keywords that introduce a command in command position.
+const COMMAND_PREFIX_KEYWORDS: &[&str] = &["!", "then", "else", "elif", "do", "{"];
+
+#[derive(Debug)]
+struct HeredocSpec {
+    delimiter: String,
+    strip_tabs: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum ShellToken {
+    Word(String),
+    Sep,
+}
+
+/// True when `word` is a shell environment assignment (`NAME=value`) with a valid identifier name.
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_shell_meta(c: char) -> bool {
+    matches!(c, '&' | '|' | ';' | '<' | '>' | '(' | ')' | '\n' | '\r')
+}
+
+/// Consumes a single shell word (respecting single/double quotes and `\\\n` line continuation) for
+/// redirection targets or heredoc delimiters.
+fn consume_word(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, strip_escapes: bool) -> String {
+    while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+        chars.next();
+    }
+    let mut out = String::new();
+    while let Some(&c) = chars.peek() {
+        if c == ' ' || c == '\t' || is_shell_meta(c) {
+            break;
+        }
+        chars.next();
+        match c {
+            '\'' => {
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    out.push(q);
+                }
+            }
+            '"' => {
+                while let Some(q) = chars.next() {
+                    match q {
+                        '"' => break,
+                        '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
+                            if let Some(n) = chars.next() {
+                                out.push(n);
+                            }
+                        }
+                        _ => out.push(q),
+                    }
+                }
+            }
+            '\\' if matches!(chars.peek(), Some('\n' | '\r')) => {
+                if chars.next() == Some('\r') && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\\' if strip_escapes => {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Skips lines of a heredoc body until the matching terminator line (or EOF).
+fn skip_heredoc_body(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, spec: &HeredocSpec) {
+    loop {
+        let mut line = String::new();
+        let mut saw_any = false;
+        for c in chars.by_ref() {
+            saw_any = true;
+            if c == '\n' {
+                break;
+            }
+            line.push(c);
+        }
+        if !saw_any {
+            break;
+        }
+        let trimmed = line.strip_suffix('\r').unwrap_or(&line);
+        let candidate = if spec.strip_tabs { trimmed.trim_start_matches('\t') } else { trimmed };
+        if candidate == spec.delimiter {
+            break;
+        }
+    }
+}
+
+/// Tokenizes a shell command into words and command separators (`&&`, `||`, `|`, `|&`, `;`, `&`, `\n`),
+/// stripping heredoc bodies, comments, and redirection operators/targets.
+fn tokenize(command: &str) -> Vec<ShellToken> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
+    let mut word_has_quotes = false;
+    let mut pending_heredocs: Vec<HeredocSpec> = Vec::new();
     let mut chars = command.chars().peekable();
-    let flush = |word: &mut String, in_word: &mut bool, out: &mut Vec<Option<String>>| {
+
+    let flush = |word: &mut String, in_word: &mut bool, word_has_quotes: &mut bool, out: &mut Vec<ShellToken>| {
         if *in_word {
-            out.push(Some(std::mem::take(word)));
+            out.push(ShellToken::Word(std::mem::take(word)));
             *in_word = false;
+            *word_has_quotes = false;
         }
     };
+
     while let Some(c) = chars.next() {
         match c {
             '\'' => {
                 in_word = true;
+                word_has_quotes = true;
                 for q in chars.by_ref() {
                     if q == '\'' {
                         break;
@@ -129,6 +243,7 @@ fn tokenize(command: &str) -> Vec<Option<String>> {
             }
             '"' => {
                 in_word = true;
+                word_has_quotes = true;
                 while let Some(q) = chars.next() {
                     match q {
                         '"' => break,
@@ -141,63 +256,269 @@ fn tokenize(command: &str) -> Vec<Option<String>> {
                     }
                 }
             }
-            '\\' if chars.peek().is_some_and(|n| *n == '\n') => {
-                chars.next();
-            }
-            '&' | '|' | ';' | '\n' => {
-                flush(&mut word, &mut in_word, &mut out);
-                while chars.peek().is_some_and(|n| matches!(n, '&' | '|')) {
+            '\\' if matches!(chars.peek(), Some('\n' | '\r')) => {
+                if chars.next() == Some('\r') && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                out.push(None);
             }
-            c if c.is_whitespace() => flush(&mut word, &mut in_word, &mut out),
+            '#' if !in_word => {
+                while let Some(&n) = chars.peek() {
+                    if n == '\n' {
+                        break;
+                    }
+                    chars.next();
+                }
+            }
+            '<' | '>' => {
+                // Drop an unquoted numeric fd prefix immediately preceding `<` or `>` (e.g. `2>&1`, `1>out`).
+                if in_word && !word_has_quotes && !word.is_empty() && word.chars().all(|ch| ch.is_ascii_digit()) {
+                    word.clear();
+                    in_word = false;
+                } else {
+                    flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
+                }
+                if c == '<' && chars.peek() == Some(&'<') {
+                    chars.next();
+                    if chars.peek() == Some(&'<') {
+                        // Here-string `<<< word`: consume its argument word.
+                        chars.next();
+                        let _ = consume_word(&mut chars, false);
+                    } else {
+                        // Heredoc `<<WORD`, `<<'WORD'`, `<<"WORD"`, `<<-WORD`.
+                        let strip_tabs = if chars.peek() == Some(&'-') {
+                            chars.next();
+                            true
+                        } else {
+                            false
+                        };
+                        let delimiter = consume_word(&mut chars, true);
+                        if !delimiter.is_empty() {
+                            pending_heredocs.push(HeredocSpec { delimiter, strip_tabs });
+                        }
+                    }
+                } else {
+                    // Other redirections: `>`, `>>`, `>|`, `>&`, `<`, `<>`, `<&`.
+                    if matches!(chars.peek(), Some('>' | '<' | '&' | '|')) {
+                        chars.next();
+                    }
+                    let _ = consume_word(&mut chars, false);
+                }
+            }
+            '&' if chars.peek() == Some(&'>') => {
+                // Combined stdout+stderr redirection `&>` / `&>>`.
+                flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
+                chars.next();
+                if chars.peek() == Some(&'>') {
+                    chars.next();
+                }
+                let _ = consume_word(&mut chars, false);
+            }
+            '&' | '|' | ';' => {
+                flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
+                if (c == '&' && chars.peek() == Some(&'&')) || (c == '|' && matches!(chars.peek(), Some('|' | '&'))) {
+                    chars.next();
+                }
+                out.push(ShellToken::Sep);
+            }
+            '(' => {
+                if !in_word {
+                    out.push(ShellToken::Sep);
+                } else {
+                    // Part of a word (e.g. bash array assignment `arr=(...)`): consume balanced parens into the word.
+                    word.push('(');
+                    let mut depth = 1u32;
+                    while let Some(p) = chars.next() {
+                        word.push(p);
+                        match p {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            '\'' => {
+                                for q in chars.by_ref() {
+                                    word.push(q);
+                                    if q == '\'' {
+                                        break;
+                                    }
+                                }
+                            }
+                            '"' => {
+                                while let Some(q) = chars.next() {
+                                    word.push(q);
+                                    if q == '"' {
+                                        break;
+                                    }
+                                    if q == '\\'
+                                        && let Some(n) = chars.next()
+                                    {
+                                        word.push(n);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            ')' => {
+                flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
+                out.push(ShellToken::Sep);
+            }
+            '\n' => {
+                flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
+                out.push(ShellToken::Sep);
+                for spec in pending_heredocs.drain(..) {
+                    skip_heredoc_body(&mut chars, &spec);
+                }
+            }
+            '\r' => flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out),
+            c if c.is_whitespace() => flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out),
             c => {
                 in_word = true;
                 word.push(c);
             }
         }
     }
-    flush(&mut word, &mut in_word, &mut out);
+    flush(&mut word, &mut in_word, &mut word_has_quotes, &mut out);
     out
 }
 
 /// The agent CLI a shell command starts, if any (`cat claude.md`, `grep codex`, `claude --version` → none).
 pub fn detect_cli(command: &str) -> Option<Detected> {
+    detect_cli_depth(command, 0)
+}
+
+fn detect_cli_depth(command: &str, depth: u8) -> Option<Detected> {
+    if depth > MAX_SCRIPT_DEPTH {
+        return None;
+    }
     let tokens = tokenize(command);
-    for segment in tokens.split(Option::is_none) {
-        let words: Vec<&str> = segment.iter().flatten().map(String::as_str).collect();
-        if let Some(found) = detect_segment(&words) {
+    for segment in tokens.split(|t| *t == ShellToken::Sep) {
+        let words: Vec<&str> = segment
+            .iter()
+            .filter_map(|t| match t {
+                ShellToken::Word(w) => Some(w.as_str()),
+                ShellToken::Sep => None,
+            })
+            .collect();
+        if let Some(found) = detect_segment(&words, depth) {
             return Some(found);
         }
     }
     None
 }
 
-fn detect_segment(words: &[&str]) -> Option<Detected> {
+/// Wrapper flags that take a separate following argument word.
+fn wrapper_flag_takes_arg(wrapper: &str, flag: &str) -> bool {
+    match wrapper {
+        "env" => matches!(flag, "-u" | "--unset" | "-C" | "--chdir" | "-P" | "-S" | "--split-string"),
+        "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
+        "nice" => flag == "-n",
+        "stdbuf" => matches!(flag, "-i" | "-o" | "-e"),
+        "exec" => flag == "-a",
+        "sudo" => {
+            matches!(flag, "-u" | "--user" | "-g" | "--group" | "-C" | "-p" | "-h" | "-r" | "-t" | "-D" | "--chdir")
+        }
+        "xargs" => matches!(flag, "-I" | "-L" | "-n" | "-P" | "-d" | "-E" | "-s" | "-a"),
+        _ => false,
+    }
+}
+
+/// Skips flags of a shell invocation (`bash -euo pipefail script.sh`, `sh -c '...'`).
+/// Returns `ShellAction::RunScript(code)` for `-c`, `ShellAction::NoExec` for syntax-check `-n`,
+/// or `ShellAction::NextIndex(idx)` pointing at the script file argument (if any).
+enum ShellAction<'a> {
+    RunScript(&'a str),
+    NoExec,
+    NextIndex(usize),
+}
+
+fn parse_shell_invocation<'a>(words: &'a [&'a str], start: usize) -> ShellAction<'a> {
+    let mut i = start + 1;
+    while let Some(&w) = words.get(i) {
+        if w == "--" {
+            i += 1;
+            break;
+        }
+        if !w.starts_with('-') && !w.starts_with('+') {
+            break;
+        }
+        if w == "-c" || (w.starts_with('-') && !w.starts_with("--") && w[1..].contains('c')) {
+            return match words.get(i + 1) {
+                Some(&script) => ShellAction::RunScript(script),
+                None => ShellAction::NoExec,
+            };
+        }
+        if w == "-n" || (w.starts_with('-') && !w.starts_with("--") && w[1..].contains('n')) {
+            return ShellAction::NoExec;
+        }
+        let takes_opt_arg = w == "-o" || w == "+o" || (w.starts_with('-') && !w.starts_with("--") && w.ends_with('o'));
+        i += 1;
+        if takes_opt_arg && words.get(i).is_some() {
+            i += 1;
+        }
+    }
+    ShellAction::NextIndex(i)
+}
+
+fn detect_segment(words: &[&str], depth: u8) -> Option<Detected> {
     let mut i = 0;
-    // `FOO=bar cmd`, wrappers, runners (with their flags), `bash script.sh`.
+    // `FOO=bar cmd`, prefix keywords, wrappers (`env`, `timeout N`, `nohup`…), runners, `bash script.sh` / `bash -c`.
     loop {
         let word = *words.get(i)?;
-        let base = base_name(word);
-        if word.contains('=') && !word.starts_with('-') && !word.contains('/') {
+        if COMMAND_PREFIX_KEYWORDS.contains(&word) || is_env_assignment(word) {
             i += 1;
-        } else if WRAPPERS.contains(&base.as_str())
-            || RUNNERS.contains(&base.as_str())
-            || base == "pnpm"
-            || base == "yarn"
-        {
+            continue;
+        }
+        let base = base_name(word);
+        if WRAPPERS.contains(&base.as_str()) {
+            i += 1;
+            while let Some(&w) = words.get(i) {
+                if w == "--" {
+                    i += 1;
+                    break;
+                }
+                if !w.starts_with('-') {
+                    break;
+                }
+                if base == "command" && (w == "-v" || w == "-V") {
+                    return None;
+                }
+                i += 1;
+                if wrapper_flag_takes_arg(&base, w) && words.get(i).is_some() {
+                    i += 1;
+                }
+            }
+            if base == "timeout" {
+                // `timeout [OPTS] DURATION COMMAND [ARGS...]`
+                let _ = words.get(i)?;
+                i += 1;
+            }
+        } else if RUNNERS.contains(&base.as_str()) || base == "pnpm" || base == "yarn" {
             i += 1;
             while words.get(i).is_some_and(|w| w.starts_with('-') || *w == "dlx" || *w == "exec") {
                 i += 1;
             }
-        } else if SHELLS.contains(&base.as_str()) && words.get(i + 1).is_some_and(|w| !w.starts_with('-')) {
-            i += 1;
+        } else if SHELLS.contains(&base.as_str()) {
+            match parse_shell_invocation(words, i) {
+                ShellAction::RunScript(script) => return detect_cli_depth(script, depth + 1),
+                ShellAction::NoExec => return None,
+                ShellAction::NextIndex(next) => {
+                    if next < words.len() {
+                        i = next;
+                    } else {
+                        break;
+                    }
+                }
+            }
         } else {
             break;
         }
     }
-    let program = words[i];
+    let program = *words.get(i)?;
     let key = program_key(program)?;
     let args = &words[i + 1..];
     let first = args.iter().find(|a| !a.starts_with('-') || UTILITY_ARGS.contains(a));
@@ -465,10 +786,18 @@ mod tests {
         assert_eq!(key("bash scripts/neon-bridge.sh -d . \"polish the dock\""), Some("antigravity"));
         assert_eq!(key("cd /repo && codex exec --json \"fix the tests\""), Some("codex"));
         assert_eq!(key("npx -y @google/gemini-cli -p \"summarize this\""), Some("gemini"));
+        assert_eq!(key("npx @openai/codex exec \"fix the tests\""), Some("codex"));
         assert_eq!(key("AGY_BIN=agy agy -p \"\" --output-format stream-json < prompt.txt"), Some("antigravity"));
         assert_eq!(key("claude -p 'review the diff' --output-format json"), Some("claude"));
         assert_eq!(key("C:\\Users\\me\\.local\\bin\\agy.exe --model gemini \"x y\""), Some("antigravity"));
         assert_eq!(key("cat prompt.md | gemini --yolo"), Some("gemini"));
+        assert_eq!(key("cd x && NEON_SCOPE=full bash scripts/neon-bridge.sh -f b.md > out 2>&1"), Some("antigravity"));
+        assert_eq!(key("timeout 60 agy -p \"hello world\""), Some("antigravity"));
+        assert_eq!(key("timeout -k 5 120 codex exec \"fix tests\""), Some("codex"));
+        assert_eq!(key("nohup env -u FOO NEON_SCOPE=full bash scripts/neon-bridge.sh -f b.md &"), Some("antigravity"));
+        assert_eq!(key("bash -c 'NEON_SCOPE=full bash scripts/neon-bridge.sh -f b.md'"), Some("antigravity"));
+        assert_eq!(key("sh -lc \"cd /repo && codex exec 'review diff'\""), Some("codex"));
+        assert_eq!(key("cat <<'EOF' > f.md && agy -p \"real\"\nnot executed\nEOF"), Some("antigravity"));
         let d = detect_cli("codex exec \"refactor the parser\"").unwrap();
         assert_eq!(d.prompt.as_deref(), Some("refactor the parser"));
     }
@@ -484,8 +813,19 @@ mod tests {
             "gemini --help",
             "claude",
             "which agy",
+            "command -v agy",
+            "bash -n scripts/neon-bridge.sh",
             "echo \"run codex exec later\"",
+            "echo \"use codex exec\"",
             "git commit -m \"gemini support\"",
+            "# agy -p \"commented out\"",
+            "echo ok # codex exec \"commented out\"",
+            "sh -c 'echo \"use codex exec\"'",
+            "python - <<'EOF'\np='scripts/neon-bridge.sh'\ns=open(p,encoding='utf-8').read()\nprint(len(s))\nEOF",
+            "cat > f.md <<'EOF'\nrun agy -p x\nEOF",
+            "cat <<\"END\"\ncodex exec \"not run\"\nEND",
+            "cat <<-EOF\n\tagy -p \"indented heredoc\"\n\tEOF",
+            "p='scripts/neon-bridge.sh' && echo \"$p\"",
         ] {
             assert_eq!(key(cmd), None, "{cmd}");
         }

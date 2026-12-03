@@ -1,4 +1,4 @@
-import { memo, useId, useMemo } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { SubagentNode } from "@/bindings/SubagentNode";
 import { VendorLogo } from "@/components/ui/AgentLogo";
@@ -9,6 +9,7 @@ import { formatElapsed } from "@/lib/format";
 import { IS_LINUX } from "@/lib/platform";
 import {
   computeAgentGraphLayout,
+  DEFAULT_MAX_WIDTH,
   type GraphNodeInput,
   type GraphNodeStatus,
   type LayoutNode,
@@ -33,7 +34,8 @@ interface AgentGraphSvgProps {
 }
 
 function truncateText(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`;
+  const limit = Math.max(2, maxChars);
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
 /** Leaf timer inside an SVG pill so only running nodes tick (shared clock). */
@@ -43,12 +45,14 @@ function SvgElapsed({
   prefix,
   x,
   y,
+  maxChars,
 }: {
   startedAt: number;
   endedAt: number | null;
   prefix: string;
   x: number;
   y: number;
+  maxChars: number;
 }) {
   if (endedAt !== null) {
     const text = `${prefix} · ${formatElapsed(endedAt - startedAt)}`;
@@ -61,11 +65,11 @@ function SvgElapsed({
         fontFamily="var(--font-mono)"
         style={{ fontVariantNumeric: "tabular-nums" }}
       >
-        {truncateText(text, 28)}
+        {truncateText(text, maxChars)}
       </text>
     );
   }
-  return <SvgRunningElapsed startedAt={startedAt} prefix={prefix} x={x} y={y} />;
+  return <SvgRunningElapsed startedAt={startedAt} prefix={prefix} x={x} y={y} maxChars={maxChars} />;
 }
 
 function SvgRunningElapsed({
@@ -73,11 +77,13 @@ function SvgRunningElapsed({
   prefix,
   x,
   y,
+  maxChars,
 }: {
   startedAt: number;
   prefix: string;
   x: number;
   y: number;
+  maxChars: number;
 }) {
   const now = useNow(1000);
   const text = `${prefix} · ${formatElapsed(now - startedAt)}`;
@@ -90,15 +96,15 @@ function SvgRunningElapsed({
       fontFamily="var(--font-mono)"
       style={{ fontVariantNumeric: "tabular-nums" }}
     >
-      {truncateText(text, 28)}
+      {truncateText(text, maxChars)}
     </text>
   );
 }
 
 /**
  * Dependency-free SVG graph of the main agent and its sub-agents / roles.
- * Rounded pill nodes with status dot, vendor logo, role label and elapsed time;
- * curved directed edges whose stroke width scales with message count.
+ * Rounded pill nodes keep a fixed readable size (1:1 CSS pixels), wrap into rows matching the
+ * container width (measured via ResizeObserver), and scroll vertically when tall.
  */
 export const AgentGraphSvg = memo(function AgentGraphSvg({
   chatAgent,
@@ -115,6 +121,31 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
   const arrowLiveId = `ag-arrow-live-${uid}`;
   const arrowActiveId = `ag-arrow-sel-${uid}`;
 
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const applyWidth = (raw: number) => {
+      const next = Math.floor(raw);
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+    if (typeof ResizeObserver === "undefined") {
+      applyWidth(el.clientWidth);
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        applyWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const rootMeta = useMemo(() => rootVisualMeta(chatAgent), [chatAgent]);
   const visualById = useMemo(() => {
     const map = new Map<string, NodeVisualMeta>();
@@ -130,6 +161,8 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
     for (const node of nodes) map.set(node.id, node);
     return map;
   }, [nodes]);
+
+  const maxWidth = containerWidth ?? DEFAULT_MAX_WIDTH;
 
   const layout = useMemo(() => {
     const inputs: GraphNodeInput[] = nodes.map((n) => {
@@ -151,8 +184,23 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         status: rootStatus,
       },
       inputs,
+      { maxWidth },
     );
-  }, [nodes, visualById, rootMeta, rootStatus]);
+  }, [nodes, visualById, rootMeta, rootStatus, maxWidth]);
+
+  // Paint muted edges first so active/selected edges always appear cleanly on top of shared rails.
+  const orderedEdges = useMemo(() => {
+    const muted = [];
+    const prominent = [];
+    for (const edge of layout.edges) {
+      if (edge.active || edge.from === selectedId || edge.to === selectedId) {
+        prominent.push(edge);
+      } else {
+        muted.push(edge);
+      }
+    }
+    return [...muted, ...prominent];
+  }, [layout.edges, selectedId]);
 
   const legendKinds = useMemo(() => presentAgentKinds(chatAgent, nodes), [chatAgent, nodes]);
   const runningCount = useMemo(() => nodes.filter((n) => n.status === "running").length, [nodes]);
@@ -174,7 +222,8 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         : node.status === "failed"
           ? "var(--destructive)"
           : "var(--border)";
-    const maxTitleChars = Math.max(10, Math.floor((node.width - 60) / 6.8));
+    const maxTitleChars = Math.max(8, Math.floor((node.width - 52) / 7));
+    const maxSubChars = Math.max(10, Math.floor((node.width - 40) / 6.3));
     const startedAt = node.isRoot ? rootStartedAt : (raw?.startedAt ?? rootStartedAt);
     const endedAt = node.isRoot
       ? rootStatus === "running"
@@ -227,16 +276,16 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
           style={IS_LINUX ? undefined : { transition: "fill 150ms, stroke 150ms" }}
         />
         {/* Provider identity dot on the left rim (always paired with provider label below). */}
-        <circle cx={left + 15} cy={node.y - 7} r={3} fill={vis.color} />
+        <circle cx={left + 14} cy={node.y - 7} r={3} fill={vis.color} />
         {/* Agent logo */}
-        <g transform={`translate(${left + 23}, ${node.y - 14})`}>
+        <g transform={`translate(${left + 21}, ${node.y - 14})`}>
           <VendorLogo vendor={vis.vendor} size={14} className="text-foreground" />
         </g>
         {/* Role / description */}
         <text
-          x={left + 43}
+          x={left + 40}
           y={node.y - 3}
-          fontSize={12.5}
+          fontSize={12}
           fontWeight={600}
           fill="var(--foreground)"
           fontFamily="var(--font-sans)"
@@ -244,20 +293,21 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
           {truncateText(vis.label, maxTitleChars)}
         </text>
         {/* Status dot + provider label + elapsed time */}
-        <circle cx={left + 20} cy={node.y + 11} r={3.2} fill={statusInfo.svgColor} />
+        <circle cx={left + 18} cy={node.y + 11} r={3} fill={statusInfo.svgColor} />
         <SvgElapsed
           startedAt={startedAt}
           endedAt={endedAt}
           prefix={vis.providerLabel}
-          x={left + 28}
+          x={left + 26}
           y={node.y + 14.5}
+          maxChars={maxSubChars}
         />
       </g>
     );
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border bg-card">
+    <div className="min-w-0 overflow-hidden rounded-xl border bg-card">
       {/* Legend (fixed AGENT_ORDER) + live status summary */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-3">
@@ -294,15 +344,15 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         </div>
       </div>
 
-      {/* Horizontally scrollable canvas when many siblings appear; fits snugly otherwise */}
-      <div className="overflow-x-auto bg-background/40 px-2 py-3">
+      {/* Vertically scrollable 1:1 canvas; width matches the container so no horizontal scrollbar appears */}
+      <div ref={canvasRef} className="max-h-[min(60vh,520px)] overflow-y-auto overflow-x-auto bg-background/40">
         <svg
           role="img"
           aria-label={t("chat.agentsGraphAria")}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
-          width="100%"
-          style={{ minWidth: `${Math.min(layout.width, 520)}px`, maxHeight: "420px", display: "block" }}
-          className="mx-auto select-none"
+          width={layout.width}
+          height={layout.height}
+          className="mx-auto block select-none"
         >
           <defs>
             <pattern id={dotPatternId} width={18} height={18} patternUnits="userSpaceOnUse">
@@ -345,9 +395,9 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
 
           <rect x={0} y={0} width={layout.width} height={layout.height} fill={`url(#${dotPatternId})`} />
 
-          {/* Directed curved edges */}
+          {/* Directed edges */}
           <g>
-            {layout.edges.map((edge) => {
+            {orderedEdges.map((edge) => {
               const highlighted = edge.from === selectedId || edge.to === selectedId;
               const stroke = edge.active
                 ? "var(--live)"
@@ -368,6 +418,7 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
                     strokeOpacity={edge.active || highlighted ? 0.9 : 0.45}
                     strokeWidth={edge.strokeWidth}
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                     markerEnd={marker}
                     style={IS_LINUX ? undefined : { transition: "stroke 150ms, stroke-opacity 150ms" }}
                   />
@@ -375,10 +426,10 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
                     <g transform={`translate(${edge.labelX}, ${edge.labelY})`}>
                       <rect
                         x={-13}
-                        y={-9}
+                        y={-8}
                         width={26}
-                        height={18}
-                        rx={9}
+                        height={16}
+                        rx={8}
                         fill="var(--card)"
                         stroke={stroke}
                         strokeOpacity={0.7}
