@@ -18,10 +18,11 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::error::{AppError, AppResult};
+use crate::release::{RELEASES_API, find_asset, get_json, http_client as client, network_error, unexpected_answer};
+pub use crate::release::{is_newer, parse_version};
 use crate::state::Shared;
 use crate::util::now_ms;
 
-const RELEASES_API: &str = "https://api.github.com/repos/Kwinzz/Neuron/releases/latest";
 const MAIN_HEAD_API: &str = "https://api.github.com/repos/Kwinzz/Neuron/commits/main";
 const RAW_FILES: &str = "https://raw.githubusercontent.com/Kwinzz/Neuron";
 const REPO_URL: &str = "https://github.com/Kwinzz/Neuron";
@@ -100,39 +101,19 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// `v1.2.3` / `1.2.3-beta.1` → `(1, 2, 3)` (pre-release suffixes are ignored).
-pub fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
-    let core = tag.trim().trim_start_matches(['v', 'V']);
-    let core = core.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    let version = (parts.next()??, parts.next().unwrap_or(Some(0))?, parts.next().unwrap_or(Some(0))?);
-    Some(version)
-}
-
-pub fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
-        _ => false,
-    }
-}
-
 /// [`UpdateInfo`] from GitHub's `releases/latest` answer.
 pub fn parse_release(release: &Value, current: &str, now: i64) -> AppResult<UpdateInfo> {
-    let tag = release
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Other(crate::tr!("réponse de GitHub inattendue", "unexpected answer from GitHub")))?;
+    let tag = release.get("tag_name").and_then(Value::as_str).ok_or_else(unexpected_answer)?;
     let latest = tag.trim_start_matches(['v', 'V']).to_string();
     let page_url = release
         .get("html_url")
         .and_then(Value::as_str)
         .unwrap_or("https://github.com/Kwinzz/Neuron/releases/latest")
         .to_string();
-    let asset = release.get("assets").and_then(Value::as_array).and_then(|assets| {
-        assets.iter().find(|a| a.get("name").and_then(Value::as_str).is_some_and(|n| n.ends_with("_x64-setup.exe")))
-    });
-    let asset_name = asset.and_then(|a| a.get("name")).and_then(Value::as_str).map(String::from);
-    let asset_url = asset.and_then(|a| a.get("browser_download_url")).and_then(Value::as_str).map(String::from);
+    let (asset_name, asset_url) = match find_asset(release, "_x64-setup.exe") {
+        Some((name, url)) => (Some(name.to_string()), Some(url.to_string())),
+        None => (None, None),
+    };
     Ok(UpdateInfo {
         current: current.to_string(),
         available: is_newer(&latest, current),
@@ -215,38 +196,9 @@ pub async fn linux_install() -> Option<LinuxInstall> {
     (out.status.success() && !commit.is_empty()).then_some(LinuxInstall { commit, prebuilt: false })
 }
 
-fn client(timeout: Option<Duration>) -> AppResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().user_agent("Neuron");
-    if let Some(timeout) = timeout {
-        builder = builder.timeout(timeout);
-    }
-    builder.build().map_err(|e| AppError::Other(format!("http: {e}")))
-}
-
-fn network_error(e: reqwest::Error) -> AppError {
-    AppError::Other(crate::tr!("impossible de joindre GitHub ({e})", "could not reach GitHub ({e})"))
-}
-
-async fn get_json(http: &reqwest::Client, url: &str) -> AppResult<Value> {
-    let response = http
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(network_error)?
-        .error_for_status()
-        .map_err(network_error)?;
-    let body = response.bytes().await.map_err(network_error)?;
-    Ok(serde_json::from_slice(&body)?)
-}
-
 async fn get_text(http: &reqwest::Client, url: &str) -> AppResult<String> {
     let response = http.get(url).send().await.map_err(network_error)?.error_for_status().map_err(network_error)?;
     response.text().await.map_err(network_error)
-}
-
-fn unexpected_answer() -> AppError {
-    AppError::Other(crate::tr!("réponse de GitHub inattendue", "unexpected answer from GitHub"))
 }
 
 /// Asks GitHub what the latest version is (no state: usable by the command line). Linux install by `install.sh`:

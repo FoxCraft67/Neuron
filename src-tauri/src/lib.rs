@@ -10,6 +10,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod i18n;
+pub mod release;
 pub mod remote;
 pub mod util;
 

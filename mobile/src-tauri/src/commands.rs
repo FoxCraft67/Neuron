@@ -4,11 +4,12 @@
 use neuron_lib::attachments::{self, Attachment};
 use neuron_lib::client::MobileShared;
 use neuron_lib::error::AppResult;
+use neuron_lib::release::{self, MobileUpdateInfo};
 use neuron_lib::remote::client_api::{self as client, RemoteDevices, RemoteStatus};
 use neuron_lib::remote::node::NearbyDevice;
 use neuron_lib::remote::protocol::DeviceKind;
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub async fn remote_status(state: State<'_, MobileShared>) -> AppResult<RemoteStatus> {
@@ -143,4 +144,11 @@ pub async fn reconnect(state: State<'_, MobileShared>) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// Checks GitHub's latest release for a newer Android APK.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> AppResult<MobileUpdateInfo> {
+    let current = app.package_info().version.to_string();
+    release::check_mobile(&current).await
 }

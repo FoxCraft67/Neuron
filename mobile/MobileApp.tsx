@@ -15,6 +15,7 @@ import { useUi } from "@/stores/ui";
 import { ChatsScreen } from "./screens/ChatsScreen";
 import { DevicesScreen } from "./screens/DevicesScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
+import { useMobileUpdateCheck } from "./mobileUpdate";
 
 const ChatView = lazy(() => import("@/views/chat/ChatView").then((m) => ({ default: m.ChatView })));
 const DraftChat = lazy(() => import("@/views/chat/DraftChat").then((m) => ({ default: m.DraftChat })));
@@ -101,6 +102,7 @@ export function MobileApp() {
   useEventFocus(threadId);
   useResume();
   useBackButton(inChat);
+  useMobileUpdateCheck();
 
   // Android 13+: notifications (chat waiting for approval, done, failed) need the user's permission.
   useEffect(() => {

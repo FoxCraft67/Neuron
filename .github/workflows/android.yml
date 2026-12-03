@@ -1,7 +1,7 @@
 # Phone app (mobile/): a signed APK for Android (arm64, the phones of the last ten years).
-# Run by hand (Actions → Android → Run workflow). The APK goes to the DRAFT release `android-preview`: drafts are only
-# visible to the repository's collaborators (the public, and the apps' update check, don't see them). Run artifacts
-# are avoided on purpose: in a public repository, any GitHub user can download them.
+# Run by hand (Actions → Android → Run workflow) once the release for the current `package.json` version (`vX.Y.Z`)
+# exists. The signed APK (`Neuron_<version>_android.apk`) is attached publicly to that version's GitHub release, where
+# the phone app's update check finds it.
 # Signing secrets (Settings → Secrets → Actions), from a keystore made once with
 #   keytool -genkey -v -keystore neuron.jks -keyalg RSA -keysize 2048 -validity 10000 -alias neuron
 #   ANDROID_KEYSTORE_BASE64   base64 -w0 neuron.jks
@@ -107,17 +107,19 @@ jobs:
           "$tools/apksigner" verify "Neuron_${version}_android.apk"
           rm neuron.jks
 
-      - name: Draft release android-preview
+      - name: Attach APK to release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          apk=$(ls Neuron_*_android*.apk)
-          notes="Phone app built from ${GITHUB_SHA::7} ($(date -u +%F)). Draft: only visible to collaborators."
-          if gh release view android-preview >/dev/null 2>&1; then
-            gh release edit android-preview --draft=true --notes "$notes"
-            gh release upload android-preview "$apk" --clobber
-          else
-            gh release create android-preview "$apk" --draft --prerelease --target "$GITHUB_SHA" \
-              --title "Neuron Android (preview)" --notes "$notes"
+          version=$(node -p "require('./package.json').version")
+          apk="Neuron_${version}_android.apk"
+          if [ ! -f "$apk" ]; then
+            echo "::error::signed APK $apk not found (check ANDROID_KEYSTORE_* secrets)"
+            exit 1
           fi
+          if ! gh release view "v$version" >/dev/null 2>&1; then
+            echo "::error::release v$version not found — create/push tag v$version first"
+            exit 1
+          fi
+          gh release upload "v$version" "$apk" --clobber

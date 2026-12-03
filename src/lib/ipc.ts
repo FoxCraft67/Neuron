@@ -53,6 +53,7 @@ import type { RemoteEventPayload } from "@/bindings/RemoteEventPayload";
 import type { RemoteStatus } from "@/bindings/RemoteStatus";
 import type { WorkspaceGrant } from "@/bindings/WorkspaceGrant";
 import type { WorkspaceScope } from "@/bindings/WorkspaceScope";
+import type { MobileUpdateInfo } from "@/bindings/MobileUpdateInfo";
 import type { UpdateInfo } from "@/bindings/UpdateInfo";
 import type { UpdateProgress } from "@/bindings/UpdateProgress";
 import type { UpdateResult } from "@/bindings/UpdateResult";
@@ -617,6 +618,8 @@ export const updates = {
   install: () => invoke<void>("update_install"),
   /** Result of a silent Windows update launched just before this startup (consumed once). */
   takeResult: () => invoke<UpdateResult | null>("take_update_result"),
+  /** Phone app: latest GitHub release and its Android APK. */
+  checkUpdate: () => invoke<MobileUpdateInfo>("check_update"),
 } as const;
 
 /** Webview engine, its known bugs, and the previous run's crash (see src-tauri/src/webkit.rs, diagnostics.rs). */

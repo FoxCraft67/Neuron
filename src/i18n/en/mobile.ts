@@ -54,6 +54,12 @@ const mobile: Translation<typeof fr> = {
   notificationsHint:
     "Notifications: while the app runs, a chat waiting for your approval, done or failed is reported to you.",
   version: "Version {version}",
+  updates: "Updates",
+  updateCheck: "Check for updates",
+  updateAvailable: "Neuron {version} is available",
+  updateDownload: "Download",
+  updateUpToDate: "You have the latest version",
+  updateDownloadFailed: "Couldn't open the download",
 };
 
 export default mobile;

@@ -56,6 +56,12 @@ const mobile = {
   notificationsHint:
     "Notifications : tant que l'app tourne, un chat qui attend votre accord, se termine ou échoue vous est signalé.",
   version: "Version {version}",
+  updates: "Mises à jour",
+  updateCheck: "Rechercher une mise à jour",
+  updateAvailable: "Neuron {version} est disponible",
+  updateDownload: "Télécharger",
+  updateUpToDate: "Vous avez la dernière version",
+  updateDownloadFailed: "Impossible d'ouvrir le téléchargement",
 } satisfies Record<string, Message>;
 
 export default mobile;
