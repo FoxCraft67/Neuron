@@ -90,6 +90,16 @@ const chat = {
   usageSubscription: "Abonnement {agent}",
   usageResetIn: "Reset dans {time}",
   usageUpdated: "Mis à jour {time}",
+  // ContextMeter
+  contextMeter: "Contexte {percent} · {used} / {window}",
+  contextMeterUnknown: "Contexte {used}",
+  contextMeterAria: "Fenêtre de contexte : {label}",
+  contextTokensOfWindow: "{used} / {window} tokens ({percent})",
+  contextTokensUnknownWindow: "{used} tokens (fenêtre inconnue)",
+  contextModel: "Modèle : {model}",
+  contextAutoCompactAt: "Compaction automatique vers ~{percent}",
+  contextAutoCompactUnknown: "Pourcentage de la fenêtre complète (seuil de compaction non mesuré)",
+  contextLastCompacted: "Dernière compaction : {time}",
   // TurnMarker
   requestTotalTime: "Temps total de la requête",
 

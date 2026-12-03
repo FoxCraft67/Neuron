@@ -213,6 +213,9 @@ fn project_root(runtime: &ThreadRuntime) -> Option<&std::path::Path> {
     runtime.project_id.as_ref().and(runtime.cwd.as_deref()).map(std::path::Path::new)
 }
 
+/// Last context usage emitted for a chat: (used tokens, window, compaction %, compaction time).
+type ContextSnapshot = (i64, Option<i64>, Option<u8>, Option<i64>);
+
 impl AgentRegistry {
     /// What the agent is told about Neuron (memory, inter-chat, project context, remote workspace). None for generic CLIs.
     async fn intro(&self, db: &Db, runtime: &ThreadRuntime) -> Option<String> {
@@ -874,6 +877,20 @@ impl AgentRegistry {
         let mut remote_edit_tools: HashMap<String, Option<String>> = HashMap::new();
         // Background tool calls launched by THIS process (kept locally too so Exited cleans them up even after shutdown).
         let mut bg_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Latest context window usage for this thread (deduplicated before persisting/emitting).
+        let mut ctx_used: Option<i64> = rt.context_tokens;
+        let mut ctx_window: Option<i64> = rt.context_window;
+        let mut ctx_compacted_at: Option<i64> = rt.context_compacted_at;
+        let mut ctx_compact_percent: Option<u8> = match model.as_deref() {
+            Some(m) => {
+                let m = m.to_string();
+                db.call(move |c| crate::db::settings::auto_compact_percent_for(c, &m)).await.ok().flatten()
+            }
+            None => None,
+        };
+        let mut pending_auto_compact_pre: Option<i64> = None;
+        let mut last_emitted_ctx: Option<ContextSnapshot> =
+            ctx_used.map(|u| (u, ctx_window, ctx_compact_percent, ctx_compacted_at));
 
         macro_rules! persist {
             ($body:expr) => {{
@@ -904,6 +921,15 @@ impl AgentRegistry {
                 AdapterEvent::SessionInit { session_ref, model: m } => {
                     if model.is_none() {
                         model = m.clone();
+                        if ctx_compact_percent.is_none() {
+                            if let Some(name) = model.clone() {
+                                ctx_compact_percent = db
+                                    .call(move |c| crate::db::settings::auto_compact_percent_for(c, &name))
+                                    .await
+                                    .ok()
+                                    .flatten();
+                            }
+                        }
                     }
                     let tid = id.clone();
                     persist!(move |c| threads::set_session(c, &tid, &session_ref, m.as_deref()));
@@ -1325,6 +1351,74 @@ impl AgentRegistry {
                     // The bars move during the turn, not only at its end.
                     events::emit(sink, crate::agents::antigravity::quota::QUOTAS_CHANGED_EVENT, &());
                 }
+                AdapterEvent::ContextUsage { used_tokens, window_tokens } => {
+                    ctx_used = Some(used_tokens);
+                    if let Some(w) = window_tokens.filter(|&w| w > 0) {
+                        ctx_window = Some(w);
+                    }
+                    if let (Some(pre), Some(w), Some(m)) =
+                        (pending_auto_compact_pre, ctx_window.filter(|&w| w > 0), model.as_deref())
+                    {
+                        pending_auto_compact_pre = None;
+                        let pct = ((pre as f64 / w as f64) * 100.0).round().clamp(1.0, 100.0) as u8;
+                        ctx_compact_percent = Some(pct);
+                        let m = m.to_string();
+                        persist!(move |c| crate::db::settings::record_auto_compact_percent(c, &m, pct));
+                    }
+                    let snapshot = (used_tokens, ctx_window, ctx_compact_percent, ctx_compacted_at);
+                    if last_emitted_ctx != Some(snapshot) {
+                        last_emitted_ctx = Some(snapshot);
+                        let (tid, win, comp_at) = (id.clone(), ctx_window, ctx_compacted_at);
+                        persist!(move |c| threads::set_context_usage(c, &tid, Some(used_tokens), win, comp_at));
+                        emit(
+                            sink,
+                            &id,
+                            AgentEvent::ContextUsage {
+                                used_tokens,
+                                window_tokens: ctx_window,
+                                compact_percent: ctx_compact_percent,
+                                compacted_at: ctx_compacted_at,
+                            },
+                        );
+                    }
+                }
+                AdapterEvent::ContextCompacted { trigger, pre_tokens, post_tokens } => {
+                    let at = now_ms();
+                    ctx_compacted_at = Some(at);
+                    if trigger.as_deref() == Some("auto") {
+                        if let Some(pre) = pre_tokens.filter(|&n| n > 0) {
+                            if let (Some(w), Some(m)) = (ctx_window.filter(|&w| w > 0), model.as_deref()) {
+                                let pct = ((pre as f64 / w as f64) * 100.0).round().clamp(1.0, 100.0) as u8;
+                                ctx_compact_percent = Some(pct);
+                                let m = m.to_string();
+                                persist!(move |c| crate::db::settings::record_auto_compact_percent(c, &m, pct));
+                            } else {
+                                pending_auto_compact_pre = Some(pre);
+                            }
+                        }
+                    }
+                    if let Some(post) = post_tokens.filter(|&n| n >= 0) {
+                        ctx_used = Some(post);
+                    }
+                    let (tid, used, win) = (id.clone(), ctx_used, ctx_window);
+                    persist!(move |c| threads::set_context_usage(c, &tid, used, win, Some(at)));
+                    if let Some(used_tokens) = ctx_used {
+                        let snapshot = (used_tokens, ctx_window, ctx_compact_percent, ctx_compacted_at);
+                        if last_emitted_ctx != Some(snapshot) {
+                            last_emitted_ctx = Some(snapshot);
+                            emit(
+                                sink,
+                                &id,
+                                AgentEvent::ContextUsage {
+                                    used_tokens,
+                                    window_tokens: ctx_window,
+                                    compact_percent: ctx_compact_percent,
+                                    compacted_at: ctx_compacted_at,
+                                },
+                            );
+                        }
+                    }
+                }
                 AdapterEvent::Subagent {
                     tool_call_id,
                     description,
@@ -1651,6 +1745,9 @@ mod tests {
             context: None,
             title: "BG".into(),
             workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
         };
 
         let pump_handle = {
@@ -1743,6 +1840,106 @@ mod tests {
             chat::ChatItem::TaskNotification { status: ToolStatus::Ok, summary, .. }
                 if summary == "watch1 completed (exit code 0)"
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_persists_context_usage_and_learns_auto_compact_percent() {
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-ctx-pump-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, model, title, status, created_at, updated_at, cwd)
+                     VALUES ('t1', 'claude_code', 'claude-opus-5-5', 'Ctx', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (_inj_tx, inj_rx) = mpsc::unbounded_channel();
+        let rt = ThreadRuntime {
+            id: "t1".into(),
+            agent: AgentKind::ClaudeCode,
+            project_id: None,
+            model: Some("claude-opus-5-5".into()),
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Ctx".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+            })
+        };
+
+        ev_tx.send(AdapterEvent::ContextUsage { used_tokens: 124_400, window_tokens: Some(1_000_000) }).unwrap();
+        // Exact duplicate: suppressed.
+        ev_tx.send(AdapterEvent::ContextUsage { used_tokens: 124_400, window_tokens: Some(1_000_000) }).unwrap();
+        // Auto compaction at 968_828 / 1_000_000 → 97 %, post_tokens drops to 52_208.
+        ev_tx
+            .send(AdapterEvent::ContextCompacted {
+                trigger: Some("auto".into()),
+                pre_tokens: Some(968_828),
+                post_tokens: Some(52_208),
+            })
+            .unwrap();
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        let events = collector.0.lock().unwrap().clone();
+        let ctx_events: Vec<&Value> =
+            events.iter().filter_map(|e| e.get("event").filter(|ev| ev["kind"] == "ContextUsage")).collect();
+        assert_eq!(ctx_events.len(), 2, "duplicate suppressed");
+        assert_eq!(ctx_events[0]["usedTokens"], 124_400);
+        assert_eq!(ctx_events[0]["windowTokens"], 1_000_000);
+        assert!(ctx_events[0]["compactPercent"].is_null());
+        assert_eq!(ctx_events[1]["usedTokens"], 52_208);
+        assert_eq!(ctx_events[1]["compactPercent"], 97);
+        assert!(ctx_events[1]["compactedAt"].is_number());
+
+        let summary = state.db.call(|c| threads::get(c, "t1")).await.unwrap().unwrap();
+        assert_eq!(summary.context_tokens, Some(52_208));
+        assert_eq!(summary.context_window, Some(1_000_000));
+        assert_eq!(summary.context_compact_percent, Some(97));
+        assert!(summary.context_compacted_at.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

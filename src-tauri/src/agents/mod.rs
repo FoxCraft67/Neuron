@@ -238,6 +238,17 @@ pub enum AdapterEvent {
         duration_ms: Option<i64>,
         error: Option<String>,
     },
+    /// Context window usage reported by the CLI (tokens of the last request and model's window size when known).
+    ContextUsage {
+        used_tokens: i64,
+        window_tokens: Option<i64>,
+    },
+    /// The CLI compacted the conversation context (Claude Code `system/compact_boundary`).
+    ContextCompacted {
+        trigger: Option<String>,
+        pre_tokens: Option<i64>,
+        post_tokens: Option<i64>,
+    },
     RateLimits(Vec<RateLimitWindow>),
     /// Recoverable adapter problem (unparseable line, unexpected payload…).
     Warning(String),

@@ -19,6 +19,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0011_remote_workspace", include_str!("../../migrations/0011_remote_workspace.sql")),
     ("0012_device_kind", include_str!("../../migrations/0012_device_kind.sql")),
     ("0013_thread_title_source", include_str!("../../migrations/0013_thread_title_source.sql")),
+    ("0014_thread_context_usage", include_str!("../../migrations/0014_thread_context_usage.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -212,7 +213,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 13);
+        assert_eq!(LATEST_VERSION, 14);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {
@@ -221,10 +222,60 @@ mod tests {
             .unwrap();
         assert_eq!(flags, (None, None, None));
 
+        let ctx: (Option<i64>, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT context_tokens, context_window, context_compacted_at FROM threads WHERE id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(ctx, (None, None, None));
+
         let hits = crate::db::chat::search_messages(&conn, "deploiement", 30).unwrap();
         assert_eq!(hits.len(), 2, "only user + assistant messages are returned");
         assert!(hits.iter().all(|h| h.snippet.contains('\u{2}') && h.snippet.contains('\u{3}')));
         conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')", []).unwrap();
+    }
+
+    #[test]
+    fn migrates_v13_to_v14_context_usage_columns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_, sql) in &MIGRATIONS[..13] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, agent, title, status, created_at, updated_at)
+             VALUES ('t1', 'claude_code', 'Context', 'done', 10, 20)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(apply(&mut conn).unwrap(), 14);
+
+        let before: (Option<i64>, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT context_tokens, context_window, context_compacted_at FROM threads WHERE id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(before, (None, None, None));
+
+        conn.execute(
+            "UPDATE threads SET context_tokens = 124000, context_window = 200000, context_compacted_at = 999 WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+        let after: (Option<i64>, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT context_tokens, context_window, context_compacted_at FROM threads WHERE id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(after, (Some(124_000), Some(200_000), Some(999)));
     }
 
     #[test]

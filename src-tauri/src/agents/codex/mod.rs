@@ -253,10 +253,20 @@ async fn session_loop(
                 }),
             });
         }
-        // Subscription windows: Codex writes them in its session file, not in the JSON stream.
-        if let Some(id) = thread.clone() {
-            if let Ok(Some(windows)) = tokio::task::spawn_blocking(move || limits::read_for_thread(&id)).await {
-                let _ = events.send(AdapterEvent::RateLimits(windows));
+        // Subscription windows & context usage: Codex writes them in its session file, not in the JSON stream.
+        if !shutdown {
+            if let Some(id) = thread.clone() {
+                if let Ok(snapshot) = tokio::task::spawn_blocking(move || limits::read_thread_snapshot(&id)).await {
+                    if let Some(windows) = snapshot.limits {
+                        let _ = events.send(AdapterEvent::RateLimits(windows));
+                    }
+                    if let Some(ctx) = snapshot.context {
+                        let _ = events.send(AdapterEvent::ContextUsage {
+                            used_tokens: ctx.used_tokens,
+                            window_tokens: ctx.window_tokens,
+                        });
+                    }
+                }
             }
         }
         if shutdown {

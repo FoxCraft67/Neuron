@@ -23,4 +23,20 @@ hasContext: boolean,
 /**
  * Remote workspace target when this chat's AI acts on another paired device.
  */
-workspace: WorkspaceTarget | null, };
+workspace: WorkspaceTarget | null, 
+/**
+ * Context tokens of the last request in this chat (None before the first answer).
+ */
+contextTokens: number | null, 
+/**
+ * Model context window size in tokens (None when unknown, e.g. Antigravity).
+ */
+contextWindow: number | null, 
+/**
+ * Observed automatic compaction threshold (% of window) for this chat's model, when known.
+ */
+contextCompactPercent: number | null, 
+/**
+ * Unix ms of the last context compaction in this chat, when one happened.
+ */
+contextCompactedAt: number | null, };

@@ -169,7 +169,23 @@ async function fromHosts<T>(
  * the UI can rely on the generated types (`null`, never `undefined`).
  */
 function normalizeThread(t: ThreadSummary): ThreadSummary {
-  return t.workspace === undefined ? { ...t, workspace: null } : t;
+  if (
+    t.workspace !== undefined &&
+    t.contextTokens !== undefined &&
+    t.contextWindow !== undefined &&
+    t.contextCompactPercent !== undefined &&
+    t.contextCompactedAt !== undefined
+  ) {
+    return t;
+  }
+  return {
+    ...t,
+    workspace: t.workspace ?? null,
+    contextTokens: t.contextTokens ?? null,
+    contextWindow: t.contextWindow ?? null,
+    contextCompactPercent: t.contextCompactPercent ?? null,
+    contextCompactedAt: t.contextCompactedAt ?? null,
+  };
 }
 
 /** `call` for a command answering one chat (normalized, see `normalizeThread`). */

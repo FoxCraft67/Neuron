@@ -33,6 +33,40 @@ pub fn rate_limits_key(agent: crate::agents::events::AgentKind) -> String {
 /// Last working directory used to create a thread.
 pub const LAST_CWD: &str = "threads.last_cwd";
 
+/// Observed auto-compaction threshold (% of context window), per model id (`{ "<model>": 97 }`).
+#[cfg(feature = "desktop")]
+pub const AUTO_COMPACT_PERCENT: &str = "context.auto_compact_percent";
+
+#[cfg(feature = "desktop")]
+pub fn auto_compact_percents(conn: &Connection) -> AppResult<std::collections::HashMap<String, u8>> {
+    let Some(Value::Object(map)) = get(conn, AUTO_COMPACT_PERCENT)? else {
+        return Ok(std::collections::HashMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let pct = v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&n| (1..=100).contains(&n))?;
+            Some((k, pct))
+        })
+        .collect())
+}
+
+#[cfg(feature = "desktop")]
+pub fn auto_compact_percent_for(conn: &Connection, model: &str) -> AppResult<Option<u8>> {
+    Ok(auto_compact_percents(conn)?.get(model).copied())
+}
+
+#[cfg(feature = "desktop")]
+pub fn record_auto_compact_percent(conn: &Connection, model: &str, percent: u8) -> AppResult<()> {
+    let percent = percent.clamp(1, 100);
+    let mut map = match get(conn, AUTO_COMPACT_PERCENT)? {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    map.insert(model.to_string(), Value::from(percent));
+    set(conn, AUTO_COMPACT_PERCENT, &Value::Object(map))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

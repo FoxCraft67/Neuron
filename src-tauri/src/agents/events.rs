@@ -202,6 +202,18 @@ pub enum AgentEvent {
         #[ts(type = "number | null")]
         duration_ms: Option<i64>,
     },
+    /// Current context window usage for this chat (last request's tokens, model's window size, observed
+    /// auto-compaction threshold for this model, and last compaction timestamp when one happened).
+    ContextUsage {
+        #[ts(type = "number")]
+        used_tokens: i64,
+        #[ts(type = "number | null")]
+        window_tokens: Option<i64>,
+        compact_percent: Option<u8>,
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        compacted_at: Option<i64>,
+    },
     /// Status transition; `detail` refines it (e.g. file name being edited).
     ThreadStatusChanged { status: ThreadStatus, detail: Option<String> },
     /// End of a turn, judged by the agent itself (its hidden summary line) — sent just before the final

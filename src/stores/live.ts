@@ -128,6 +128,10 @@ export const useLive = create<LiveState>((set, get) => ({
                 pinnedAt: s.pinnedAt,
                 archivedAt: s.archivedAt,
                 workspace: s.workspace,
+                contextTokens: prev.contextTokens ?? s.contextTokens,
+                contextWindow: prev.contextWindow ?? s.contextWindow,
+                contextCompactPercent: prev.contextCompactPercent ?? s.contextCompactPercent,
+                contextCompactedAt: prev.contextCompactedAt ?? s.contextCompactedAt,
               }
             : fromSummary(s, prev);
         const kept = keepIfSame(prev, next);
@@ -206,6 +210,15 @@ export const useLive = create<LiveState>((set, get) => ({
             ...next,
             tokens: t.tokens + event.delta.input + event.delta.output,
             costUsd: t.costUsd + event.delta.costUsd,
+          };
+          break;
+        case "ContextUsage":
+          next = {
+            ...next,
+            contextTokens: event.usedTokens,
+            contextWindow: event.windowTokens,
+            contextCompactPercent: event.compactPercent,
+            contextCompactedAt: event.compactedAt ?? t.contextCompactedAt,
           };
           break;
         case "ThreadError":
