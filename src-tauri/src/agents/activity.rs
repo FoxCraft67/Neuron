@@ -100,6 +100,30 @@ pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>
             };
             (ThreadStatus::Reading, Some(detail))
         }
+        "neuron_chats_send" => {
+            let detail = match str_field(input, &["action"]) {
+                Some("send") => str_field(input, &["id"])
+                    .map(|id| {
+                        let short: String = id.trim().trim_matches(['[', ']']).chars().take(8).collect();
+                        crate::tr!("message au chat {short}", "message to chat {short}")
+                    })
+                    .unwrap_or_else(|| crate::tr!("message à un autre chat", "message to another chat")),
+                Some("start") => str_field(input, &["title", "agent"])
+                    .map(|v| {
+                        let v = truncate(v, 48);
+                        crate::tr!("nouveau chat : {v}", "new chat: {v}")
+                    })
+                    .unwrap_or_else(|| crate::tr!("démarrage d'un chat", "starting a chat")),
+                Some("wait") => str_field(input, &["id"])
+                    .map(|id| {
+                        let short: String = id.trim().trim_matches(['[', ']']).chars().take(8).collect();
+                        crate::tr!("attente du chat {short}", "waiting for chat {short}")
+                    })
+                    .unwrap_or_else(|| crate::tr!("attente d'un autre chat", "waiting for another chat")),
+                _ => crate::tr!("message entre chats", "inter-chat message"),
+            };
+            (ThreadStatus::Running, Some(detail))
+        }
         _ => (ThreadStatus::Running, Some(tool.to_string())),
     }
 }
@@ -150,6 +174,21 @@ mod tests {
         assert_eq!(
             tool_activity("mcp__neuron__neuron_chats", &json!({"action": "search", "query": "deploy"})),
             (ThreadStatus::Reading, Some("chats : « deploy »".into()))
+        );
+        assert_eq!(
+            tool_activity("mcp__neuron__neuron_chats_send", &json!({"action": "send", "id": "a1b2c3d4-9999"})),
+            (ThreadStatus::Running, Some("message au chat a1b2c3d4".into()))
+        );
+        assert_eq!(
+            tool_activity(
+                "mcp__neuron__neuron_chats_send",
+                &json!({"action": "start", "title": "Audit", "agent": "codex"})
+            ),
+            (ThreadStatus::Running, Some("nouveau chat : Audit".into()))
+        );
+        assert_eq!(
+            tool_activity("mcp__neuron__neuron_chats_send", &json!({"action": "wait", "id": "a1b2c3d4-9999"})),
+            (ThreadStatus::Running, Some("attente du chat a1b2c3d4".into()))
         );
     }
 }

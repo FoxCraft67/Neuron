@@ -192,7 +192,7 @@ pub(crate) async fn create_thread_inner(state: &Shared, input: NewThreadInput) -
     if !prompt.trim().is_empty() || !input.attachments.is_empty() {
         let root = crate::attachments::root(&state.paths.data_dir);
         let attachments = crate::attachments::validate(&root, &input.attachments)?;
-        state.agents.send_prompt(state, &id, &prompt, attachments).await?;
+        state.agents.send_prompt(state, &id, &prompt, attachments, None).await?;
     }
     Ok(summary)
 }
@@ -210,7 +210,7 @@ pub(crate) async fn send_message_inner(
 ) -> AppResult<()> {
     let root = crate::attachments::root(&state.paths.data_dir);
     let attachments = crate::attachments::validate(&root, &attachments.unwrap_or_default())?;
-    state.agents.send_prompt(state, &thread_id, &text, attachments).await
+    state.agents.send_prompt(state, &thread_id, &text, attachments, None).await
 }
 
 #[tauri::command]

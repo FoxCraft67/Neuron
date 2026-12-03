@@ -45,6 +45,8 @@ pub struct SessionSpec {
     pub append_system_prompt: Option<String>,
     /// Neuron's memory MCP server, offered to the agent for this session (Phase 4).
     pub mcp: Option<crate::memory::mcp::McpLaunch>,
+    /// Pre-approve `neuron_chats_send` for CLIs without interactive approval (Antigravity) when Send + autoSendCli.
+    pub inter_chat_auto_send: bool,
     /// Neuron's cross-device workspace MCP server (when acting on another paired device).
     pub remote_mcp: Option<crate::remote::mcp::RemoteMcpLaunch>,
     /// Neuron's attachments folder (`<data_dir>/attachments`), pre-approved read-only for CLIs that open

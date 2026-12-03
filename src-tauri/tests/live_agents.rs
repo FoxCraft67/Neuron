@@ -21,6 +21,7 @@ fn spec(model: &str, effort: Option<&str>) -> SessionSpec {
         resume: None,
         append_system_prompt: None,
         mcp: None,
+        inter_chat_auto_send: false,
         remote_mcp: None,
         attachments_dir: None,
         generic: None,

@@ -349,7 +349,7 @@ pub fn neuron_intro(
     memory_file: Option<&Path>,
     project: Option<&Path>,
     remote_workspace: Option<&crate::db::threads::WorkspaceTarget>,
-    inter_chat: bool,
+    inter_chat: crate::app_settings::InterChatMode,
 ) -> String {
     let mut md = crate::tr!(
         "# Neuron\n\
@@ -403,15 +403,27 @@ pub fn neuron_intro(
              right section): Neuron picks up the changes.\n"
         ));
     }
-    if inter_chat {
+    if inter_chat != crate::app_settings::InterChatMode::Off {
         md.push_str(&crate::tr!(
             "\n## Autres chats\n\
              Tu peux consulter les autres chats de l'utilisateur (tous agents, tous projets) avec l'outil MCP \
-             `neuron_chats` (actions list, read, search) : utile pour reprendre un travail fait ailleurs. Lecture seule.\n",
+             `neuron_chats` (actions list, read, search) : utile pour reprendre un travail fait ailleurs.",
             "\n## Other chats\n\
              You can look up the user's other chats (all agents, all projects) with the MCP tool `neuron_chats` \
-             (actions list, read, search): useful to pick up work done elsewhere. Read only.\n"
+             (actions list, read, search): useful to pick up work done elsewhere."
         ));
+        if inter_chat == crate::app_settings::InterChatMode::Send {
+            md.push_str(&crate::tr!(
+                " Avec `neuron_chats_send` (actions send, start, wait), tu peux envoyer un message à un autre chat, \
+                 en démarrer un et attendre sa réponse ; l'utilisateur approuve chaque envoi ; ne l'utilise que \
+                 quand l'utilisateur demande de déléguer ou que cela aide clairement.\n",
+                " With `neuron_chats_send` (actions send, start, wait), you can message another chat, start one \
+                 and wait for its answer; the user approves each send; use it only when the user asks for delegation \
+                 or it clearly helps.\n"
+            ));
+        } else {
+            md.push_str(&crate::tr!(" Lecture seule.\n", " Read only.\n"));
+        }
     }
     if let Some(root) = project {
         let root = root.display();
@@ -518,11 +530,19 @@ mod tests {
     }
 
     #[test]
-    fn neuron_intro_mentions_chats_only_when_enabled() {
-        let with = neuron_intro(None, None, None, true);
-        assert!(with.contains("neuron_chats"));
-        assert!(with.contains("Lecture seule"));
-        let without = neuron_intro(None, None, None, false);
-        assert!(!without.contains("neuron_chats"));
+    fn neuron_intro_mentions_chats_per_mode() {
+        use crate::app_settings::InterChatMode;
+        let read = neuron_intro(None, None, None, InterChatMode::Read);
+        assert!(read.contains("neuron_chats"));
+        assert!(read.contains("Lecture seule"));
+        assert!(!read.contains("neuron_chats_send"));
+
+        let send = neuron_intro(None, None, None, InterChatMode::Send);
+        assert!(send.contains("neuron_chats"));
+        assert!(send.contains("neuron_chats_send"));
+        assert!(!send.contains("Lecture seule"));
+
+        let off = neuron_intro(None, None, None, InterChatMode::Off);
+        assert!(!off.contains("neuron_chats"));
     }
 }

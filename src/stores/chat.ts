@@ -78,12 +78,13 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
             ts,
             // The sender's own copies: for a chat of another device, the event lists that device's paths.
             attachments: it.attachments,
+            from: event.from ?? null,
           });
         }
       }
       return [
         ...endStreaming(items),
-        { kind: "user", id: event.messageId, text: event.text, ts, attachments: event.attachments },
+        { kind: "user", id: event.messageId, text: event.text, ts, attachments: event.attachments, from: event.from ?? null },
       ];
     }
     case "MessageDelta": {
@@ -257,7 +258,7 @@ export const useChat = create<ChatState>((set, get) => {
       if (!trimmed && attachments.length === 0) return false;
       patch(threadId, (t) => ({
         ...t,
-        items: [...t.items, { kind: "user", id: localId("user"), text: trimmed, ts: Date.now(), attachments }],
+        items: [...t.items, { kind: "user", id: localId("user"), text: trimmed, ts: Date.now(), attachments, from: null }],
       }));
       try {
         await ipc.sendMessage(threadId, trimmed, attachments);

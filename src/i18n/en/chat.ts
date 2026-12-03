@@ -192,9 +192,10 @@ const chat: Translation<typeof fr> = {
   // CommandOutput
   commandResult: "command output",
   percent: "{n}%",
-  // UserMessage (« Used the /usage command »)
+  // UserMessage (« Used the /usage command », « Sent by … »)
   commandUsedPrefix: "Used the",
   commandUsedSuffix: "command",
+  sentByPrefix: "Sent by",
 
   // ChatSettingsBar
   permissions: "Permissions",

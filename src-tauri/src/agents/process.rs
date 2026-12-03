@@ -87,10 +87,12 @@ pub enum Delivery {
 }
 
 /// Spawn a long-lived NDJSON agent process and wire its stdin/stdout to a [`SessionHandle`].
+/// `extra_env` sets per-process environment variables (without overriding values already set by the user).
 pub fn spawn_stream_session<E, P>(
     binary: &str,
     args: &[String],
     cwd: &Path,
+    extra_env: &[(&str, &str)],
     thread_id: String,
     encode: E,
     mut parse: P,
@@ -106,7 +108,13 @@ where
             cwd.display()
         )));
     }
-    let mut child: Child = command(binary, args, cwd)
+    let mut cmd = command(binary, args, cwd);
+    for (key, value) in extra_env {
+        if std::env::var_os(key).is_none() {
+            cmd.env(key, value);
+        }
+    }
+    let mut child: Child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

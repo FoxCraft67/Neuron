@@ -113,6 +113,18 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Val
             let refresh: Option<bool> = arg(&args, "refresh")?;
             json(crate::agents::access::list(refresh.unwrap_or(false)).await)
         }
+        "chats_send" => {
+            let input: crate::interchat::ChatsSendInput = serde_json::from_value(args)?;
+            json(crate::interchat::chats_send(state, input).await?)
+        }
+        "chats_start" => {
+            let input: crate::interchat::ChatsStartInput = serde_json::from_value(args)?;
+            json(crate::interchat::chats_start(state, input).await?)
+        }
+        "chats_wait" => {
+            let input: crate::interchat::ChatsWaitInput = serde_json::from_value(args)?;
+            json(crate::interchat::chats_wait(state, input).await?)
+        }
         _ => Err(AppError::Invalid(crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
     }
 }
@@ -393,6 +405,17 @@ mod tests {
             let err = request(&dir, "send_message", json!({})).await.unwrap_err();
             assert!(err.to_string().contains("send_message"));
             assert!(request(&dir, "remote_set_level", json!({})).await.is_err());
+
+            // Inter-chat control methods are whitelisted (and refused when mode != Send, not "unknown method").
+            for method in ["chats_send", "chats_start", "chats_wait"] {
+                let args = match method {
+                    "chats_send" => json!({ "threadId": "t1", "text": "hello" }),
+                    "chats_start" => json!({ "agent": "claude_code", "prompt": "hello" }),
+                    _ => json!({ "threadId": "t1", "timeoutSec": 1 }),
+                };
+                let err = request(&dir, method, args).await.unwrap_err().to_string();
+                assert!(!err.contains("inconnue") && !err.contains("unknown method"), "{method}: {err}");
+            }
 
             request(&dir, "shutdown", Value::Null).await.unwrap();
             for _ in 0..50 {

@@ -63,6 +63,7 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
         ]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.args=[{list}]")]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.default_tools_approval_mode='approve'")]);
+        args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec=660")]);
     }
     if let Some(remote_mcp) = &spec.remote_mcp {
         use crate::remote::mcp::{READ_ONLY_TOOLS, SERVER_NAME};
@@ -279,6 +280,7 @@ mod tests {
             resume: None,
             append_system_prompt: None,
             mcp: None,
+            inter_chat_auto_send: false,
             remote_mcp: None,
             attachments_dir: None,
             generic: None,
@@ -337,5 +339,11 @@ mod tests {
         let plan_args = turn_args(&remote_plan, None, &"hello".into()).join(" ");
         assert!(plan_args.contains("mcp_servers.neuron_remote.tools.remote_read.approval_mode='approve'"));
         assert!(!plan_args.contains("mcp_servers.neuron_remote.default_tools_approval_mode='approve'"));
+
+        let mut with_mcp = spec("manual");
+        let paths = crate::memory::MemoryPaths { db_path: PathBuf::from("a.db"), file_path: PathBuf::from("m.md") };
+        with_mcp.mcp = Some(crate::memory::mcp::McpLaunch::new(PathBuf::from("neuron"), &paths, "codex", None, None));
+        let mcp_args = turn_args(&with_mcp, None, &"hello".into()).join(" ");
+        assert!(mcp_args.contains("mcp_servers.neuron.tool_timeout_sec=660"));
     }
 }

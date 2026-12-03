@@ -2,6 +2,7 @@
 import type { AccessIssue } from "./AccessIssue";
 import type { Attachment } from "./Attachment";
 import type { FileChange } from "./FileChange";
+import type { InterChatOrigin } from "./InterChatOrigin";
 import type { PermissionState } from "./PermissionState";
 import type { TokenUsage } from "./TokenUsage";
 import type { ToolStatus } from "./ToolStatus";
@@ -10,7 +11,7 @@ import type { JsonValue } from "./serde_json/JsonValue";
 /**
  * One entry of a thread timeline.
  */
-export type ChatItem = { "kind": "user", id: string, text: string, ts: number, attachments: Array<Attachment>, } | { "kind": "text", id: string, text: string, streaming: boolean, } | { "kind": "thinking", id: string, text: string, streaming: boolean, } | { "kind": "tool", id: string, name: string, input: JsonValue, activity: string | null, status: ToolStatus, output: string | null, startedAt: number, endedAt: number | null, 
+export type ChatItem = { "kind": "user", id: string, text: string, ts: number, attachments: Array<Attachment>, from: InterChatOrigin | null, } | { "kind": "text", id: string, text: string, streaming: boolean, } | { "kind": "thinking", id: string, text: string, streaming: boolean, } | { "kind": "tool", id: string, name: string, input: JsonValue, activity: string | null, status: ToolStatus, output: string | null, startedAt: number, endedAt: number | null, 
 /**
  * Files the call modified, with their diff (edit tools only).
  */

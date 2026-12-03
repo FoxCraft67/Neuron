@@ -105,11 +105,14 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
     }
     let mut allow: Vec<String> = Vec::new();
     if let Some(mcp) = &spec.mcp {
-        use crate::memory::mcp::{SERVER_NAME, TOOL_NAMES};
+        use crate::memory::mcp::{CHATS_SEND_TOOL, SERVER_NAME, TOOL_NAMES};
         // agy has no per-session CLI flag for global MCP servers: the memory server is registered once
         // (`agy mcp add`), and here we pre-approve its tools for this session.
         let _ = &mcp.command;
         allow.extend(TOOL_NAMES.iter().map(|t| format!("mcp({SERVER_NAME}/{t})")));
+        if spec.inter_chat_auto_send {
+            allow.push(format!("mcp({SERVER_NAME}/{CHATS_SEND_TOOL})"));
+        }
     }
     if spec.remote_mcp.is_some() {
         use crate::remote::mcp::{ALL_TOOLS, READ_ONLY_TOOLS, SERVER_NAME};
@@ -153,9 +156,15 @@ impl AgentAdapter for AntigravityAdapter {
             stage_remote_plugin(&spec.cwd, remote_mcp)?;
         }
         let mut parser = AntigravityParser::new(uuid::Uuid::new_v4().simple().to_string());
-        spawn_stream_session(&self.binary, &build_args(spec), &spec.cwd, spec.thread_id.clone(), encode, move |line| {
-            parser.feed(line)
-        })
+        spawn_stream_session(
+            &self.binary,
+            &build_args(spec),
+            &spec.cwd,
+            &[],
+            spec.thread_id.clone(),
+            encode,
+            move |line| parser.feed(line),
+        )
     }
 }
 
@@ -175,6 +184,7 @@ mod tests {
             resume: Some("conv-1".into()),
             append_system_prompt: None,
             mcp: None,
+            inter_chat_auto_send: false,
             remote_mcp: None,
             attachments_dir: Some(PathBuf::from(r"C:\Users\alice\AppData\Roaming\dev.neuron.app\attachments")),
             generic: None,
@@ -208,6 +218,7 @@ mod tests {
             resume: None,
             append_system_prompt: None,
             mcp: None,
+            inter_chat_auto_send: false,
             remote_mcp: Some(remote.clone()),
             attachments_dir: None,
             generic: None,
@@ -235,5 +246,32 @@ mod tests {
         assert!(tmp.join(".agents/plugins/neuron/plugin.json").is_file());
         assert!(tmp.join(".agents/plugins/neuron/rules/AGENTS.md").is_file());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chats_send_preapproved_only_when_auto_send_enabled() {
+        let paths = crate::memory::MemoryPaths { db_path: PathBuf::from("a.db"), file_path: PathBuf::from("m.md") };
+        let mcp = crate::memory::mcp::McpLaunch::new(PathBuf::from("neuron"), &paths, "antigravity", None, None);
+        let mut spec = SessionSpec {
+            thread_id: "t".into(),
+            cwd: PathBuf::from("."),
+            model: None,
+            effort: None,
+            permission_mode: "manual".into(),
+            resume: None,
+            append_system_prompt: None,
+            mcp: Some(mcp),
+            inter_chat_auto_send: false,
+            remote_mcp: None,
+            attachments_dir: None,
+            generic: None,
+        };
+        let without = build_args(&spec).join(" ");
+        assert!(without.contains("mcp(neuron/neuron_chats)"));
+        assert!(!without.contains("mcp(neuron/neuron_chats_send)"));
+
+        spec.inter_chat_auto_send = true;
+        let with = build_args(&spec).join(" ");
+        assert!(with.contains("mcp(neuron/neuron_chats_send)"));
     }
 }

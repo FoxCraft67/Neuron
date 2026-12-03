@@ -17,6 +17,8 @@ use parser::ClaudeParser;
 
 /// Reasoning effort levels accepted by `claude --effort`.
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Per-process env for Claude Code: raise MCP tool timeout to 660 s so `neuron_chats_send` wait (max 600 s) fits.
+pub const EXTRA_ENV: &[(&str, &str)] = &[("MCP_TOOL_TIMEOUT", "660000")];
 
 pub struct ClaudeCodeAdapter {
     /// Executable name or path (default `claude`, resolved through PATH).
@@ -188,6 +190,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
             &self.binary,
             &build_args(spec),
             &spec.cwd,
+            EXTRA_ENV,
             spec.thread_id.clone(),
             |command| encode_command(command).map_or(Delivery::Ignore, Delivery::Line),
             move |line| parser.feed(line),
@@ -228,6 +231,7 @@ mod tests {
             resume: Some("abc".into()),
             append_system_prompt: None,
             mcp: None,
+            inter_chat_auto_send: false,
             remote_mcp: None,
             attachments_dir: None,
             generic: None,
@@ -323,5 +327,16 @@ mod tests {
         s.permission_mode = "bypassPermissions".into();
         let bypass = build_args(&s).join(" ");
         assert!(bypass.contains("mcp__neuron_remote__remote_run"));
+    }
+
+    #[test]
+    fn memory_mcp_never_preapproves_chats_send() {
+        let mut s = spec();
+        let paths = crate::memory::MemoryPaths { db_path: PathBuf::from("a.db"), file_path: PathBuf::from("m.md") };
+        s.mcp = Some(crate::memory::mcp::McpLaunch::new(PathBuf::from("neuron"), &paths, "claude_code", None, None));
+        s.inter_chat_auto_send = true;
+        let joined = build_args(&s).join(" ");
+        assert!(joined.contains("mcp__neuron__neuron_chats"));
+        assert!(!joined.contains("mcp__neuron__neuron_chats_send"));
     }
 }

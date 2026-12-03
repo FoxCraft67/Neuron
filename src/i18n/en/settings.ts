@@ -124,6 +124,7 @@ const settings: Translation<typeof fr> = {
   toolMemory: "Reads, searches, saves, fixes or removes memories.",
   toolContext: "Reads or updates the chat project's .neuron/context.md.",
   toolChats: "List, read and search your other chats.",
+  toolChatsSend: "Send a message to another chat, start a new one and wait for its answer.",
   copyCommandFailed: "Couldn't copy the command",
   mcpTitle: "Agents & MCP",
   mcpDescription:
@@ -132,6 +133,25 @@ const settings: Translation<typeof fr> = {
   mcpTools: "Exposed tools",
   mcpServerCommand: "Server command",
   copyCommand: "Copy command",
+
+  // InterChatCard
+  interChatTitle: "Between chats",
+  interChatDescription:
+    "Control whether an agent can read your other chats, message them or start a new chat.",
+  interChatModeLabel: "Access to other chats",
+  interChatModeDescription: "In “Read and send” mode, Claude Code asks for your approval on each send.",
+  interChatModeOff: "Disabled",
+  interChatModeRead: "Read only",
+  interChatModeSend: "Read and send",
+  interChatScopeLabel: "Visible chats",
+  interChatScopeDescription: "Limit which chats an agent can list, read or message.",
+  interChatScopeAll: "All chats",
+  interChatScopeProject: "Agent's project only",
+  interChatAutoSendCli: "Codex and Antigravity can send without asking",
+  interChatAutoSendCliDesc: "Expose the send tool to agents that cannot ask for approval in Neuron.",
+  interChatAutoSendCliWarning:
+    "Warning: Codex and Antigravity won't ask for confirmation before messaging or starting another chat.",
+  interChatRestartNote: "Changes apply to new or restarted chats.",
 
   // AgyMemoryLine
   agyConnected: "Antigravity connected to memory",

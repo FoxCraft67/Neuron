@@ -3,6 +3,7 @@ import type { AccessIssue } from "./AccessIssue";
 import type { Attachment } from "./Attachment";
 import type { DeltaChannel } from "./DeltaChannel";
 import type { FileChange } from "./FileChange";
+import type { InterChatOrigin } from "./InterChatOrigin";
 import type { SubagentSource } from "./SubagentSource";
 import type { SubagentStatus } from "./SubagentStatus";
 import type { ThreadStatus } from "./ThreadStatus";
@@ -14,7 +15,7 @@ import type { JsonValue } from "./serde_json/JsonValue";
 /**
  * Normalized event produced by any agent adapter.
  */
-export type AgentEvent = { "kind": "UserMessage", messageId: string, text: string, attachments: Array<Attachment>, } | { "kind": "MessageDelta", messageId: string, channel: DeltaChannel, text: string, } | { "kind": "MessageCompleted", messageId: string, } | { "kind": "CommandOutput", messageId: string, name: string, text: string, } | { "kind": "ToolCallStart", toolCallId: string, name: string, input: JsonValue, activity: string | null, 
+export type AgentEvent = { "kind": "UserMessage", messageId: string, text: string, attachments: Array<Attachment>, from: InterChatOrigin | null, } | { "kind": "MessageDelta", messageId: string, channel: DeltaChannel, text: string, } | { "kind": "MessageCompleted", messageId: string, } | { "kind": "CommandOutput", messageId: string, name: string, text: string, } | { "kind": "ToolCallStart", toolCallId: string, name: string, input: JsonValue, activity: string | null, 
 /**
  * Set when a sub-agent made this call: the id of the tool call that launched the sub-agent.
  */

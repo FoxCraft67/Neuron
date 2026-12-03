@@ -219,11 +219,7 @@ impl AgentRegistry {
         if runtime.agent == AgentKind::Generic {
             return None;
         }
-        let inter_chat = db
-            .call(|c| crate::app_settings::load(c))
-            .await
-            .map(|s| s.inter_chat.mode != crate::app_settings::InterChatMode::Off)
-            .unwrap_or(true);
+        let inter_chat = db.call(|c| crate::app_settings::load(c)).await.map(|s| s.inter_chat.mode).unwrap_or_default();
         let memory_file = self.mcp.as_ref().map(|(_, paths)| paths.file_path.as_path());
         Some(crate::context::neuron_intro(
             memory_file,
@@ -303,6 +299,7 @@ impl AgentRegistry {
         thread_id: &str,
         text: &str,
         attachments: Vec<crate::attachments::Attachment>,
+        origin: Option<chat::InterChatOrigin>,
     ) -> AppResult<()> {
         let db = &state.db;
         let sink = state.events.as_ref();
@@ -330,13 +327,25 @@ impl AgentRegistry {
         let first_message = {
             let (id, mid, t, project) =
                 (thread_id.to_string(), message_id.clone(), text.clone(), runtime.project_id.clone());
-            let meta = (!attachments.is_empty()).then(|| json!({ "attachments": attachments }));
+            let mut meta_obj = serde_json::Map::new();
+            if !attachments.is_empty() {
+                if let Ok(val) = serde_json::to_value(&attachments) {
+                    meta_obj.insert("attachments".into(), val);
+                }
+            }
+            if let Some(ref from) = origin {
+                if let Ok(val) = serde_json::to_value(from) {
+                    meta_obj.insert("interChat".into(), val);
+                }
+            }
+            let meta = (!meta_obj.is_empty()).then_some(Value::Object(meta_obj));
+            let record_in_history = origin.is_none();
             let first_name = attachments.first().map(|a| a.name.clone());
             db.call(move |c| {
                 let now = now_ms();
                 let first = threads::user_message_count(c, &id)? == 0;
                 chat::insert_message(c, &mid, &id, "user", &t, meta.as_ref(), now)?;
-                if !t.is_empty() {
+                if !t.is_empty() && record_in_history {
                     chat::record_prompt(c, project.as_deref(), &t, now)?;
                 }
                 let title = match (&t, first_name) {
@@ -354,7 +363,7 @@ impl AgentRegistry {
         emit(
             sink,
             thread_id,
-            AgentEvent::UserMessage { message_id, text: text.clone(), attachments: attachments.clone() },
+            AgentEvent::UserMessage { message_id, text: text.clone(), attachments: attachments.clone(), from: origin },
         );
         if let Some(name) = local {
             if track_status {
@@ -481,13 +490,16 @@ impl AgentRegistry {
         } else {
             None
         };
+        let app_settings = state.db.call(|c| crate::app_settings::load(c)).await?;
         // Generic CLIs: the chat's model is the profile id, resolved from Paramètres at each spawn.
         let generic = if runtime.agent == AgentKind::Generic {
             let wanted = runtime.model.clone().unwrap_or_default();
-            state.db.call(|c| crate::app_settings::load(c)).await?.generic_clis.into_iter().find(|p| p.id == wanted)
+            app_settings.generic_clis.into_iter().find(|p| p.id == wanted)
         } else {
             None
         };
+        let inter_chat_auto_send = app_settings.inter_chat.mode == crate::app_settings::InterChatMode::Send
+            && app_settings.inter_chat.auto_send_cli;
 
         let spec = SessionSpec {
             thread_id: runtime.id.clone(),
@@ -519,6 +531,7 @@ impl AgentRegistry {
                     )
                 })
                 .filter(|_| runtime.agent != AgentKind::Generic),
+            inter_chat_auto_send,
             remote_mcp,
             attachments_dir: Some(crate::attachments::root(&state.paths.data_dir)),
             generic,

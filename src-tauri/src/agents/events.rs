@@ -152,7 +152,13 @@ impl TokenUsage {
 #[ts(export)]
 pub enum AgentEvent {
     /// A user message was persisted on this chat (keeps other open windows and paired devices in sync).
-    UserMessage { message_id: String, text: String, attachments: Vec<crate::attachments::Attachment> },
+    UserMessage {
+        message_id: String,
+        text: String,
+        attachments: Vec<crate::attachments::Attachment>,
+        #[serde(default)]
+        from: Option<crate::db::chat::InterChatOrigin>,
+    },
     /// Incremental assistant text (or thinking) for a message.
     MessageDelta { message_id: String, channel: DeltaChannel, text: String },
     /// A text/thinking item finished streaming (its full text is persisted).

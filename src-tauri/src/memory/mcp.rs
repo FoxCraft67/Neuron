@@ -10,6 +10,8 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -17,19 +19,24 @@ use serde_json::{Value, json};
 use super::{Memory, MemoryCategory, MemoryPaths, export, import_if_changed};
 use crate::agents::events::{AgentKind, ThreadStatus};
 use crate::agents::summary;
-use crate::app_settings::{InterChatMode, InterChatScope};
+use crate::app_settings::{InterChatMode, InterChatScope, InterChatSettings};
 use crate::db::{Db, chat, memories, projects, threads};
 use crate::error::{AppError, AppResult};
+use crate::interchat::{
+    ChatsSendReply, ChatsStartReply, ChatsWaitReply, DEFAULT_WAIT_TIMEOUT_SEC, MAX_WAIT_TIMEOUT_SEC,
+};
 use crate::util::now_ms;
 
 /// Name under which agents see the server (tools appear as `mcp__neuron__…` in Claude Code).
 pub const SERVER_NAME: &str = "neuron";
-/// Every tool (pre-approved for the agents Neuron launches). Grouped tools with an `action` rather than one per
-/// operation: their definitions sit in every request of every chat.
+/// Every pre-approved tool for the agents Neuron launches. Grouped tools with an `action` rather than one per
+/// operation: their definitions sit in every request of every chat. `CHATS_SEND_TOOL` is deliberately excluded
+/// so Claude Code asks the user for approval before sending messages to another chat.
 pub const TOOL_NAMES: [&str; 3] = [MEMORY_TOOL, CONTEXT_TOOL, CHATS_TOOL];
 pub const MEMORY_TOOL: &str = "neuron_memory";
 pub const CONTEXT_TOOL: &str = "neuron_project_context";
 pub const CHATS_TOOL: &str = "neuron_chats";
+pub const CHATS_SEND_TOOL: &str = "neuron_chats_send";
 const FLAG: &str = "--mcp-memory";
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 /// Short ids shown to agents (UUID prefix, resolved back when unique).
@@ -167,11 +174,10 @@ pub fn handle(db: &Db, server: &Server, message: &Value) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let with_chats = db
-                .blocking(|c| crate::app_settings::load(c))
-                .map(|s| s.inter_chat.mode != InterChatMode::Off)
-                .unwrap_or(true);
-            Ok(json!({ "tools": tool_definitions(server.project.is_some(), with_chats) }))
+            let inter_chat = db.blocking(|c| crate::app_settings::load(c)).map(|s| s.inter_chat).unwrap_or_default();
+            let with_chats = inter_chat.mode != InterChatMode::Off;
+            let with_chats_send = allows_chats_send(&inter_chat, &server.agent);
+            Ok(json!({ "tools": tool_definitions(server.project.is_some(), with_chats, with_chats_send) }))
         }
         "tools/call" => Ok(call_tool(db, server, &params)),
         _ => Err((-32601, crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
@@ -182,8 +188,14 @@ pub fn handle(db: &Db, server: &Server, message: &Value) -> Option<Value> {
     })
 }
 
-/// Tool list; the project tool only when the server knows the project, and the chats tool when inter-chat is enabled.
-pub fn tool_definitions(with_project: bool, with_chats: bool) -> Value {
+/// Whether `neuron_chats_send` is exposed to `agent` under `inter_chat` settings.
+fn allows_chats_send(inter_chat: &InterChatSettings, agent: &str) -> bool {
+    inter_chat.mode == InterChatMode::Send && (agent == AgentKind::ClaudeCode.as_str() || inter_chat.auto_send_cli)
+}
+
+/// Tool list; the project tool only when the server knows the project, `neuron_chats` when inter-chat is enabled,
+/// and `neuron_chats_send` when sending is allowed for this agent.
+pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: bool) -> Value {
     let categories: Vec<&str> = MemoryCategory::ALL.iter().map(|c| c.as_db()).collect();
     let mut tools = vec![json!({
         "name": MEMORY_TOOL,
@@ -255,6 +267,36 @@ pub fn tool_definitions(with_project: bool, with_chats: bool) -> Value {
             },
         }));
     }
+    if with_chats_send {
+        tools.push(json!({
+            "name": CHATS_SEND_TOOL,
+            "description": crate::i18n::pick(
+                "Envoie un message à un autre chat Neuron, en démarre un nouveau ou attend sa réponse. \
+                 action : send (id + text : envoie un message et rend la main aussitôt), \
+                 start (agent + prompt, optionnels project, title, model : crée un chat et lance le prompt), \
+                 wait (id, optionnel timeoutSec par défaut 120, max 600 : attend la fin du tour et renvoie statut, résumé et dernière réponse).",
+                "Sends a message to another Neuron chat, starts a new one or waits for its answer. \
+                 action: send (id + text: posts a message and returns right away), \
+                 start (agent + prompt, optional project, title, model: creates a chat and sends the prompt), \
+                 wait (id, optional timeoutSec default 120, max 600: blocks until the turn ends and returns status, summary and last answer).",
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["send", "start", "wait"] },
+                    "id": { "type": "string" },
+                    "text": { "type": "string" },
+                    "agent": { "type": "string", "enum": ["claude_code", "antigravity", "codex", "generic"] },
+                    "prompt": { "type": "string" },
+                    "project": { "type": "string" },
+                    "title": { "type": "string" },
+                    "model": { "type": "string" },
+                    "timeoutSec": { "type": "integer" },
+                },
+                "required": ["action"],
+            },
+        }));
+    }
     Value::Array(tools)
 }
 
@@ -272,6 +314,9 @@ fn operation(name: &str, args: &Value) -> Option<&'static str> {
         (CHATS_TOOL, "list") => "chats_list",
         (CHATS_TOOL, "read") => "chats_read",
         (CHATS_TOOL, "search") => "chats_search",
+        (CHATS_SEND_TOOL, "send") => "chats_send",
+        (CHATS_SEND_TOOL, "start") => "chats_start",
+        (CHATS_SEND_TOOL, "wait") => "chats_wait",
         _ => return None,
     })
 }
@@ -330,6 +375,12 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     };
     if op.starts_with("context_") {
         return match project_tool(server.project.as_deref(), op, &args) {
+            Ok(text) => text_result(text, false),
+            Err(err) => text_result(format!("Erreur : {err}"), true),
+        };
+    }
+    if matches!(op, "chats_send" | "chats_start" | "chats_wait") {
+        return match chats_send_tool(db, server, op, &args) {
             Ok(text) => text_result(text, false),
             Err(err) => text_result(format!("Erreur : {err}"), true),
         };
@@ -866,6 +917,209 @@ fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult
     Ok(lines.join("\n"))
 }
 
+fn control_rt() -> AppResult<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RT
+        .get_or_init(|| tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()))
+    {
+        Ok(rt) => Ok(rt),
+        Err(err) => Err(AppError::Other(err.clone())),
+    }
+}
+
+fn relay_control(data_dir: &Path, method: &str, payload: Value, timeout: Duration) -> AppResult<Value> {
+    let rt = control_rt()?;
+    match rt.block_on(crate::control::request_with_timeout(data_dir, method, payload, timeout)) {
+        Ok(val) => Ok(val),
+        Err(AppError::NotRunning) => Err(AppError::Other(crate::tr!(
+            "Neuron n'est pas en cours d'exécution : impossible d'envoyer un message ou d'attendre un autre chat.",
+            "Neuron is not running: cannot send a message or wait for another chat."
+        ))),
+        Err(err) => Err(err),
+    }
+}
+
+fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<String> {
+    let data_dir = server
+        .paths
+        .db_path
+        .parent()
+        .ok_or_else(|| AppError::Other(crate::tr!("dossier de données introuvable", "data directory not found")))?;
+    let caller_agent = AgentKind::ALL.into_iter().find(|k| k.as_str() == server.agent);
+
+    let (method, payload, timeout) = {
+        let project = server.project.clone();
+        let calling_thread = server.thread.clone();
+        let agent_name = server.agent.clone();
+        let op = op.to_string();
+        let args = args.clone();
+        db.blocking(move |c| {
+            let settings = crate::app_settings::load(c)?;
+            if settings.inter_chat.mode != InterChatMode::Send {
+                return Err(AppError::Invalid(crate::tr!(
+                    "l'envoi entre chats est désactivé dans les paramètres de Neuron",
+                    "inter-chat sending is disabled in Neuron's settings"
+                )));
+            }
+            if !allows_chats_send(&settings.inter_chat, &agent_name) {
+                return Err(AppError::Invalid(crate::tr!(
+                    "l'envoi entre chats sans confirmation est désactivé pour cet agent dans les paramètres de Neuron",
+                    "auto-send between chats is disabled for this agent in Neuron's settings"
+                )));
+            }
+            let scope = resolve_scope(c, settings.inter_chat.scope, project.as_deref())?;
+            match op.as_str() {
+                "chats_send" => {
+                    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let id = resolve_thread_id(c, raw_id, &scope)?;
+                    let text = args.get("text").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                    if text.is_empty() {
+                        return Err(AppError::Invalid(crate::tr!("text manquant", "missing text")));
+                    }
+                    Ok((
+                        "chats_send",
+                        json!({
+                            "callerThreadId": calling_thread,
+                            "callerAgent": caller_agent,
+                            "threadId": id,
+                            "text": text,
+                        }),
+                        Duration::from_secs(60),
+                    ))
+                }
+                "chats_start" => {
+                    let raw_agent = args.get("agent").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                    if raw_agent.is_empty() {
+                        return Err(AppError::Invalid(crate::tr!("agent manquant", "missing agent")));
+                    }
+                    let target_agent =
+                        AgentKind::ALL.into_iter().find(|k| k.as_str() == raw_agent).ok_or_else(|| {
+                            AppError::Invalid(crate::tr!("agent inconnu : {raw_agent}", "unknown agent: {raw_agent}"))
+                        })?;
+                    let prompt = args.get("prompt").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                    if prompt.is_empty() {
+                        return Err(AppError::Invalid(crate::tr!("prompt manquant", "missing prompt")));
+                    }
+                    let project_id: Option<String> = if let Some(raw_proj) =
+                        args.get("project").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        let pid = resolve_project_filter(c, raw_proj)?.ok_or_else(|| {
+                            AppError::NotFound(crate::tr!(
+                                "projet introuvable : {raw_proj}",
+                                "project not found: {raw_proj}"
+                            ))
+                        })?;
+                        if !scope.allows(Some(&pid)) {
+                            return Err(AppError::NotFound(crate::tr!(
+                                "projet introuvable : {raw_proj}",
+                                "project not found: {raw_proj}"
+                            )));
+                        }
+                        Some(pid)
+                    } else if let Some(tid) = calling_thread.as_deref() {
+                        match threads::get(c, tid)?.and_then(|t| t.project_id) {
+                            Some(pid) => Some(pid),
+                            None => match project.as_deref() {
+                                Some(path) => projects::id_by_path(c, path)?,
+                                None => None,
+                            },
+                        }
+                    } else if let Some(path) = project.as_deref() {
+                        projects::id_by_path(c, path)?
+                    } else {
+                        None
+                    };
+                    let title = args.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    let model = args.get("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    Ok((
+                        "chats_start",
+                        json!({
+                            "callerThreadId": calling_thread,
+                            "callerAgent": caller_agent,
+                            "agent": target_agent,
+                            "prompt": prompt,
+                            "projectId": project_id,
+                            "title": title,
+                            "model": model,
+                        }),
+                        Duration::from_secs(60),
+                    ))
+                }
+                "chats_wait" => {
+                    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let id = resolve_thread_id(c, raw_id, &scope)?;
+                    let timeout_sec = args
+                        .get("timeoutSec")
+                        .or_else(|| args.get("timeout_sec"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+                        .clamp(1, MAX_WAIT_TIMEOUT_SEC);
+                    Ok((
+                        "chats_wait",
+                        json!({ "threadId": id, "timeoutSec": timeout_sec }),
+                        Duration::from_secs(timeout_sec + 30),
+                    ))
+                }
+                other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
+            }
+        })?
+    };
+
+    let response = relay_control(data_dir, method, payload, timeout)?;
+    match method {
+        "chats_send" => {
+            let reply: ChatsSendReply = serde_json::from_value(response)?;
+            let sid = short(&reply.thread_id);
+            let title = display_title(&reply.title);
+            Ok(crate::tr!(
+                "Message envoyé dans [{sid}] {title}.\n\
+                 Utilise neuron_chats_send (action: \"wait\", id: \"{sid}\") pour attendre sa réponse.",
+                "Message sent to [{sid}] {title}.\n\
+                 Use neuron_chats_send (action: \"wait\", id: \"{sid}\") to wait for its answer."
+            ))
+        }
+        "chats_start" => {
+            let reply: ChatsStartReply = serde_json::from_value(response)?;
+            let sid = short(&reply.thread_id);
+            let title = display_title(&reply.title);
+            let agent = agent_label(reply.agent);
+            Ok(crate::tr!(
+                "Chat démarré : [{sid}] {title} ({agent}).\n\
+                 Utilise neuron_chats_send (action: \"wait\", id: \"{sid}\") pour attendre sa réponse.",
+                "Chat started: [{sid}] {title} ({agent}).\n\
+                 Use neuron_chats_send (action: \"wait\", id: \"{sid}\") to wait for its answer."
+            ))
+        }
+        "chats_wait" => {
+            let reply: ChatsWaitReply = serde_json::from_value(response)?;
+            let sid = short(&reply.thread_id);
+            let title = display_title(&reply.title);
+            let state = if reply.timed_out {
+                let current = status_label(reply.status);
+                crate::tr!("toujours en cours ({current})", "still running ({current})")
+            } else if reply.awaiting_approval {
+                crate::tr!(
+                    "en attente de l'approbation de l'utilisateur dans ce chat",
+                    "waiting for the user's approval in that chat"
+                )
+            } else {
+                status_label(reply.status).to_string()
+            };
+            let mut out = vec![format!("[{sid}] {title} — {state}")];
+            if let Some(sum) = reply.summary.as_deref().filter(|s| !s.is_empty()) {
+                out.push(crate::tr!("Résumé : {sum}", "Summary: {sum}"));
+            }
+            if let Some(ans) = reply.answer.as_deref().filter(|s| !s.is_empty()) {
+                out.push(crate::tr!("\nRéponse :\n{ans}", "\nAnswer:\n{ans}"));
+            } else if reply.summary.is_none() {
+                out.push(crate::tr!("(aucune réponse pour l'instant)", "(no answer yet)"));
+            }
+            Ok(out.join("\n"))
+        }
+        other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,6 +1476,86 @@ mod tests {
         assert!(capped.starts_with("[…]"));
         assert!(capped.ends_with("TAIL"));
         assert_eq!(capped.chars().count(), MAX_CHAT_READ_CHARS);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chats_send_tool_visibility_and_not_preapproved() {
+        assert!(!TOOL_NAMES.contains(&CHATS_SEND_TOOL), "neuron_chats_send must never be pre-approved in TOOL_NAMES");
+        assert!(TOOL_NAMES.contains(&CHATS_TOOL), "neuron_chats stays pre-approved");
+
+        let dir = std::env::temp_dir().join(format!("neuron-mcp-send-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = MemoryPaths { db_path: dir.join("neuron.db"), file_path: dir.join("memory.md") };
+
+        let list_for = |mode: InterChatMode, auto_send_cli: bool, agent: &str| -> Vec<String> {
+            let db = Db::open(&paths.db_path).unwrap();
+            db.blocking(|c| {
+                let mut st = crate::app_settings::load(c)?;
+                st.inter_chat.mode = mode;
+                st.inter_chat.auto_send_cli = auto_send_cli;
+                crate::app_settings::save(c, st)?;
+                Ok(())
+            })
+            .unwrap();
+            drop(db);
+            let s = Server { paths: paths.clone(), agent: agent.into(), project: None, thread: None };
+            let replies = run(&s, &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})]);
+            replies[0]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        // Off: neither neuron_chats nor neuron_chats_send.
+        for agent in ["claude_code", "codex", "antigravity"] {
+            let tools = list_for(InterChatMode::Off, true, agent);
+            assert!(!tools.contains(&CHATS_TOOL.to_string()));
+            assert!(!tools.contains(&CHATS_SEND_TOOL.to_string()));
+        }
+
+        // Read: neuron_chats only, never neuron_chats_send.
+        for agent in ["claude_code", "codex", "antigravity"] {
+            let tools = list_for(InterChatMode::Read, true, agent);
+            assert!(tools.contains(&CHATS_TOOL.to_string()));
+            assert!(!tools.contains(&CHATS_SEND_TOOL.to_string()));
+        }
+
+        // Send + auto_send_cli=false: Claude Code gets it, Codex & Antigravity do NOT.
+        let claude = list_for(InterChatMode::Send, false, "claude_code");
+        assert!(claude.contains(&CHATS_TOOL.to_string()));
+        assert!(claude.contains(&CHATS_SEND_TOOL.to_string()));
+        for agent in ["codex", "antigravity"] {
+            let tools = list_for(InterChatMode::Send, false, agent);
+            assert!(tools.contains(&CHATS_TOOL.to_string()));
+            assert!(!tools.contains(&CHATS_SEND_TOOL.to_string()), "{agent} must not see send without autoSendCli");
+        }
+
+        // Send + auto_send_cli=true: all three agents see neuron_chats_send.
+        for agent in ["claude_code", "codex", "antigravity"] {
+            let tools = list_for(InterChatMode::Send, true, agent);
+            assert!(tools.contains(&CHATS_SEND_TOOL.to_string()), "{agent} should see send with autoSendCli");
+        }
+
+        // Calling neuron_chats_send when the app isn't running returns a clear tool error (NotRunning).
+        let db = Db::open(&paths.db_path).unwrap();
+        db.blocking(|c| {
+            c.execute(
+                "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                 VALUES ('aaaa1111-0000-0000-0000-000000000001', 'claude_code', 'T', 'done', 1, 1, '.')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let s = Server { paths: paths.clone(), agent: "claude_code".into(), project: None, thread: None };
+        let replies = run(&s, &[call(2, CHATS_SEND_TOOL, json!({"action":"send","id":"aaaa1111","text":"hi"}))]);
+        assert_eq!(replies[0]["result"]["isError"], true);
+        assert!(text(&replies[0]).contains("Neuron"), "{}", text(&replies[0]));
 
         let _ = std::fs::remove_dir_all(dir);
     }

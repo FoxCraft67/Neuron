@@ -2,12 +2,23 @@
 //! rebuilt in order; the same [`ChatItem`] shape is used for history and for live updates on the frontend.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
 use crate::agents::events::{AgentKind, TokenUsage};
 use crate::error::AppResult;
+
+/// Origin of a user message posted from another Neuron chat (`neuron_chats_send`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InterChatOrigin {
+    pub from_thread_id: String,
+    pub from_title: String,
+    pub from_agent: AgentKind,
+    pub depth: u32,
+}
 
 /// One full-text search match inside a chat message (`messages_fts`).
 ///
@@ -75,6 +86,7 @@ pub enum ChatItem {
         #[ts(type = "number")]
         ts: i64,
         attachments: Vec<crate::attachments::Attachment>,
+        from: Option<InterChatOrigin>,
     },
     Text {
         id: String,
@@ -339,6 +351,10 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
                             .and_then(|m| m.get("attachments"))
                             .and_then(|a| serde_json::from_value(a.clone()).ok())
                             .unwrap_or_default(),
+                        from: meta
+                            .as_ref()
+                            .and_then(|m| m.get("interChat"))
+                            .and_then(|f| serde_json::from_value(f.clone()).ok()),
                     }
                 }
             }
@@ -422,6 +438,26 @@ pub fn record_prompt(conn: &Connection, project_id: Option<&str>, text: &str, ts
 
 pub fn message_exists(conn: &Connection, id: &str) -> AppResult<bool> {
     Ok(conn.query_row("SELECT 1 FROM messages WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some())
+}
+
+/// Id and optional inter-chat origin of the most recent user message in a thread.
+pub fn latest_user_message(conn: &Connection, thread_id: &str) -> AppResult<Option<(String, Option<InterChatOrigin>)>> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, meta_json FROM messages
+             WHERE thread_id = ?1 AND role = 'user'
+             ORDER BY seq DESC LIMIT 1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(id, meta_json)| {
+        let origin = meta_json
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|m| m.get("interChat").cloned())
+            .and_then(|v| serde_json::from_value::<InterChatOrigin>(v).ok());
+        (id, origin)
+    }))
 }
 
 /// Safely build an FTS5 MATCH query from user input:

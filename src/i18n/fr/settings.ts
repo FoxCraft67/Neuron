@@ -125,6 +125,7 @@ const settings = {
   toolMemory: "Lit, cherche, enregistre, corrige ou retire des souvenirs.",
   toolContext: "Lit ou met à jour le .neuron/context.md du projet du chat.",
   toolChats: "Lister, lire et chercher dans vos autres chats.",
+  toolChatsSend: "Envoyer un message à un autre chat, en démarrer un nouveau et attendre sa réponse.",
   copyCommandFailed: "Impossible de copier la commande",
   mcpTitle: "Agents & MCP",
   mcpDescription:
@@ -133,6 +134,25 @@ const settings = {
   mcpTools: "Outils exposés",
   mcpServerCommand: "Commande du serveur",
   copyCommand: "Copier la commande",
+
+  // InterChatCard
+  interChatTitle: "Entre chats",
+  interChatDescription:
+    "Contrôle si un agent peut consulter tes autres chats, leur envoyer un message ou démarrer un nouveau chat.",
+  interChatModeLabel: "Accès aux autres chats",
+  interChatModeDescription: "En mode « Lecture et envoi », Claude Code demande ton accord à chaque envoi.",
+  interChatModeOff: "Désactivé",
+  interChatModeRead: "Lecture seule",
+  interChatModeSend: "Lecture et envoi",
+  interChatScopeLabel: "Chats visibles",
+  interChatScopeDescription: "Limite quels chats un agent peut lister, lire ou contacter.",
+  interChatScopeAll: "Tous les chats",
+  interChatScopeProject: "Le projet de l'agent seulement",
+  interChatAutoSendCli: "Codex et Antigravity peuvent envoyer sans demander",
+  interChatAutoSendCliDesc: "Exposer l'outil d'envoi aux agents qui n'ont pas de carte d'approbation dans Neuron.",
+  interChatAutoSendCliWarning:
+    "Attention : Codex et Antigravity ne demandent pas de confirmation avant d'envoyer un message ou de démarrer un autre chat.",
+  interChatRestartNote: "Les changements s'appliquent aux nouveaux chats ou aux chats redémarrés.",
 
   // AgyMemoryLine
   agyConnected: "Antigravity connecté à la mémoire",

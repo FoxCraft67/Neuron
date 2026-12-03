@@ -371,6 +371,7 @@ pub async fn test_profile(profile: GenericCliProfile, cwd: std::path::PathBuf) -
         resume: None,
         append_system_prompt: None,
         mcp: None,
+        inter_chat_auto_send: false,
         remote_mcp: None,
         attachments_dir: None,
         generic: Some(profile.clone()),

@@ -196,9 +196,10 @@ const chat = {
   // CommandOutput
   commandResult: "résultat de la commande",
   percent: "{n} %",
-  // UserMessage (« Commande /usage utilisée »)
+  // UserMessage (« Commande /usage utilisée », « Envoyé par … »)
   commandUsedPrefix: "Commande",
   commandUsedSuffix: "utilisée",
+  sentByPrefix: "Envoyé par",
 
   // ChatSettingsBar
   permissions: "Permissions",
