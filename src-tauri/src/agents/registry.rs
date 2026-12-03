@@ -168,6 +168,11 @@ fn cli_subagent_event(tool_call_id: String, status: SubagentStatus, source: Suba
         pid: None,
         output: None,
         parent_tool_call_id: None,
+        parent_node_id: None,
+        prompt: None,
+        message_count: None,
+        started_at: None,
+        ended_at: None,
     }
 }
 
@@ -178,8 +183,13 @@ fn finish_subagents(
     entries: Vec<(String, SubagentSource)>,
     status: SubagentStatus,
 ) {
+    let now = now_ms();
     for (id, source) in entries {
-        emit(events, thread_id, cli_subagent_event(id, status, source));
+        let mut ev = cli_subagent_event(id, status, source);
+        if let AgentEvent::SubagentUpdate { ended_at, .. } = &mut ev {
+            *ended_at = Some(now);
+        }
+        emit(events, thread_id, ev);
     }
 }
 
@@ -662,6 +672,7 @@ impl AgentRegistry {
                         .call(move |c| {
                             let now = now_ms();
                             chat::close_dangling_tools(c, &tid, now)?;
+                            crate::db::subagents::close_running_for_thread(c, &tid, SubagentStatus::Failed, now)?;
                             threads::set_status(c, &tid, ThreadStatus::Cancelled, now)
                         })
                         .await;
@@ -709,6 +720,7 @@ impl AgentRegistry {
                         let now = now_ms();
                         chat::close_dangling_tools(c, &tid, now)?;
                         chat::close_background_tools(c, &tid, now)?;
+                        crate::db::subagents::close_running_for_thread(c, &tid, SubagentStatus::Failed, now)?;
                         threads::set_status(c, &tid, ThreadStatus::Cancelled, now)
                     })
                     .await;
@@ -774,8 +786,13 @@ impl AgentRegistry {
             .collect()
     }
 
-    /// Agent processes found under each session (`proc_watch`): started / ended sub-agents are emitted.
-    pub fn update_process_subagents(&self, events: &dyn EventSink, found: Vec<(String, Vec<ProcAgent>)>) {
+    /// Agent processes found under each session (`proc_watch`): started / ended sub-agents are emitted and persisted.
+    pub async fn update_process_subagents(
+        &self,
+        db: &Db,
+        events: &dyn EventSink,
+        found: Vec<(String, Vec<ProcAgent>)>,
+    ) {
         let now = Instant::now();
         let mut updates = Vec::new();
         {
@@ -786,22 +803,68 @@ impl AgentRegistry {
                 }
             }
         }
+        let ts = now_ms();
         for (thread, update) in updates {
             let event = match update {
                 TrackerUpdate::Started { id, agent, merged } => {
                     let source = if merged { SubagentSource::Command } else { SubagentSource::Process };
-                    let mut event = cli_subagent_event(id, SubagentStatus::Running, source);
-                    if let AgentEvent::SubagentUpdate { agent: a, command, pid, .. } = &mut event {
+                    let cmd_short = (!merged).then(|| shorten(&agent.command));
+                    let mut event = cli_subagent_event(id.clone(), SubagentStatus::Running, source);
+                    if let AgentEvent::SubagentUpdate { agent: a, command, pid, started_at, message_count, .. } =
+                        &mut event
+                    {
                         *a = Some(agent.key.to_string());
                         *pid = Some(agent.pid);
                         // A merged sub-agent keeps the command the agent wrote (more readable).
                         if !merged {
-                            *command = Some(shorten(&agent.command));
+                            *command = cmd_short.clone();
+                            *started_at = Some(ts);
+                            *message_count = Some(1);
+                        }
+                    }
+                    if !merged {
+                        let upsert = crate::db::subagents::SubagentUpsert {
+                            thread_id: thread.clone(),
+                            node_id: id,
+                            parent_node_id: None,
+                            source,
+                            agent: Some(agent.key.to_string()),
+                            role: Some(agent.key.to_string()),
+                            subagent_type: None,
+                            status: SubagentStatus::Running,
+                            prompt: None,
+                            output: None,
+                            command: cmd_short,
+                            tool_uses: None,
+                            tokens: None,
+                            last_tool: None,
+                            message_count: Some(1),
+                            started_at: ts,
+                            ended_at: None,
+                            updated_at: ts,
+                        };
+                        if let Err(err) = db.call(move |c| crate::db::subagents::upsert(c, &upsert)).await {
+                            tracing::warn!(thread = %thread, %err, "process subagent persist failed");
                         }
                     }
                     event
                 }
-                TrackerUpdate::Ended { id, source } => cli_subagent_event(id, SubagentStatus::Completed, source),
+                TrackerUpdate::Ended { id, source } => {
+                    let mut event = cli_subagent_event(id.clone(), SubagentStatus::Completed, source);
+                    if let AgentEvent::SubagentUpdate { ended_at, .. } = &mut event {
+                        *ended_at = Some(ts);
+                    }
+                    let (tid, nid) = (thread.clone(), id);
+                    if let Err(err) = db
+                        .call(move |c| {
+                            crate::db::subagents::finish_running_ids(c, &tid, &[nid], SubagentStatus::Completed, ts)
+                        })
+                        .await
+                    {
+                        tracing::warn!(thread = %thread, %err, "process subagent end persist failed");
+                    }
+                    event
+                }
             };
             emit(events, &thread, event);
         }
@@ -968,6 +1031,7 @@ impl AgentRegistry {
                     let is_task_launcher = matches!(name.as_str(), "Agent" | "Task");
                     let background = input.get("run_in_background").and_then(Value::as_bool).unwrap_or(false);
                     let (status, detail) = tool_activity(&name, &input);
+                    let input_for_sub = if is_task_launcher { Some(input.clone()) } else { None };
                     {
                         let (tid, tool, n, inp) = (id.clone(), tool_id.clone(), name.clone(), input.clone());
                         persist!(move |c| chat::insert_tool_call(c, &tool, &tid, &n, &inp, now_ms()));
@@ -980,22 +1044,119 @@ impl AgentRegistry {
                             name,
                             input,
                             activity: detail.clone(),
-                            parent_tool_call_id: parent_id,
+                            parent_tool_call_id: parent_id.clone(),
                         },
                     );
                     if is_task_launcher {
                         if let Some(s) = self.lock().get_mut(&id) {
                             s.subagents.task_started(&tool_id, background);
                         }
+                        let ts = now_ms();
+                        let str_in = |k: &str| {
+                            input_for_sub
+                                .as_ref()
+                                .and_then(|v| v.get(k))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        };
+                        let desc = str_in("description").or_else(|| str_in("name"));
+                        let sub_type = str_in("subagent_type");
+                        let prompt = str_in("prompt");
+                        let role = desc.clone().or_else(|| sub_type.clone());
+                        let agent_key = (rt.agent == AgentKind::ClaudeCode).then(|| "claude".to_string());
+                        let upsert = crate::db::subagents::SubagentUpsert {
+                            thread_id: id.clone(),
+                            node_id: tool_id.clone(),
+                            parent_node_id: parent_id.clone(),
+                            source: SubagentSource::Task,
+                            agent: agent_key.clone(),
+                            role,
+                            subagent_type: sub_type.clone(),
+                            status: SubagentStatus::Running,
+                            prompt: prompt.clone(),
+                            output: None,
+                            command: None,
+                            tool_uses: None,
+                            tokens: None,
+                            last_tool: None,
+                            message_count: Some(1),
+                            started_at: ts,
+                            ended_at: None,
+                            updated_at: ts,
+                        };
+                        persist!(move |c| crate::db::subagents::upsert(c, &upsert));
+                        emit(
+                            sink,
+                            &id,
+                            AgentEvent::SubagentUpdate {
+                                tool_call_id: tool_id,
+                                description: desc,
+                                subagent_type: sub_type,
+                                status: SubagentStatus::Running,
+                                tool_uses: None,
+                                tokens: None,
+                                last_tool: None,
+                                source: SubagentSource::Task,
+                                agent: agent_key,
+                                command: None,
+                                pid: None,
+                                output: None,
+                                parent_tool_call_id: None,
+                                parent_node_id: parent_id,
+                                prompt,
+                                message_count: Some(1),
+                                started_at: Some(ts),
+                                ended_at: None,
+                            },
+                        );
                     } else if let Some((found, command_line)) = launched {
                         if let Some(s) = self.lock().get_mut(&id) {
                             s.subagents.command_started(&tool_id, found.key, background);
                         }
+                        let ts = now_ms();
+                        let role = found.prompt.clone().unwrap_or_else(|| found.program.clone());
+                        let upsert = crate::db::subagents::SubagentUpsert {
+                            thread_id: id.clone(),
+                            node_id: tool_id.clone(),
+                            parent_node_id: parent_id.clone(),
+                            source: SubagentSource::Command,
+                            agent: Some(found.key.to_string()),
+                            role: Some(role),
+                            subagent_type: None,
+                            status: SubagentStatus::Running,
+                            prompt: found.prompt.clone(),
+                            output: None,
+                            command: Some(command_line.clone()),
+                            tool_uses: None,
+                            tokens: None,
+                            last_tool: None,
+                            message_count: Some(1),
+                            started_at: ts,
+                            ended_at: None,
+                            updated_at: ts,
+                        };
+                        persist!(move |c| crate::db::subagents::upsert(c, &upsert));
                         let mut event = cli_subagent_event(tool_id, SubagentStatus::Running, SubagentSource::Command);
-                        if let AgentEvent::SubagentUpdate { description, agent, command, .. } = &mut event {
-                            *description = found.prompt;
+                        if let AgentEvent::SubagentUpdate {
+                            description,
+                            agent,
+                            command,
+                            parent_node_id,
+                            prompt,
+                            message_count,
+                            started_at,
+                            ..
+                        } = &mut event
+                        {
+                            *description = found.prompt.clone();
                             *agent = Some(found.key.to_string());
                             *command = Some(command_line);
+                            *parent_node_id = parent_id;
+                            *prompt = found.prompt;
+                            *message_count = Some(1);
+                            *started_at = Some(ts);
                         }
                         emit(sink, &id, event);
                     }
@@ -1010,28 +1171,78 @@ impl AgentRegistry {
                 }
                 AdapterEvent::ToolCallResult { id: tool_id, output, is_error } => {
                     // The command of a sub-agent returned: over, unless it runs in the background.
-                    let returned = {
+                    let (returned, fg_task_ended) = {
                         let mut sessions = self.lock();
                         if let Some(s) = sessions.get_mut(&id) {
                             if s.subagents.is_tracked_command(&tool_id) {
-                                Some(s.subagents.command_returned(&tool_id, Instant::now()))
+                                (Some(s.subagents.command_returned(&tool_id, Instant::now())), false)
                             } else {
-                                s.subagents.task_returned(&tool_id);
-                                None
+                                (None, s.subagents.task_returned(&tool_id))
                             }
                         } else {
-                            None
+                            (None, false)
                         }
                     };
                     if let Some(over) = returned {
-                        let status = match (over, is_error) {
+                        let sub_status = match (over, is_error) {
                             (false, _) => SubagentStatus::Running,
                             (true, true) => SubagentStatus::Failed,
                             (true, false) => SubagentStatus::Completed,
                         };
-                        let mut event = cli_subagent_event(tool_id.clone(), status, SubagentSource::Command);
-                        if let AgentEvent::SubagentUpdate { output: tail, .. } = &mut event {
-                            *tail = Some(subagents::output_tail(&output, 12)).filter(|t| !t.is_empty());
+                        let ts = now_ms();
+                        let tail = Some(subagents::output_tail(&output, 12)).filter(|t| !t.is_empty());
+                        {
+                            let (tid, nid, out_opt) = (id.clone(), tool_id.clone(), tail.clone());
+                            persist!(move |c| {
+                                if over {
+                                    crate::db::subagents::finish_node(c, &tid, &nid, sub_status, out_opt.as_deref(), ts)
+                                } else {
+                                    crate::db::subagents::upsert(
+                                        c,
+                                        &crate::db::subagents::SubagentUpsert {
+                                            thread_id: tid,
+                                            node_id: nid,
+                                            parent_node_id: None,
+                                            source: SubagentSource::Command,
+                                            agent: None,
+                                            role: None,
+                                            subagent_type: None,
+                                            status: SubagentStatus::Running,
+                                            prompt: None,
+                                            output: out_opt,
+                                            command: None,
+                                            tool_uses: None,
+                                            tokens: None,
+                                            last_tool: None,
+                                            message_count: None,
+                                            started_at: ts,
+                                            ended_at: None,
+                                            updated_at: ts,
+                                        },
+                                    )
+                                }
+                            });
+                        }
+                        let mut event = cli_subagent_event(tool_id.clone(), sub_status, SubagentSource::Command);
+                        if let AgentEvent::SubagentUpdate { output: out, ended_at, .. } = &mut event {
+                            *out = tail;
+                            *ended_at = over.then_some(ts);
+                        }
+                        emit(sink, &id, event);
+                    } else if fg_task_ended {
+                        let sub_status = if is_error { SubagentStatus::Failed } else { SubagentStatus::Completed };
+                        let ts = now_ms();
+                        let out_opt = (!output.trim().is_empty()).then(|| output.clone());
+                        {
+                            let (tid, nid, out_copy) = (id.clone(), tool_id.clone(), out_opt.clone());
+                            persist!(move |c| {
+                                crate::db::subagents::finish_node(c, &tid, &nid, sub_status, out_copy.as_deref(), ts)
+                            });
+                        }
+                        let mut event = cli_subagent_event(tool_id.clone(), sub_status, SubagentSource::Task);
+                        if let AgentEvent::SubagentUpdate { output: out, ended_at, .. } = &mut event {
+                            *out = out_opt;
+                            *ended_at = Some(ts);
                         }
                         emit(sink, &id, event);
                     }
@@ -1137,11 +1348,20 @@ impl AgentRegistry {
                     let tool_status = status.to_tool_status();
                     let is_error = tool_status == ToolStatus::Error;
                     if let Some(tool_id) = resolved_id.clone().filter(|_| count_changed || from_notification) {
+                        let sub_status = match status {
+                            crate::agents::BackgroundTaskStatus::Completed => SubagentStatus::Completed,
+                            crate::agents::BackgroundTaskStatus::Failed
+                            | crate::agents::BackgroundTaskStatus::Killed => SubagentStatus::Failed,
+                        };
                         let combined = {
-                            let (tool, sum) = (tool_id.clone(), summary.clone());
+                            let (tid, tool, sum) = (id.clone(), tool_id.clone(), summary.clone());
                             match db
                                 .call(move |c| {
-                                    chat::finish_background_tool_call(c, &tool, sum.as_deref(), tool_status, now_ms())
+                                    let now = now_ms();
+                                    let combined =
+                                        chat::finish_background_tool_call(c, &tool, sum.as_deref(), tool_status, now)?;
+                                    crate::db::subagents::finish_node(c, &tid, &tool, sub_status, sum.as_deref(), now)?;
+                                    Ok(combined)
                                 })
                                 .await
                             {
@@ -1304,6 +1524,17 @@ impl AgentRegistry {
                     }
                     let sub_status =
                         if stopped || error.is_some() { SubagentStatus::Failed } else { SubagentStatus::Completed };
+                    if !dangling_subs.is_empty() {
+                        let (tid, ids): (String, Vec<String>) =
+                            (id.clone(), dangling_subs.iter().map(|(s, _)| s.clone()).collect());
+                        persist!(move |c| crate::db::subagents::finish_running_ids(
+                            c,
+                            &tid,
+                            &ids,
+                            sub_status,
+                            now_ms()
+                        ));
+                    }
                     finish_subagents(sink, &id, dangling_subs, sub_status);
                     let status = if stopped {
                         ThreadStatus::Cancelled
@@ -1335,11 +1566,38 @@ impl AgentRegistry {
                     last_tool,
                     agent,
                     parent_id,
+                    parent_node_id,
+                    prompt,
                     output,
+                    message_count,
                 } => {
                     if let Some(s) = self.lock().get_mut(&id) {
                         s.subagents.task_update(&tool_call_id, status);
                     }
+                    let ts = now_ms();
+                    let ended_at = (status != SubagentStatus::Running).then_some(ts);
+                    let agent_key = agent.or_else(|| (rt.agent == AgentKind::ClaudeCode).then(|| "claude".to_string()));
+                    let upsert = crate::db::subagents::SubagentUpsert {
+                        thread_id: id.clone(),
+                        node_id: tool_call_id.clone(),
+                        parent_node_id: parent_node_id.clone(),
+                        source: SubagentSource::Task,
+                        agent: agent_key.clone(),
+                        role: description.clone().or_else(|| subagent_type.clone()),
+                        subagent_type: subagent_type.clone(),
+                        status,
+                        prompt: prompt.clone(),
+                        output: output.clone(),
+                        command: None,
+                        tool_uses,
+                        tokens,
+                        last_tool: last_tool.clone(),
+                        message_count,
+                        started_at: ts,
+                        ended_at,
+                        updated_at: ts,
+                    };
+                    persist!(move |c| crate::db::subagents::upsert(c, &upsert));
                     emit(
                         sink,
                         &id,
@@ -1352,11 +1610,16 @@ impl AgentRegistry {
                             tokens,
                             last_tool,
                             source: SubagentSource::Task,
-                            agent,
+                            agent: agent_key,
                             command: None,
                             pid: None,
                             output,
                             parent_tool_call_id: parent_id,
+                            parent_node_id,
+                            prompt,
+                            message_count,
+                            started_at: (status == SubagentStatus::Running).then_some(ts),
+                            ended_at,
                         },
                     );
                 }
@@ -1402,6 +1665,19 @@ impl AgentRegistry {
                         emit(sink, &id, AgentEvent::BackgroundTasksChanged { running: running_now });
                     }
                     if !shutdown {
+                        if !dangling_subs.is_empty() {
+                            let (tid, ids): (String, Vec<String>) =
+                                (id.clone(), dangling_subs.iter().map(|(s, _)| s.clone()).collect());
+                            persist!(move |c| {
+                                crate::db::subagents::finish_running_ids(
+                                    c,
+                                    &tid,
+                                    &ids,
+                                    SubagentStatus::Failed,
+                                    now_ms(),
+                                )
+                            });
+                        }
                         finish_subagents(sink, &id, dangling_subs, SubagentStatus::Failed);
                     }
                     let was_active = last_status.as_ref().is_some_and(|(s, _)| s.is_active());
@@ -1743,6 +2019,146 @@ mod tests {
             chat::ChatItem::TaskNotification { status: ToolStatus::Ok, summary, .. }
                 if summary == "watch1 completed (exit code 0)"
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_persists_subagent_graph_and_nested_children() {
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-subgraph-test-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                     VALUES ('tg', 'claude_code', 'Graph', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let rt = state.db.call(|c| threads::runtime(c, "tg")).await.unwrap().unwrap();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        state.agents.lock().insert(
+            "tg".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: Some(Instant::now()),
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "manual".into(),
+                remote_changes: Vec::new(),
+            },
+        );
+        let pump_handle = tokio::spawn(Arc::clone(&state.agents).pump(Arc::clone(&state), rt, ev_rx, inj_rx, 1));
+
+        // 1. Main agent launches Claude sub-agent.
+        ev_tx
+            .send(AdapterEvent::ToolCallStart {
+                id: "sub_lead".into(),
+                name: "Agent".into(),
+                input: json!({"description": "Lead reviewer", "subagent_type": "general-purpose", "prompt": "Audit repo"}),
+                parent_id: None,
+            })
+            .unwrap();
+        // 2. Sub-agent launches a nested Codex CLI sub-agent via Bash.
+        ev_tx
+            .send(AdapterEvent::ToolCallStart {
+                id: "sub_cli".into(),
+                name: "Bash".into(),
+                input: json!({"command": "codex exec \"run clippy\""}),
+                parent_id: Some("sub_lead".into()),
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::ToolCallResult { id: "sub_cli".into(), output: "0 warnings".into(), is_error: false })
+            .unwrap();
+        // 3. Lead sub-agent finishes with stats and output.
+        ev_tx
+            .send(AdapterEvent::Subagent {
+                tool_call_id: "sub_lead".into(),
+                description: Some("Lead reviewer".into()),
+                subagent_type: Some("general-purpose".into()),
+                status: SubagentStatus::Completed,
+                tool_uses: Some(2),
+                tokens: Some(4500),
+                last_tool: Some("Bash".into()),
+                agent: None,
+                parent_id: None,
+                parent_node_id: None,
+                prompt: None,
+                output: Some("Looks great".into()),
+                message_count: Some(2),
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::TurnComplete { usage: TokenUsage::default(), duration_ms: Some(500), error: None })
+            .unwrap();
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        let events = collector.0.lock().unwrap().clone();
+        assert!(events.iter().any(|e| {
+            e["event"]["kind"] == "SubagentUpdate"
+                && e["event"]["toolCallId"] == "sub_cli"
+                && e["event"]["parentNodeId"] == "sub_lead"
+        }));
+
+        let nodes = state.db.call(|c| crate::db::subagents::list_for_thread(c, "tg")).await.unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].id, "sub_lead");
+        assert_eq!(nodes[0].parent_node_id, None);
+        assert_eq!(nodes[0].role, "Lead reviewer");
+        assert_eq!(nodes[0].prompt.as_deref(), Some("Audit repo"));
+        assert_eq!(nodes[0].output.as_deref(), Some("Looks great"));
+        assert_eq!(nodes[0].tool_uses, Some(2));
+        assert_eq!(nodes[0].tokens, Some(4500));
+        assert_eq!(nodes[0].message_count, 2);
+        assert_eq!(nodes[0].status, SubagentStatus::Completed);
+
+        assert_eq!(nodes[1].id, "sub_cli");
+        assert_eq!(nodes[1].parent_node_id.as_deref(), Some("sub_lead"));
+        assert_eq!(nodes[1].source, SubagentSource::Command);
+        assert_eq!(nodes[1].agent.as_deref(), Some("codex"));
+        assert_eq!(nodes[1].output.as_deref(), Some("0 warnings"));
+        assert_eq!(nodes[1].status, SubagentStatus::Completed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

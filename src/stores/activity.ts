@@ -48,6 +48,8 @@ export interface SubagentInfo {
   agent: string | null;
   command: string | null;
   pid: number | null;
+  /** Prompt or latest message sent to it. */
+  prompt: string | null;
   /** Last lines it printed (once its command returned). */
   output: string | null;
   /** Line of the chat it is shown under (process-tree sub-agents: the shell call running when it appeared). */
@@ -271,6 +273,7 @@ export const useActivity = create<ActivityState>((set, get) => {
               agent: null,
               command: null,
               pid: null,
+              prompt: str(input.prompt),
               output: null,
               parentId: null,
             });
@@ -318,6 +321,7 @@ export const useActivity = create<ActivityState>((set, get) => {
             agent: prev?.agent ?? event.agent ?? null,
             command: prev?.command ?? event.command ?? null,
             pid: event.pid ?? prev?.pid ?? null,
+            prompt: event.prompt ?? prev?.prompt ?? null,
             output: event.output ?? prev?.output ?? null,
             parentId:
               prev?.parentId ??

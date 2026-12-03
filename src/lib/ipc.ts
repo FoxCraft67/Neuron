@@ -12,6 +12,7 @@ import type { AgentAccess } from "@/bindings/AgentAccess";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { AppInfo } from "@/bindings/AppInfo";
 import type { ChatItem } from "@/bindings/ChatItem";
+import type { SubagentNode } from "@/bindings/SubagentNode";
 import type { AgyMcpStatus } from "@/bindings/AgyMcpStatus";
 import type { AppSettings } from "@/bindings/AppSettings";
 import type { Attachment } from "@/bindings/Attachment";
@@ -314,6 +315,8 @@ export const ipc = {
   stopThread: (threadId: string) => call<void>(deviceOfThread(threadId), "stop_thread", { threadId }),
   threadHistory: async (threadId: string) =>
     localHistory(threadId, await call<ChatItem[]>(deviceOfThread(threadId), "get_thread_history", { threadId })),
+  threadSubagents: (threadId: string) =>
+    call<SubagentNode[]>(deviceOfThread(threadId), "get_thread_subagents", { threadId }),
   renameThread: (threadId: string, title: string) =>
     call<void>(deviceOfThread(threadId), "rename_thread", { threadId, title }),
   deleteThread: (threadId: string) => call<void>(deviceOfThread(threadId), "delete_thread", { threadId }),

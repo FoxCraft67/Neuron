@@ -260,6 +260,34 @@ const chat = {
   // Chat store toasts
   answerFailed: "Réponse impossible",
   stopFailed: "Arrêt impossible",
+
+  // Agents graph view
+  tabConversation: "Conversation",
+  tabAgents: "Agents",
+  agentsMainRole: "Principal",
+  agentsGraphAria: "Graphe des agents et sous-agents",
+  agentsChipsAria: "Liste rapide des agents",
+  agentsRunningCount: (v) => (Number(v.n) <= 1 ? `${v.n} actif` : `${v.n} actifs`),
+  agentsDoneCount: (v) => (Number(v.n) <= 1 ? `${v.n} terminé` : `${v.n} terminés`),
+  agentsFailedCount: (v) => `${v.n} en échec`,
+  agentsMessages: (v) => (Number(v.n) <= 1 ? `${v.n} message` : `${v.n} messages`),
+  agentsToolsCount: (v) => (Number(v.n) <= 1 ? `${v.n} outil` : `${v.n} outils`),
+  agentsLastTool: "Dernier outil : {tool}",
+  agentsStatusRunning: "En cours",
+  agentsStatusCompleted: "Terminé",
+  agentsStatusFailed: "Échec",
+  agentsStatusIdle: "Inactif",
+  agentsPrompt: "Prompt",
+  agentsCommand: "Commande",
+  agentsLastOutput: "Dernière sortie",
+  agentsNoPrompt: "Aucun prompt enregistré.",
+  agentsNoOutput: "Aucune sortie pour le moment.",
+  agentsWorkingOutput: "En cours d'exécution…",
+  agentsLaunchedSubagents: "Sous-agents lancés",
+  agentsSourceTask: "Sous-agent",
+  agentsSourceCommand: "CLI lancé",
+  agentsSourceProcess: "Processus",
+  agentsTotalSubagents: (v) => (Number(v.n) <= 1 ? `${v.n} sous-agent` : `${v.n} sous-agents`),
 } satisfies Record<string, Message>;
 
 export default chat;

@@ -138,7 +138,7 @@ pub fn spawn(state: &Shared) {
             system = Some(sys);
             let found: Vec<(String, Vec<ProcAgent>)> =
                 roots.into_iter().map(|(thread, pids)| (thread, agents_under(&procs, &pids))).collect();
-            state.agents.update_process_subagents(state.events.as_ref(), found);
+            state.agents.update_process_subagents(&state.db, state.events.as_ref(), found).await;
         }
     });
 }

@@ -201,8 +201,14 @@ pub enum AdapterEvent {
         agent: Option<String>,
         /// Call that launched it when its id is not that call's (several sub-agents per call).
         parent_id: Option<String>,
-        /// What it was asked, shown in its terminal while it has no tool calls of its own.
+        /// Parent sub-agent node id when launched by another sub-agent (`None` = main agent).
+        parent_node_id: Option<String>,
+        /// Prompt or latest message sent to this sub-agent.
+        prompt: Option<String>,
+        /// Latest output / summary produced by this sub-agent.
         output: Option<String>,
+        /// Number of invocations / messages sent to this sub-agent node (1 on launch, incremented on follow-up).
+        message_count: Option<u32>,
     },
     ToolCallResult {
         id: String,

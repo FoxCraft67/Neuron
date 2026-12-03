@@ -346,6 +346,7 @@ pub fn move_to_project(conn: &Connection, id: &str, project_id: Option<&str>) ->
 pub fn soft_delete(conn: &Connection, id: &str, now: i64) -> AppResult<()> {
     crate::db::chat::close_dangling_tools(conn, id, now)?;
     crate::db::chat::close_background_tools(conn, id, now)?;
+    crate::db::subagents::close_running_for_thread(conn, id, crate::agents::events::SubagentStatus::Failed, now)?;
     let sql = format!(
         "UPDATE threads
          SET deleted_at = ?2,
@@ -403,6 +404,7 @@ pub fn reset_stale_active(conn: &Connection, now: i64) -> AppResult<usize> {
         [now],
     )?;
     conn.execute("UPDATE tool_calls SET status = 'cancelled', ended_at = ?1 WHERE status = 'background'", [now])?;
+    crate::db::subagents::reset_stale_running(conn, now)?;
     Ok(n)
 }
 

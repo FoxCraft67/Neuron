@@ -249,6 +249,23 @@ pub enum AgentEvent {
         /// several sub-agents per call).
         #[serde(default)]
         parent_tool_call_id: Option<String>,
+        /// Parent sub-agent node id when launched by another sub-agent (`None` = main agent of the chat).
+        #[serde(default)]
+        parent_node_id: Option<String>,
+        /// Prompt or latest message sent to this sub-agent.
+        #[serde(default)]
+        prompt: Option<String>,
+        /// Number of invocations / messages sent to this sub-agent node (1 on launch, incremented on follow-up).
+        #[serde(default)]
+        message_count: Option<u32>,
+        /// Unix ms timestamp when this sub-agent started.
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        started_at: Option<i64>,
+        /// Unix ms timestamp when this sub-agent finished (`None` while running).
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        ended_at: Option<i64>,
     },
 }
 
@@ -266,6 +283,24 @@ pub enum SubagentSource {
     Process,
 }
 
+impl SubagentSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubagentSource::Task => "task",
+            SubagentSource::Command => "command",
+            SubagentSource::Process => "process",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "command" => SubagentSource::Command,
+            "process" => SubagentSource::Process,
+            _ => SubagentSource::Task,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -273,6 +308,24 @@ pub enum SubagentStatus {
     Running,
     Completed,
     Failed,
+}
+
+impl SubagentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubagentStatus::Running => "running",
+            SubagentStatus::Completed => "completed",
+            SubagentStatus::Failed => "failed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "completed" => SubagentStatus::Completed,
+            "failed" => SubagentStatus::Failed,
+            _ => SubagentStatus::Running,
+        }
+    }
 }
 
 /// Payload emitted on [`AGENT_EVENT_CHANNEL`].
@@ -303,6 +356,8 @@ macro_rules! sql_text_enum {
 }
 sql_text_enum!(AgentKind);
 sql_text_enum!(ThreadStatus);
+sql_text_enum!(SubagentSource);
+sql_text_enum!(SubagentStatus);
 
 #[cfg(test)]
 mod tests {

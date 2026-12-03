@@ -8,10 +8,12 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useHotkey } from "@/hooks/useHotkey";
 import { STATUS } from "@/lib/status";
+import { EMPTY_GRAPH_NODES, useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useLive } from "@/stores/live";
+import { AgentsGraphView } from "./AgentsGraphView";
 import { Composer } from "./Composer";
-import { ThreadHeader } from "./ThreadHeader";
+import { type ChatViewTab, ThreadHeader } from "./ThreadHeader";
 import { PlanFollowUp } from "./PlanFollowUp";
 import { Timeline } from "./Timeline";
 import { TimelineSkeleton } from "./TimelineSkeleton";
@@ -36,6 +38,11 @@ export function ChatView({ threadId }: { threadId: string }) {
   const agent = useLive((s) => s.threads[threadId]?.agent ?? "claude_code");
   const planMode = useLive((s) => s.threads[threadId]?.permissionMode === "plan");
   const revealing = useReveal(selectAnyRevealing);
+  const subagentCount = useAgentGraph((s) => s.threads[threadId]?.nodes.length ?? 0);
+  const runningSubagents = useAgentGraph((s) =>
+    (s.threads[threadId]?.nodes ?? EMPTY_GRAPH_NODES).reduce((n, sub) => n + (sub.status === "running" ? 1 : 0), 0),
+  );
+  const [viewTab, setViewTab] = useState<ChatViewTab>("chat");
 
   const scrollRoot = useScrollRoot();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -43,7 +50,13 @@ export function ChatView({ threadId }: { threadId: string }) {
 
   useEffect(() => {
     void useChat.getState().load(threadId);
+    void useAgentGraph.getState().load(threadId);
+    setViewTab("chat");
   }, [threadId]);
+
+  useEffect(() => {
+    if (subagentCount === 0 && viewTab === "agents") setViewTab("chat");
+  }, [subagentCount, viewTab]);
 
   const [confirmStop, setConfirmStop] = useState(false);
   const stopTimerRef = useRef<number | null>(null);
@@ -133,51 +146,63 @@ export function ChatView({ threadId }: { threadId: string }) {
     <div className="flex min-h-full min-w-0 flex-col gap-4 px-4 md:px-6">
       {/* No bottom padding on this root: the sticky composer carries its own. Otherwise it shifts by that
           amount between "scrolled up" (pinned to the edge) and "at the bottom" (resting above the padding). */}
-      <ThreadHeader threadId={threadId} />
+      <ThreadHeader
+        threadId={threadId}
+        viewTab={viewTab}
+        onViewTabChange={setViewTab}
+        subagentCount={subagentCount}
+        runningSubagents={runningSubagents}
+      />
 
-      <div
-        ref={contentRef}
-        className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
-      >
-        {!loaded && (loading || thread === undefined) ? (
-          <TimelineSkeleton />
-        ) : !loaded && error ? (
-          <Alert variant="destructive" className="p-4">
-            <XCircle />
-            <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
-            <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
-              {error}
-            </AlertDescription>
-            <div className="col-start-2 mt-3">
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-foreground"
-                onClick={() => void useChat.getState().load(threadId, true)}
-              >
-                {t("common.retry")}
-              </Button>
+      {viewTab === "agents" && subagentCount > 0 ? (
+        <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col">
+          <AgentsGraphView threadId={threadId} agent={agent} />
+        </div>
+      ) : (
+        <div
+          ref={contentRef}
+          className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
+        >
+          {!loaded && (loading || thread === undefined) ? (
+            <TimelineSkeleton />
+          ) : !loaded && error ? (
+            <Alert variant="destructive" className="p-4">
+              <XCircle />
+              <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
+              <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
+                {error}
+              </AlertDescription>
+              <div className="col-start-2 mt-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-foreground"
+                  onClick={() => void useChat.getState().load(threadId, true)}
+                >
+                  {t("common.retry")}
+                </Button>
+              </div>
+            </Alert>
+          ) : loaded && items.length === 0 ? (
+            <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
+              <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
+              <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {t("chat.emptyHint")}
+              </p>
             </div>
-          </Alert>
-        ) : loaded && items.length === 0 ? (
-          <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
-            <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
-            <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {t("chat.emptyHint")}
-            </p>
-          </div>
-        ) : (
-          <Timeline items={items} threadId={threadId} agent={agent} />
-        )}
-        {loaded && working && <WorkingIndicator threadId={threadId} />}
-        {/* Codex / Antigravity: no plan approval of their own, offer to run the plan once they answered. */}
-        {loaded && planMode && !active && agent !== "claude_code" && agent !== "generic" && items[items.length - 1]?.kind === "turn" && (
-          <PlanFollowUp threadId={threadId} />
-        )}
-        {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
-        {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={active || revealing} />}
-      </div>
+          ) : (
+            <Timeline items={items} threadId={threadId} agent={agent} />
+          )}
+          {loaded && working && <WorkingIndicator threadId={threadId} />}
+          {/* Codex / Antigravity: no plan approval of their own, offer to run the plan once they answered. */}
+          {loaded && planMode && !active && agent !== "claude_code" && agent !== "generic" && items[items.length - 1]?.kind === "turn" && (
+            <PlanFollowUp threadId={threadId} />
+          )}
+          {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
+          {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={active || revealing} />}
+        </div>
+      )}
 
       {/* The last error card already offers the fix. */}
       {!(last?.kind === "error" && last.issue !== null) && <AgentAccessNotice agent={agent} timelineGutter />}

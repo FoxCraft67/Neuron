@@ -332,6 +332,21 @@ pub async fn get_thread_history(state: State<'_, Shared>, thread_id: String) -> 
     get_thread_history_inner(&state, thread_id).await
 }
 
+pub(crate) async fn get_thread_subagents_inner(
+    state: &AppState,
+    thread_id: String,
+) -> AppResult<Vec<crate::db::subagents::SubagentNode>> {
+    state.db.call(move |c| crate::db::subagents::list_for_thread(c, &thread_id)).await
+}
+
+#[tauri::command]
+pub async fn get_thread_subagents(
+    state: State<'_, Shared>,
+    thread_id: String,
+) -> AppResult<Vec<crate::db::subagents::SubagentNode>> {
+    get_thread_subagents_inner(&state, thread_id).await
+}
+
 pub(crate) async fn rename_thread_inner(state: &AppState, thread_id: String, title: String) -> AppResult<()> {
     let title = title.trim().to_string();
     if title.is_empty() {

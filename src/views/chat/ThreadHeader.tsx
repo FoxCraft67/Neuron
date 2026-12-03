@@ -9,8 +9,10 @@ import {
   FolderKanban,
   FolderMinus,
   FolderOpen,
+  MessageSquare,
   Monitor,
   MoreHorizontal,
+  Network,
   Pencil,
   Square,
   Trash2,
@@ -35,6 +37,7 @@ import { Input } from "@/components/ui/input";
 import { LiveTimer } from "@/components/ui/LiveTimer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusDot } from "@/components/ui/StatusDot";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Tooltip,
   TooltipContent,
@@ -67,8 +70,24 @@ function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+export type ChatViewTab = "chat" | "agents";
+
+interface ThreadHeaderProps {
+  threadId: string;
+  viewTab?: ChatViewTab;
+  onViewTabChange?: (tab: ChatViewTab) => void;
+  subagentCount?: number;
+  runningSubagents?: number;
+}
+
 /** Thread identity + live status. Subscribes to the live store itself so chat streaming never re-renders it. */
-export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId: string }) {
+export const ThreadHeader = memo(function ThreadHeader({
+  threadId,
+  viewTab = "chat",
+  onViewTabChange,
+  subagentCount = 0,
+  runningSubagents = 0,
+}: ThreadHeaderProps) {
   const live = useLive((s) => s.threads[threadId]);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -291,6 +310,31 @@ export const ThreadHeader = memo(function ThreadHeader({ threadId }: { threadId:
           </DropdownMenu>
         </div>
       </div>
+      {subagentCount > 0 && onViewTabChange && (
+        <div className="mx-auto flex w-full max-w-3xl items-center pb-2">
+          <Tabs
+            value={viewTab}
+            onValueChange={(v) => {
+              if (v === "chat" || v === "agents") onViewTabChange(v);
+            }}
+          >
+            <TabsList className="h-7 p-0.5">
+              <TabsTrigger value="chat" className="h-6 gap-1.5 px-2.5 text-xs">
+                <MessageSquare className="size-3.5" aria-hidden />
+                <span>{t("chat.tabConversation")}</span>
+              </TabsTrigger>
+              <TabsTrigger value="agents" className="h-6 gap-1.5 px-2.5 text-xs">
+                <Network className="size-3.5" aria-hidden />
+                <span>{t("chat.tabAgents")}</span>
+                {runningSubagents > 0 && <span className="size-1.5 rounded-full bg-live" aria-hidden />}
+                <span className="rounded-full bg-muted px-1.5 py-0 font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
+                  {subagentCount}
+                </span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+      )}
     </header>
   );
 });

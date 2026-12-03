@@ -54,4 +54,24 @@ output: string | null,
  * Tool call of the chat during which it appeared (process-tree sub-agents), or that launched it (Antigravity:
  * several sub-agents per call).
  */
-parentToolCallId: string | null, };
+parentToolCallId: string | null, 
+/**
+ * Parent sub-agent node id when launched by another sub-agent (`None` = main agent of the chat).
+ */
+parentNodeId: string | null, 
+/**
+ * Prompt or latest message sent to this sub-agent.
+ */
+prompt: string | null, 
+/**
+ * Number of invocations / messages sent to this sub-agent node (1 on launch, incremented on follow-up).
+ */
+messageCount: number | null, 
+/**
+ * Unix ms timestamp when this sub-agent started.
+ */
+startedAt: number | null, 
+/**
+ * Unix ms timestamp when this sub-agent finished (`None` while running).
+ */
+endedAt: number | null, };

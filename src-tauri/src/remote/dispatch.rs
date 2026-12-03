@@ -31,6 +31,7 @@ pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
         | "list_threads"
         | "get_thread"
         | "get_thread_history"
+        | "get_thread_subagents"
         | "running_threads"
         | "prompt_history"
         | "default_cwd"
@@ -214,6 +215,7 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         ),
         "stop_thread" => json(threads::stop_thread_inner(state, arg(a, "threadId")?).await?),
         "get_thread_history" => json(threads::get_thread_history_inner(state, arg(a, "threadId")?).await?),
+        "get_thread_subagents" => json(threads::get_thread_subagents_inner(state, arg(a, "threadId")?).await?),
         "rename_thread" => json(threads::rename_thread_inner(state, arg(a, "threadId")?, arg(a, "title")?).await?),
         "delete_thread" => json(threads::delete_thread_inner(state, arg(a, "threadId")?).await?),
         "restore_thread" => json(threads::restore_thread_inner(state, arg(a, "threadId")?).await?),
