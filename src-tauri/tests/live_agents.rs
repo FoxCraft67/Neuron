@@ -22,6 +22,7 @@ fn spec(model: &str, effort: Option<&str>) -> SessionSpec {
         append_system_prompt: None,
         mcp: None,
         inter_chat_auto_send: false,
+        claude_default_tools: Vec::new(),
         remote_mcp: None,
         attachments_dir: None,
         generic: None,

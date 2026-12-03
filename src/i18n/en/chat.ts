@@ -139,6 +139,16 @@ const chat: Translation<typeof fr> = {
   emptyPlan: "_Empty plan._",
   planDropped: "not kept",
   updated: "updated",
+  // TaskPlanCard / TaskPlanBar (live step plans)
+  taskPlanTitle: "Task plan",
+  taskPlanProgress: "{done}/{total}",
+  taskPlanStep: "Step {current}/{total}",
+  taskPlanTotal: "Total",
+  taskPlanJump: "Jump to the plan in the conversation",
+  taskStatusPending: "Pending",
+  taskStatusInProgress: "In progress",
+  taskStatusCompleted: "Done",
+  taskStatusCancelled: "Cancelled",
 
   // QuestionCard
   agentQuestions: "Agent questions",

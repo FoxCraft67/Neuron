@@ -4,6 +4,7 @@ import type { Attachment } from "./Attachment";
 import type { DeltaChannel } from "./DeltaChannel";
 import type { FileChange } from "./FileChange";
 import type { InterChatOrigin } from "./InterChatOrigin";
+import type { PlanTask } from "./PlanTask";
 import type { SubagentSource } from "./SubagentSource";
 import type { SubagentStatus } from "./SubagentStatus";
 import type { ThreadStatus } from "./ThreadStatus";
@@ -36,7 +37,7 @@ durationMs: number | null, } | { "kind": "ThreadStatusChanged", status: ThreadSt
 /**
  * Set when Neuron can offer the fix (install the CLI, sign in).
  */
-issue: AccessIssue | null, } | { "kind": "SubagentUpdate", toolCallId: string, description: string | null, subagentType: string | null, status: SubagentStatus, toolUses: number | null, tokens: number | null, lastTool: string | null, source: SubagentSource, 
+issue: AccessIssue | null, } | { "kind": "TaskPlanUpdated", tasks: Array<PlanTask>, } | { "kind": "SubagentUpdate", toolCallId: string, description: string | null, subagentType: string | null, status: SubagentStatus, toolUses: number | null, tokens: number | null, lastTool: string | null, source: SubagentSource, 
 /**
  * Agent CLI (`claude`, `codex`, `antigravity`, `gemini`…), for sources other than `task`; for a `task`, the
  * agent whose own sub-agent it is when not Claude (`antigravity`).

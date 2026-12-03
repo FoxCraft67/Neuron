@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::agents::events::{DeltaChannel, SubagentStatus, ThreadStatus, TokenUsage};
+use crate::agents::events::{DeltaChannel, PlanTaskStatus, SubagentStatus, ThreadStatus, TokenUsage};
+use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp, parse_status};
 use crate::agents::{AdapterEvent, BackgroundTaskStatus, RateLimitWindow};
 
 /// Parsed `<task-notification>` block injected by Claude Code when a background task finishes.
@@ -80,6 +81,20 @@ struct Block {
     text: String,
 }
 
+#[derive(Debug, Clone)]
+struct PendingTaskCreate {
+    subject: Option<String>,
+    active_form: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingTaskUpdate {
+    task_id: Option<String>,
+    status: Option<String>,
+    subject: Option<String>,
+    active_form: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct ClaudeParser {
     /// Message id of the message currently being streamed (from `message_start`).
@@ -98,6 +113,14 @@ pub struct ClaudeParser {
     task_to_tool: HashMap<String, String>,
     /// Pending `KillShell`/`TaskStop` tool calls: `tool_use_id` → target `task_id` / `shell_id`.
     stop_tools: HashMap<String, String>,
+    /// Pending top-level `TaskCreate` calls: `tool_use_id` → input metadata (carries `activeForm`).
+    task_creates: HashMap<String, PendingTaskCreate>,
+    /// Pending top-level `TaskUpdate` calls: `tool_use_id` → input metadata.
+    task_updates: HashMap<String, PendingTaskUpdate>,
+    /// Pending top-level `TaskList` calls awaiting their `tool_result`.
+    task_list_tools: HashSet<String>,
+    /// Pending top-level `TaskGet` calls awaiting their `tool_result`.
+    task_get_tools: HashSet<String>,
     /// Tasks that are not sub-agents, by tool call id: the CLI also reports a long Bash command as a task
     /// (`task_type: local_bash`), its progress and end without the type.
     other_tasks: HashSet<String>,
@@ -111,6 +134,37 @@ pub struct ClaudeParser {
 
 fn s(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn id_field(v: &Value, key: &str) -> Option<String> {
+    match v.get(key) {
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Extracts `"1"` from `"Task #1 created successfully: …"`.
+fn parse_created_task_id(output: &str) -> Option<String> {
+    let pos = output.find('#')?;
+    let rest = &output[pos + 1..];
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (!id.is_empty()).then_some(id)
+}
+
+fn parse_task_draft(obj: &Value) -> Option<PlanTaskDraft> {
+    let id = id_field(obj, "id").or_else(|| id_field(obj, "taskId"))?;
+    let title = s(obj, "subject").or_else(|| s(obj, "title"))?;
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let active_label = s(obj, "activeForm").filter(|a| !a.trim().is_empty());
+    let status = s(obj, "status").as_deref().and_then(parse_status).unwrap_or(PlanTaskStatus::Pending);
+    Some(PlanTaskDraft { id: Some(id), title, active_label, status })
 }
 
 fn u(v: &Value, key: &str) -> u64 {
@@ -157,10 +211,23 @@ impl ClaudeParser {
 
     fn on_system(&mut self, v: &Value) -> Vec<AdapterEvent> {
         match v.get("subtype").and_then(Value::as_str) {
-            Some("init") => match s(v, "session_id") {
-                Some(session_ref) => vec![AdapterEvent::SessionInit { session_ref, model: s(v, "model") }],
-                None => Vec::new(),
-            },
+            Some("init") => {
+                let mut out = Vec::new();
+                if let Some(session_ref) = s(v, "session_id") {
+                    out.push(AdapterEvent::SessionInit { session_ref, model: s(v, "model") });
+                }
+                if let Some(tools) = v.get("tools").and_then(Value::as_array) {
+                    let raw: Vec<String> = tools.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                    let defaults = super::filter_default_tools(&raw);
+                    if !defaults.is_empty() {
+                        out.push(AdapterEvent::ClaudeDefaultTools {
+                            tools: defaults,
+                            version: s(v, "claude_code_version"),
+                        });
+                    }
+                }
+                out
+            }
             Some("status") => {
                 let mut out = Vec::new();
                 // Plan approved with a mode, EnterPlanMode, live switch: `{"subtype":"status","permissionMode":"..."}`.
@@ -341,6 +408,37 @@ impl ClaudeParser {
                             self.stop_tools.insert(id.clone(), target.to_string());
                         }
                     }
+                    if parent.is_none() {
+                        match name.as_str() {
+                            "TaskCreate" => {
+                                self.task_creates.insert(
+                                    id.clone(),
+                                    PendingTaskCreate {
+                                        subject: s(&input, "subject"),
+                                        active_form: s(&input, "activeForm"),
+                                    },
+                                );
+                            }
+                            "TaskUpdate" => {
+                                self.task_updates.insert(
+                                    id.clone(),
+                                    PendingTaskUpdate {
+                                        task_id: id_field(&input, "taskId"),
+                                        status: s(&input, "status"),
+                                        subject: s(&input, "subject"),
+                                        active_form: s(&input, "activeForm"),
+                                    },
+                                );
+                            }
+                            "TaskList" => {
+                                self.task_list_tools.insert(id.clone());
+                            }
+                            "TaskGet" => {
+                                self.task_get_tools.insert(id.clone());
+                            }
+                            _ => {}
+                        }
+                    }
                     out.push(AdapterEvent::ToolCallStart { id, name, input, parent_id: parent.clone() });
                 }
                 // Fallback when partial messages are not streamed. A sub-agent's own text is not the answer:
@@ -416,8 +514,11 @@ impl ClaudeParser {
         let Some(content) = raw_content.as_array() else {
             return Vec::new();
         };
+        let tool_results: Vec<&Value> =
+            content.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")).collect();
+        let single_result = tool_results.len() == 1;
         let mut out = Vec::new();
-        for b in content.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
+        for b in tool_results {
             let Some(id) = s(b, "tool_use_id") else { continue };
             let output = tool_result_text(b.get("content").unwrap_or(&Value::Null));
             let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
@@ -433,7 +534,7 @@ impl ClaudeParser {
                     out.push(AdapterEvent::BackgroundTaskStarted { tool_call_id: id, task_id, output });
                 }
             } else {
-                out.push(AdapterEvent::ToolCallResult { id: id.clone(), output, is_error });
+                out.push(AdapterEvent::ToolCallResult { id: id.clone(), output: output.clone(), is_error });
                 if let Some(target_task_id) = self.stop_tools.remove(&id) {
                     if !is_error {
                         let tool_call_id = self.task_to_tool.remove(&target_task_id);
@@ -447,12 +548,78 @@ impl ClaudeParser {
                         });
                     }
                 }
+                let res = single_result.then(|| v.get("tool_use_result")).flatten();
+                if let Some(op) = self.on_task_tool_result(&id, &output, is_error, res) {
+                    out.push(AdapterEvent::TaskPlan(op));
+                }
             }
         }
         if !out.is_empty() {
             out.push(AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None });
         }
         out
+    }
+
+    fn on_task_tool_result(
+        &mut self,
+        tool_use_id: &str,
+        output: &str,
+        is_error: bool,
+        res: Option<&Value>,
+    ) -> Option<TaskPlanOp> {
+        if let Some(pending) = self.task_creates.remove(tool_use_id) {
+            if is_error {
+                return None;
+            }
+            let task_obj = res.and_then(|r| r.get("task"));
+            let task_id = task_obj.and_then(|t| id_field(t, "id")).or_else(|| parse_created_task_id(output))?;
+            let title = task_obj.and_then(|t| s(t, "subject")).or(pending.subject)?;
+            let active_label = task_obj.and_then(|t| s(t, "activeForm")).or(pending.active_form);
+            return Some(TaskPlanOp::Create { id: task_id, title, active_label });
+        }
+        if let Some(pending) = self.task_updates.remove(tool_use_id) {
+            if is_error || res.and_then(|r| r.get("success")).and_then(Value::as_bool) == Some(false) {
+                return None;
+            }
+            let task_obj = res.and_then(|r| r.get("task"));
+            let task_id = pending
+                .task_id
+                .or_else(|| res.and_then(|r| id_field(r, "taskId")))
+                .or_else(|| task_obj.and_then(|t| id_field(t, "id")))?;
+            let status_str = res
+                .and_then(|r| r.pointer("/statusChange/to"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| task_obj.and_then(|t| s(t, "status")))
+                .or(pending.status);
+            let status = status_str.as_deref().and_then(parse_status);
+            let title = pending.subject.or_else(|| task_obj.and_then(|t| s(t, "subject")));
+            let active_label = pending.active_form.or_else(|| task_obj.and_then(|t| s(t, "activeForm")));
+            return Some(TaskPlanOp::Update { id: task_id, title, active_label, status });
+        }
+        if self.task_list_tools.remove(tool_use_id) {
+            if is_error {
+                return None;
+            }
+            let items = res.and_then(|r| r.get("tasks").and_then(Value::as_array).or_else(|| r.as_array()))?;
+            let drafts: Vec<PlanTaskDraft> = items.iter().filter_map(parse_task_draft).collect();
+            return (!drafts.is_empty()).then_some(TaskPlanOp::SyncList(drafts));
+        }
+        if self.task_get_tools.remove(tool_use_id) {
+            if is_error {
+                return None;
+            }
+            let task_obj = res.and_then(|r| r.get("task").or(Some(r)))?;
+            let draft = parse_task_draft(task_obj)?;
+            let task_id = draft.id?;
+            return Some(TaskPlanOp::Update {
+                id: task_id,
+                title: Some(draft.title),
+                active_label: draft.active_label,
+                status: Some(draft.status),
+            });
+        }
+        None
     }
 
     fn on_control_request(&mut self, v: &Value) -> Vec<AdapterEvent> {
@@ -894,5 +1061,104 @@ mod tests {
         assert!(
             matches!(err.as_slice(), [AdapterEvent::TurnComplete { error: Some(e), .. }] if e == "error_during_execution")
         );
+    }
+
+    const TASK_PLAN: &str = include_str!("fixtures/task_plan.jsonl");
+
+    #[test]
+    fn task_plan_lifecycle_from_fixture() {
+        use crate::agents::task_plan::TaskPlanTracker;
+
+        let events = run(TASK_PLAN);
+        // `system/init` extracts built-in default tools without `mcp__*` or `TaskCreate/Get/List/Update`,
+        // while preserving `Task` and `TaskStop`.
+        let defaults = events
+            .iter()
+            .find_map(|e| match e {
+                AdapterEvent::ClaudeDefaultTools { tools, .. } => Some(tools.as_slice()),
+                _ => None,
+            })
+            .expect("default tools");
+        assert_eq!(defaults, ["Task", "Bash", "Edit", "Glob", "Grep", "Read", "TaskStop", "Write"]);
+
+        // Replay all emitted TaskPlan ops through TaskPlanTracker with deterministic timestamps.
+        let mut tracker = TaskPlanTracker::default();
+        let mut t = 1_000_i64;
+        let mut updates = Vec::new();
+        for ev in &events {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                t += 1_000;
+                if let Some(list) = tracker.apply(op.clone(), t) {
+                    updates.push(list);
+                }
+            }
+        }
+        assert_eq!(updates.len(), 9, "3 creates + 6 status transitions");
+
+        let final_plan = tracker.tasks();
+        assert_eq!(final_plan.len(), 3);
+        assert_eq!(final_plan[0].id, "1");
+        assert_eq!(final_plan[0].title, "Write a.txt containing A");
+        assert_eq!(final_plan[0].active_label.as_deref(), Some("Writing a.txt"));
+        assert_eq!(final_plan[0].status, PlanTaskStatus::Completed);
+        assert!(final_plan[0].started_at.is_some() && final_plan[0].ended_at > final_plan[0].started_at);
+
+        assert_eq!(final_plan[1].id, "2");
+        assert_eq!(final_plan[1].active_label.as_deref(), Some("Writing b.txt"));
+        assert_eq!(final_plan[1].status, PlanTaskStatus::Completed);
+
+        assert_eq!(final_plan[2].id, "3");
+        assert_eq!(final_plan[2].active_label.as_deref(), Some("Listing files"));
+        assert_eq!(final_plan[2].status, PlanTaskStatus::Completed);
+    }
+
+    #[test]
+    fn task_list_task_get_resync_and_subagent_tasks_ignored() {
+        use crate::agents::task_plan::TaskPlanTracker;
+
+        let mut p = ClaudeParser::new();
+        let mut tracker = TaskPlanTracker::default();
+
+        // Sub-agent TaskCreate must not pollute the main chat's task plan.
+        let _ = p.feed(r#"{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"ms","content":[{"type":"tool_use","id":"toolu_sub_tc","name":"TaskCreate","input":{"subject":"Sub step","activeForm":"Working"}}]}}"#);
+        let sub_res = p.feed(r#"{"type":"user","parent_tool_use_id":"toolu_agent","message":{"role":"user","content":[{"tool_use_id":"toolu_sub_tc","type":"tool_result","content":"Task #1 created successfully: Sub step"}]},"tool_use_result":{"task":{"id":"1","subject":"Sub step"}}}"#);
+        assert!(!sub_res.iter().any(|e| matches!(e, AdapterEvent::TaskPlan(_))));
+
+        // Fallback id parsing when `tool_use_result` is absent.
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_c4","name":"TaskCreate","input":{"subject":"Build app","activeForm":"Building app"}}]}}"#);
+        let c4 = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_c4","type":"tool_result","content":"Task #4 created successfully: Build app"}]}}"#);
+        for ev in c4 {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 100);
+            }
+        }
+        assert_eq!(tracker.tasks().len(), 1);
+        assert_eq!(tracker.tasks()[0].id, "4");
+        assert_eq!(tracker.tasks()[0].active_label.as_deref(), Some("Building app"));
+
+        // TaskList resyncs tasks and preserves existing activeForm when omitted by TaskList.
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_list","name":"TaskList","input":{}}]}}"#);
+        let list_ev = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_list","type":"tool_result","content":"2 tasks"}]},"tool_use_result":{"tasks":[{"id":"4","subject":"Build app","status":"in_progress"},{"id":"5","subject":"Run tests","status":"pending"}]}}"#);
+        for ev in list_ev {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 200);
+            }
+        }
+        assert_eq!(tracker.tasks().len(), 2);
+        assert_eq!(tracker.tasks()[0].status, PlanTaskStatus::InProgress);
+        assert_eq!(tracker.tasks()[0].started_at, Some(200));
+        assert_eq!(tracker.tasks()[0].active_label.as_deref(), Some("Building app"));
+        assert_eq!(tracker.tasks()[1].id, "5");
+
+        // TaskGet resyncs a single task.
+        let _ = p.feed(r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"toolu_get","name":"TaskGet","input":{"taskId":"4"}}]}}"#);
+        let get_ev = p.feed(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_get","type":"tool_result","content":"Task #4"}]},"tool_use_result":{"task":{"id":"4","subject":"Build app","status":"completed"}}}"#);
+        for ev in get_ev {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 500);
+            }
+        }
+        assert_eq!(tracker.tasks()[0].status, PlanTaskStatus::Completed);
+        assert_eq!((tracker.tasks()[0].started_at, tracker.tasks()[0].ended_at), (Some(200), Some(500)));
     }
 }

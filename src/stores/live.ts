@@ -81,6 +81,7 @@ function fromSummary(s: ThreadSummary, previous?: LiveThread): LiveThread {
   const samePhase = previous !== undefined && STATUS[previous.status].active === active;
   return {
     ...s,
+    taskPlan: s.taskPlan ?? [],
     detail: samePhase ? previous.detail : null,
     runStartedAt: samePhase ? previous.runStartedAt : active ? s.updatedAt : s.createdAt,
     lastEventAt: Math.max(previous?.lastEventAt ?? 0, s.updatedAt),
@@ -128,6 +129,7 @@ export const useLive = create<LiveState>((set, get) => ({
                 pinnedAt: s.pinnedAt,
                 archivedAt: s.archivedAt,
                 workspace: s.workspace,
+                taskPlan: prev.taskPlan.length > 0 ? prev.taskPlan : (s.taskPlan ?? []),
               }
             : fromSummary(s, prev);
         const kept = keepIfSame(prev, next);
@@ -231,6 +233,9 @@ export const useLive = create<LiveState>((set, get) => ({
           break;
         case "BackgroundTasksChanged":
           next = { ...next, backgroundTasks: event.running };
+          break;
+        case "TaskPlanUpdated":
+          next = { ...next, taskPlan: event.tasks };
           break;
         case "TaskNotification":
         case "MessageDelta":

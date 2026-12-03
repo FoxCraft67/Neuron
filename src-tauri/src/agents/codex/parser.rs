@@ -9,7 +9,15 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::agents::AdapterEvent;
-use crate::agents::events::{DeltaChannel, ThreadStatus, TokenUsage};
+use crate::agents::events::{DeltaChannel, PlanTaskStatus, ThreadStatus, TokenUsage};
+use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPhase {
+    Started,
+    Updated,
+    Completed,
+}
 
 #[derive(Debug)]
 pub struct CodexParser {
@@ -68,8 +76,9 @@ impl CodexParser {
                 .map(|id| vec![AdapterEvent::SessionInit { session_ref: id.to_string(), model: None }])
                 .unwrap_or_default(),
             Some("turn.started") => vec![AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None }],
-            Some("item.started") => v.get("item").map(|i| self.on_item(i, false)).unwrap_or_default(),
-            Some("item.completed") => v.get("item").map(|i| self.on_item(i, true)).unwrap_or_default(),
+            Some("item.started") => v.get("item").map(|i| self.on_item(i, ItemPhase::Started)).unwrap_or_default(),
+            Some("item.updated") => v.get("item").map(|i| self.on_item(i, ItemPhase::Updated)).unwrap_or_default(),
+            Some("item.completed") => v.get("item").map(|i| self.on_item(i, ItemPhase::Completed)).unwrap_or_default(),
             Some("turn.completed") => {
                 let usage = v.get("usage").cloned().unwrap_or(Value::Null);
                 let input = u(&usage, "input_tokens");
@@ -111,10 +120,15 @@ impl CodexParser {
         }
     }
 
-    fn on_item(&mut self, item: &Value, completed: bool) -> Vec<AdapterEvent> {
+    fn on_item(&mut self, item: &Value, phase: ItemPhase) -> Vec<AdapterEvent> {
         let id = self.id(item);
+        let completed = phase == ItemPhase::Completed;
         let failed = item.get("status").and_then(Value::as_str) == Some("failed");
-        match item.get("type").and_then(Value::as_str) {
+        let kind = item.get("type").and_then(Value::as_str);
+        if phase == ItemPhase::Updated && kind != Some("todo_list") {
+            return Vec::new();
+        }
+        match kind {
             Some("command_execution") => {
                 let command = display_command(item.get("command").and_then(Value::as_str).unwrap_or(""));
                 let mut out = self.tool(id.clone(), "Shell", json!({ "command": command }));
@@ -195,6 +209,39 @@ impl CodexParser {
                 }
                 out
             }
+            Some("todo_list") => {
+                let raw_items = item.get("items").cloned().unwrap_or(Value::Null);
+                let mut out = self.tool(id.clone(), "todo_list", json!({ "items": raw_items }));
+                let mut drafts = Vec::new();
+                if let Some(entries) = item.get("items").and_then(Value::as_array) {
+                    let mut saw_current = false;
+                    for entry in entries {
+                        let Some(text) =
+                            entry.get("text").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let done = entry.get("completed").and_then(Value::as_bool).unwrap_or(false);
+                        // Codex has no in-progress state: the first non-completed item is the current one.
+                        let status = if done {
+                            PlanTaskStatus::Completed
+                        } else if !saw_current && !failed {
+                            saw_current = true;
+                            PlanTaskStatus::InProgress
+                        } else {
+                            PlanTaskStatus::Pending
+                        };
+                        drafts.push(PlanTaskDraft { id: None, title: text.to_string(), active_label: None, status });
+                    }
+                }
+                if !drafts.is_empty() {
+                    out.push(AdapterEvent::TaskPlan(TaskPlanOp::ReplaceList(drafts)));
+                }
+                if completed {
+                    out.push(AdapterEvent::ToolCallResult { id, output: String::new(), is_error: failed });
+                }
+                out
+            }
             Some(kind @ ("agent_message" | "reasoning")) if completed => {
                 let text = item.get("text").and_then(Value::as_str).unwrap_or("").to_string();
                 if text.trim().is_empty() {
@@ -260,5 +307,53 @@ mod tests {
     fn command_display() {
         assert_eq!(display_command(r#""C:\ps.exe" -Command 'npm test'"#), "npm test");
         assert_eq!(display_command("ls -la"), "ls -la");
+    }
+
+    #[test]
+    fn todo_list_tracks_progress_across_started_updated_completed() {
+        use crate::agents::task_plan::TaskPlanTracker;
+
+        let mut p = CodexParser::new("n");
+        let mut tracker = TaskPlanTracker::default();
+
+        let started = p.feed(r#"{"type":"item.started","item":{"id":"item_1","type":"todo_list","items":[{"text":"Write a.txt","completed":false},{"text":"Write b.txt","completed":false},{"text":"List files","completed":false}]}}"#);
+        assert!(started.iter().any(|e| matches!(e, AdapterEvent::ToolCallStart { id, name, .. } if id == "codex:n:item_1" && name == "todo_list")));
+        for ev in started {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 1000);
+            }
+        }
+        assert_eq!(tracker.tasks().len(), 3);
+        assert_eq!(tracker.tasks()[0].status, PlanTaskStatus::InProgress);
+        assert_eq!(tracker.tasks()[0].started_at, Some(1000));
+        assert_eq!(tracker.tasks()[1].status, PlanTaskStatus::Pending);
+        assert_eq!(tracker.tasks()[2].status, PlanTaskStatus::Pending);
+
+        let updated = p.feed(r#"{"type":"item.updated","item":{"id":"item_1","type":"todo_list","items":[{"text":"Write a.txt","completed":true},{"text":"Write b.txt","completed":false},{"text":"List files","completed":false}]}}"#);
+        // No duplicate ToolCallStart for the same item id.
+        assert!(!updated.iter().any(|e| matches!(e, AdapterEvent::ToolCallStart { .. })));
+        for ev in updated {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 3000);
+            }
+        }
+        assert_eq!(tracker.tasks()[0].status, PlanTaskStatus::Completed);
+        assert_eq!((tracker.tasks()[0].started_at, tracker.tasks()[0].ended_at), (Some(1000), Some(3000)));
+        assert_eq!(tracker.tasks()[1].status, PlanTaskStatus::InProgress);
+        assert_eq!(tracker.tasks()[1].started_at, Some(3000));
+
+        let completed = p.feed(r#"{"type":"item.completed","item":{"id":"item_1","type":"todo_list","items":[{"text":"Write a.txt","completed":true},{"text":"Write b.txt","completed":true},{"text":"List files","completed":true}]}}"#);
+        assert!(
+            completed.iter().any(
+                |e| matches!(e, AdapterEvent::ToolCallResult { id, is_error: false, .. } if id == "codex:n:item_1")
+            )
+        );
+        for ev in completed {
+            if let AdapterEvent::TaskPlan(op) = ev {
+                tracker.apply(op, 6000);
+            }
+        }
+        assert!(tracker.tasks().iter().all(|t| t.status == PlanTaskStatus::Completed));
+        assert_eq!((tracker.tasks()[1].started_at, tracker.tasks()[1].ended_at), (Some(3000), Some(6000)));
     }
 }

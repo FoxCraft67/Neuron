@@ -22,6 +22,7 @@ use crate::agents::events::{
 };
 use crate::agents::generic::GenericAdapter;
 use crate::agents::subagents::{self, ProcAgent, SubagentTracker, TrackerUpdate};
+use crate::agents::task_plan::TaskPlanTracker;
 use crate::agents::{
     AdapterEvent, AgentAdapter, PermissionDecision, SessionCommand, SessionSpec, TurnPid, kill_process_tree,
 };
@@ -73,6 +74,8 @@ struct ActiveSession {
     permission_mode: String,
     /// Unified diffs returned by remote `Write`/`Edit` tool calls, drained when `ToolCallResult` arrives.
     remote_changes: Vec<crate::agents::file_changes::FileChange>,
+    /// Live task plan / steps reported by the agent for this chat.
+    task_plan: TaskPlanTracker,
 }
 
 pub struct AgentRegistry {
@@ -500,6 +503,22 @@ impl AgentRegistry {
         };
         let inter_chat_auto_send = app_settings.inter_chat.mode == crate::app_settings::InterChatMode::Send
             && app_settings.inter_chat.auto_send_cli;
+        let claude_default_tools: Vec<String> = if runtime.agent == AgentKind::ClaudeCode {
+            state
+                .db
+                .call(|c| crate::db::settings::claude_default_tools(c))
+                .await
+                .ok()
+                .flatten()
+                .map(|known| known.tools)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let initial_plan = {
+            let tid = runtime.id.clone();
+            state.db.call(move |c| threads::get_task_plan(c, &tid)).await.unwrap_or_default()
+        };
 
         let spec = SessionSpec {
             thread_id: runtime.id.clone(),
@@ -535,6 +554,7 @@ impl AgentRegistry {
             remote_mcp,
             attachments_dir: Some(crate::attachments::root(&state.paths.data_dir)),
             generic,
+            claude_default_tools,
         };
         let handle = adapter.start(&spec)?;
         *generation += 1;
@@ -561,6 +581,7 @@ impl AgentRegistry {
                 workspace: runtime.workspace.clone(),
                 permission_mode: runtime.permission_mode.clone(),
                 remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::from_tasks(initial_plan),
             },
         );
         tracing::info!(thread = %runtime.id, pid = ?handle.pid, resume = spec.resume.is_some(), "agent session started");
@@ -907,6 +928,30 @@ impl AgentRegistry {
                     }
                     let tid = id.clone();
                     persist!(move |c| threads::set_session(c, &tid, &session_ref, m.as_deref()));
+                }
+                AdapterEvent::ClaudeDefaultTools { tools, version } => {
+                    // Only a session launched without `--tools` reports the real defaults: learn them when none are
+                    // known; a session launched with them only checks the CLI version (another one → forget, the next
+                    // session starts without `--tools` and learns the new list). Remote workspace chats run with
+                    // `--disallowedTools`: never learn from them.
+                    if rt.workspace.is_none() && !tools.is_empty() {
+                        persist!(move |c| crate::db::settings::learn_claude_default_tools(c, tools, version));
+                    }
+                }
+                AdapterEvent::TaskPlan(op) => {
+                    let now = now_ms();
+                    let updated = {
+                        let mut sessions = self.lock();
+                        sessions
+                            .get_mut(&id)
+                            .filter(|s| s.generation == generation)
+                            .and_then(|s| s.task_plan.apply(op, now))
+                    };
+                    if let Some(tasks) = updated {
+                        let (tid, snapshot) = (id.clone(), tasks.clone());
+                        persist!(move |c| threads::set_task_plan(c, &tid, &snapshot));
+                        emit(sink, &id, AgentEvent::TaskPlanUpdated { tasks });
+                    }
                 }
                 AdapterEvent::Status { status, detail } => {
                     let (changed, status_changed, detail) = set_status(status, detail, &mut last_status);
@@ -1560,6 +1605,7 @@ mod tests {
                 workspace: None,
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
             },
         );
         // Another card still pending: the chat keeps waiting.
@@ -1637,6 +1683,7 @@ mod tests {
                 workspace: None,
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
             },
         );
         let rt = ThreadRuntime {
@@ -1743,6 +1790,147 @@ mod tests {
             chat::ChatItem::TaskNotification { status: ToolStatus::Ok, summary, .. }
                 if summary == "watch1 completed (exit code 0)"
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_persists_task_plan_and_claude_default_tools() {
+        use crate::agents::events::PlanTaskStatus;
+        use crate::agents::task_plan::TaskPlanOp;
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-plan-pump-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                     VALUES ('tp1', 'claude_code', 'Plan', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        registry.lock().insert(
+            "tp1".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: None,
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "manual".into(),
+                remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
+            },
+        );
+        let rt = ThreadRuntime {
+            id: "tp1".into(),
+            agent: AgentKind::ClaudeCode,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Plan".into(),
+            workspace: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+            })
+        };
+
+        ev_tx
+            .send(AdapterEvent::ClaudeDefaultTools {
+                tools: vec!["Bash".into(), "Read".into(), "Write".into()],
+                version: Some("2.1.333".into()),
+            })
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::Create {
+                id: "1".into(),
+                title: "Write a.txt".into(),
+                active_label: Some("Writing a.txt".into()),
+            }))
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::Update {
+                id: "1".into(),
+                title: None,
+                active_label: None,
+                status: Some(PlanTaskStatus::InProgress),
+            }))
+            .unwrap();
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::Update {
+                id: "1".into(),
+                title: None,
+                active_label: None,
+                status: Some(PlanTaskStatus::Completed),
+            }))
+            .unwrap();
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        let stored_tools =
+            state.db.call(|c| crate::db::settings::get(c, crate::db::settings::CLAUDE_DEFAULT_TOOLS)).await.unwrap();
+        assert_eq!(stored_tools, Some(json!({ "version": "2.1.333", "tools": ["Bash", "Read", "Write"] })));
+
+        let summary = state.db.call(|c| threads::get(c, "tp1")).await.unwrap().unwrap();
+        assert_eq!(summary.task_plan.len(), 1);
+        assert_eq!(summary.task_plan[0].title, "Write a.txt");
+        assert_eq!(summary.task_plan[0].active_label.as_deref(), Some("Writing a.txt"));
+        assert_eq!(summary.task_plan[0].status, PlanTaskStatus::Completed);
+        assert!(summary.task_plan[0].started_at.is_some());
+        assert!(summary.task_plan[0].ended_at.is_some());
+
+        let emitted: Vec<Value> =
+            collector.0.lock().unwrap().iter().filter(|e| e["event"]["kind"] == "TaskPlanUpdated").cloned().collect();
+        assert_eq!(emitted.len(), 3);
+        assert_eq!(emitted[2]["event"]["tasks"][0]["status"], "completed");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

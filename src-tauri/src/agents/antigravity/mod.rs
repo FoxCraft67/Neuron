@@ -188,6 +188,7 @@ mod tests {
             remote_mcp: None,
             attachments_dir: Some(PathBuf::from(r"C:\Users\alice\AppData\Roaming\dev.neuron.app\attachments")),
             generic: None,
+            claude_default_tools: Vec::new(),
         };
         let args = build_args(&spec);
         let joined = args.join(" ");
@@ -222,6 +223,7 @@ mod tests {
             remote_mcp: Some(remote.clone()),
             attachments_dir: None,
             generic: None,
+            claude_default_tools: Vec::new(),
         };
         let args = build_args(&spec);
         let joined = args.join(" ");
@@ -265,6 +267,7 @@ mod tests {
             remote_mcp: None,
             attachments_dir: None,
             generic: None,
+            claude_default_tools: Vec::new(),
         };
         let without = build_args(&spec).join(" ");
         assert!(without.contains("mcp(neuron/neuron_chats)"));

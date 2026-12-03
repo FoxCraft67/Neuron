@@ -12,13 +12,16 @@ import { PlanBlock } from "./PlanBlock";
 import { QuestionCard } from "./QuestionCard";
 import { QuestionSummary } from "./QuestionSummary";
 import { TaskNotificationLine } from "./TaskNotificationLine";
+import { TaskPlanCard } from "./TaskPlanCard";
+import { EMPTY_PLAN } from "./taskPlanUtils";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolBlock } from "./ToolBlock";
-import { baseToolName } from "./toolMeta";
+import { baseToolName, isPlanToolName } from "./toolMeta";
 import { MarkdownFileCard } from "./MarkdownFileCard";
 import { baseName, documentText, isDocument, isPlanName } from "./planDocs";
 import { TurnMarker } from "./TurnMarker";
 import { UserMessage } from "./UserMessage";
+import { useLive } from "@/stores/live";
 import { t } from "@/i18n";
 
 type ToolItem = Extract<ChatItem, { kind: "tool" }>;
@@ -118,15 +121,21 @@ export const Timeline = memo(function Timeline({
   items,
   threadId,
   agent,
+  active,
 }: {
   items: ChatItem[];
   threadId: string;
   agent: AgentKind;
+  active: boolean;
 }) {
   // Items present at first render (history) don't animate; only what arrives afterwards does.
   const initial = useRef<Set<string> | null>(null);
   if (initial.current === null) initial.current = new Set(items.map((i) => i.id));
   const seen = initial.current;
+
+  const taskPlan = useLive((s) => s.threads[threadId]?.taskPlan ?? EMPTY_PLAN);
+  const firstPlanToolIdx = items.findIndex((i) => i.kind === "tool" && isPlanToolName(i.name));
+  const foldPlanTools = taskPlan.length > 0 || active;
 
   let lastUserId: string | null = null;
   for (let i = items.length - 1; i >= 0; i--) {
@@ -139,18 +148,35 @@ export const Timeline = memo(function Timeline({
 
   return (
     <>
-      {items.map((item) => (
-        <div key={item.id} className={cn("min-w-0", !seen.has(item.id) && ENTER[item.kind])}>
-          <TimelineItem
-            item={item}
-            threadId={threadId}
-            fresh={!seen.has(item.id)}
-            agent={agent}
-            isLastUser={item.kind === "user" && item.id === lastUserId}
-            canResend={item.kind === "error" && hasUser}
-          />
+      {items.map((item, idx) => {
+        if (item.kind === "tool" && isPlanToolName(item.name) && foldPlanTools) {
+          if (idx === firstPlanToolIdx && taskPlan.length > 0) {
+            return (
+              <div key="task-plan-card" className="min-w-0">
+                <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} />
+              </div>
+            );
+          }
+          return null;
+        }
+        return (
+          <div key={item.id} className={cn("min-w-0", !seen.has(item.id) && ENTER[item.kind])}>
+            <TimelineItem
+              item={item}
+              threadId={threadId}
+              fresh={!seen.has(item.id)}
+              agent={agent}
+              isLastUser={item.kind === "user" && item.id === lastUserId}
+              canResend={item.kind === "error" && hasUser}
+            />
+          </div>
+        );
+      })}
+      {taskPlan.length > 0 && firstPlanToolIdx === -1 && (
+        <div key="task-plan-card" className="min-w-0">
+          <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} />
         </div>
-      ))}
+      )}
     </>
   );
 });

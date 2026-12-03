@@ -17,6 +17,20 @@ export function baseToolName(name: string): string {
   return dot >= 0 ? afterUnderscore.slice(dot + 1) : afterUnderscore;
 }
 
+/** Planning tools whose raw tool cards are folded into a single `TaskPlanCard`. */
+const PLAN_TOOL_NAMES = new Set([
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskList",
+  "TaskGet",
+  "todo_list",
+  "update_steps",
+]);
+
+export function isPlanToolName(name: string): boolean {
+  return PLAN_TOOL_NAMES.has(baseToolName(name));
+}
+
 export function toolIcon(name: string): LucideIcon {
   const base = baseToolName(name);
   switch (base) {

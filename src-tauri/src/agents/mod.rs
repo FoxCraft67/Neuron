@@ -21,6 +21,7 @@ pub mod registry;
 pub mod slash;
 pub mod subagents;
 pub mod summary;
+pub mod task_plan;
 
 use std::path::PathBuf;
 
@@ -54,6 +55,9 @@ pub struct SessionSpec {
     pub attachments_dir: Option<PathBuf>,
     /// Generic CLI to run (AgentKind::Generic), resolved from Paramètres by the chat's model id.
     pub generic: Option<crate::app_settings::GenericCliProfile>,
+    /// Last seen default built-in tools from Claude Code's `system/init` (excluding MCP and Task* plan tools).
+    /// When non-empty, Claude Code is started with `--tools=<defaults>,TaskCreate,TaskGet,TaskList,TaskUpdate`.
+    pub claude_default_tools: Vec<String>,
 }
 
 /// A user message: text plus attached files (Neuron's copies, see `attachments`).
@@ -158,6 +162,14 @@ pub enum AdapterEvent {
         session_ref: String,
         model: Option<String>,
     },
+    /// Built-in default tools reported by Claude Code's `system/init` (MCP and task-plan tools stripped), with the
+    /// CLI version that reported them.
+    ClaudeDefaultTools {
+        tools: Vec<String>,
+        version: Option<String>,
+    },
+    /// Live task plan update from an agent (Claude TaskCreate/Update/List/Get, Codex todo_list, agy update_steps).
+    TaskPlan(task_plan::TaskPlanOp),
     Status {
         status: ThreadStatus,
         detail: Option<String>,

@@ -45,6 +45,7 @@ import { PASTE_ATTACHMENTS_EVENT, type PastedAttachments } from "@/lib/pasteGuar
 import { toast } from "@/stores/toast";
 import { useChat } from "@/stores/chat";
 import { NewMessagesPill } from "./NewMessagesPill";
+import { TaskPlanBar } from "./TaskPlanBar";
 import { locale, t } from "@/i18n";
 
 /** Pointer travel (px) before a press on the top edge counts as a resize drag. */
@@ -678,6 +679,7 @@ export const Composer = memo(function Composer({
               </span>
             </div>
           )}
+          <TaskPlanBar threadId={threadId} active={active} />
           <InputGroup
             className="rounded-xl bg-card shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-snappy dark:bg-card"
           >

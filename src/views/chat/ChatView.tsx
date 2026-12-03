@@ -168,7 +168,7 @@ export function ChatView({ threadId }: { threadId: string }) {
             </p>
           </div>
         ) : (
-          <Timeline items={items} threadId={threadId} agent={agent} />
+          <Timeline items={items} threadId={threadId} agent={agent} active={active} />
         )}
         {loaded && working && <WorkingIndicator threadId={threadId} />}
         {/* Codex / Antigravity: no plan approval of their own, offer to run the plan once they answered. */}

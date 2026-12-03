@@ -142,6 +142,16 @@ const chat = {
   emptyPlan: "_Plan vide._",
   planDropped: "non retenu",
   updated: "mis à jour",
+  // TaskPlanCard / TaskPlanBar (live step plans)
+  taskPlanTitle: "Plan des tâches",
+  taskPlanProgress: "{done}/{total}",
+  taskPlanStep: "Étape {current}/{total}",
+  taskPlanTotal: "Total",
+  taskPlanJump: "Voir le plan dans la conversation",
+  taskStatusPending: "En attente",
+  taskStatusInProgress: "En cours",
+  taskStatusCompleted: "Terminé",
+  taskStatusCancelled: "Annulé",
 
   // QuestionCard
   agentQuestions: "Questions de l'agent",
