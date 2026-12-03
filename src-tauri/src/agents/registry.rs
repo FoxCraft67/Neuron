@@ -229,6 +229,18 @@ fn project_root(runtime: &ThreadRuntime) -> Option<&std::path::Path> {
 /// Last context usage emitted for a chat: (used tokens, window, compaction %, compaction time).
 type ContextSnapshot = (i64, Option<i64>, Option<u8>, Option<i64>);
 
+/// Events that mean the agent is working on a turn (as opposed to bookkeeping or the end of a turn).
+fn marks_agent_working(event: &AdapterEvent) -> bool {
+    match event {
+        AdapterEvent::Status { status, .. } => status.is_active(),
+        AdapterEvent::TextDelta { .. }
+        | AdapterEvent::BlockCompleted { .. }
+        | AdapterEvent::ToolCallStart { .. }
+        | AdapterEvent::PermissionRequest { .. } => true,
+        _ => false,
+    }
+}
+
 impl AgentRegistry {
     /// What the agent is told about Neuron (memory, inter-chat, project context, remote workspace). None for generic CLIs.
     async fn intro(&self, db: &Db, runtime: &ThreadRuntime) -> Option<String> {
@@ -1001,6 +1013,14 @@ impl AgentRegistry {
                 },
                 Some(event) = injected.recv() => event,
             };
+            // A turn the agent starts by itself (e.g. Claude woken by a finished background task) never went through
+            // `send_prompt`: mark the session busy on its first sign of work, or `reap_idle` would kill it mid-turn.
+            if marks_agent_working(&event) {
+                if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation && !s.busy) {
+                    s.busy = true;
+                    s.turn_started.get_or_insert_with(Instant::now);
+                }
+            }
             match event {
                 AdapterEvent::SessionInit { session_ref, model: m } => {
                     if model.is_none() {
@@ -2550,5 +2570,15 @@ mod tests {
         assert_eq!(nodes[1].status, SubagentStatus::Completed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_started_turns_count_as_work() {
+        use crate::agents::events::DeltaChannel;
+        let text = AdapterEvent::TextDelta { item_id: "m".into(), channel: DeltaChannel::Text, text: "hi".into() };
+        assert!(marks_agent_working(&text));
+        assert!(marks_agent_working(&AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None }));
+        assert!(!marks_agent_working(&AdapterEvent::Status { status: ThreadStatus::Done, detail: None }));
+        assert!(!marks_agent_working(&AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }));
     }
 }
