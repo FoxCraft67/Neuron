@@ -358,9 +358,11 @@ impl SubagentTracker {
         }
     }
 
-    /// The launching tool call of a foreground native task returned.
-    pub fn task_returned(&mut self, id: &str) {
+    /// The launching tool call of a foreground native task returned. Returns `true` if one was still running.
+    pub fn task_returned(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
         self.entries.retain(|e| !(e.id == id && e.source == SubagentSource::Task && !e.background));
+        self.entries.len() < before
     }
 
     pub fn is_tracked(&self, id: &str) -> bool {

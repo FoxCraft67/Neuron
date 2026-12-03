@@ -16,6 +16,13 @@ use crate::agents::AdapterEvent;
 use crate::agents::events::{DeltaChannel, PlanTaskStatus, SubagentStatus, ThreadStatus, TokenUsage};
 use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp, parse_status};
 
+#[derive(Debug, Clone)]
+struct ActiveSubagent {
+    id: String,
+    role: Option<String>,
+    conversation_id: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct AntigravityParser {
     /// Unique per process: step indexes may restart when a conversation is resumed.
@@ -26,8 +33,14 @@ pub struct AntigravityParser {
     turn_usage: TokenUsage,
     /// True once at least one step in the current turn reported per-step usage (used for context size).
     turn_saw_step_context: bool,
-    /// Running sub-agents: (id, role).
-    subagents: Vec<(String, Option<String>)>,
+    /// Roles defined via `define_subagent` (`Name` → `Description`).
+    defined_roles: HashMap<String, String>,
+    /// Running sub-agents.
+    subagents: Vec<ActiveSubagent>,
+    /// Sub-agent `conversation_id` (learned on `invoke_subagent` DONE) → stable node id.
+    conv_to_node: HashMap<String, String>,
+    /// Invocations / follow-up messages sent per node id.
+    message_counts: HashMap<String, u32>,
 }
 
 fn u(v: &Value, key: &str) -> u64 {
@@ -59,7 +72,10 @@ fn subagent(id: String, status: SubagentStatus) -> AdapterEvent {
         last_tool: None,
         agent: Some("antigravity".into()),
         parent_id: None,
+        parent_node_id: None,
+        prompt: None,
         output: None,
+        message_count: None,
     }
 }
 
@@ -81,7 +97,10 @@ impl AntigravityParser {
             finished_tools: HashSet::new(),
             turn_usage: TokenUsage::default(),
             turn_saw_step_context: false,
+            defined_roles: HashMap::new(),
             subagents: Vec::new(),
+            conv_to_node: HashMap::new(),
+            message_counts: HashMap::new(),
         }
     }
 
@@ -180,6 +199,38 @@ impl AntigravityParser {
                     (raw_name.to_string(), raw_params)
                 };
                 if self.started_tools.insert(step) {
+                    if name == "define_subagent" {
+                        if let (Some(role_name), Some(desc)) = (s_(&input, "Name"), s_(&input, "Description")) {
+                            self.defined_roles.insert(role_name, desc);
+                        }
+                    } else if name == "browser_subagent" {
+                        let id = self.id(step);
+                        self.subagents.push(ActiveSubagent {
+                            id: id.clone(),
+                            role: Some("browser_subagent".into()),
+                            conversation_id: None,
+                        });
+                        self.message_counts.insert(id.clone(), 1);
+                        let mut event = subagent(id, SubagentStatus::Running);
+                        if let AdapterEvent::Subagent { description, subagent_type, message_count, .. } = &mut event {
+                            *description = Some("browser_subagent".into());
+                            *subagent_type = Some("browser_subagent".into());
+                            *message_count = Some(1);
+                        }
+                        out.push(event);
+                    } else if name == "send_message" {
+                        let target = s_(&input, "Recipient").or_else(|| s_(&input, "recipient"));
+                        if let Some(node_id) = target.as_deref().and_then(|c| self.conv_to_node.get(c)).cloned() {
+                            let count = self.message_counts.entry(node_id.clone()).or_insert(1);
+                            *count = count.saturating_add(1);
+                            let mut event = subagent(node_id, SubagentStatus::Running);
+                            if let AdapterEvent::Subagent { prompt, message_count, .. } = &mut event {
+                                *prompt = s_(&input, "Message").or_else(|| s_(&input, "message"));
+                                *message_count = Some(*count);
+                            }
+                            out.push(event);
+                        }
+                    }
                     out.push(AdapterEvent::ToolCallStart {
                         id: self.id(step),
                         name: name.clone(),
@@ -192,11 +243,18 @@ impl AntigravityParser {
                     let is_error = state != "DONE";
                     let output = s.pointer("/tool_info/output").and_then(Value::as_str).unwrap_or_default();
                     if name == "manage_subagents" && !is_error {
-                        let kill_all =
-                            s.pointer("/tool_info/parameters/Action").and_then(Value::as_str) == Some("kill_all");
+                        let action = s.pointer("/tool_info/parameters/Action").and_then(Value::as_str);
+                        let kill_all = action == Some("kill_all");
                         let roles = killed_roles(output);
-                        out.extend(self.end_subagents(SubagentStatus::Completed, |role| {
-                            kill_all || role.is_some_and(|r| roles.contains(&r))
+                        let conv_ids: Vec<&str> = s
+                            .pointer("/tool_info/parameters/ConversationIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        out.extend(self.end_subagents(SubagentStatus::Completed, |sub| {
+                            kill_all
+                                || sub.role.as_deref().is_some_and(|r| roles.contains(&r))
+                                || sub.conversation_id.as_deref().is_some_and(|c| conv_ids.contains(&c))
                         }));
                     }
                     if name == "update_steps" && !is_error {
@@ -231,54 +289,113 @@ impl AntigravityParser {
                         .or_else(|| s.pointer("/tool_info/error").and_then(Value::as_str))
                         .filter(|e| !e.trim().is_empty())
                         .map(str::to_string);
-                    out.push(AdapterEvent::ToolCallResult {
-                        id: self.id(step),
-                        output: err_text.unwrap_or_else(|| {
-                            if is_error { crate::tr!("État : {state}", "State: {state}") } else { output.to_string() }
-                        }),
-                        is_error,
+                    let final_output = err_text.unwrap_or_else(|| {
+                        if is_error { crate::tr!("État : {state}", "State: {state}") } else { output.to_string() }
                     });
+                    if name == "browser_subagent" {
+                        let id = self.id(step);
+                        self.subagents.retain(|sub| sub.id != id);
+                        let mut event =
+                            subagent(id, if is_error { SubagentStatus::Failed } else { SubagentStatus::Completed });
+                        if let AdapterEvent::Subagent { output: sub_out, .. } = &mut event {
+                            *sub_out = (!final_output.trim().is_empty()).then(|| final_output.clone());
+                        }
+                        out.push(event);
+                    }
+                    out.push(AdapterEvent::ToolCallResult { id: self.id(step), output: final_output, is_error });
                     out.push(AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None });
                 }
             }
             Some("subagent") => {
                 let launcher = self.id(step);
+                let tool_name = s_(s, "tool_name").unwrap_or_else(|| "invoke_subagent".into());
                 let subs = s.pointer("/subagent_info/subagents").and_then(Value::as_array).cloned().unwrap_or_default();
                 if self.started_tools.insert(step) {
                     out.push(AdapterEvent::ToolCallStart {
                         id: launcher.clone(),
-                        name: s_(s, "tool_name").unwrap_or_else(|| "invoke_subagent".into()),
+                        name: tool_name.clone(),
                         input: s.get("subagent_info").cloned().unwrap_or(Value::Null),
                         parent_id: None,
                     });
-                    for (i, sub) in subs.iter().enumerate() {
-                        let id = format!("{launcher}:{i}");
-                        let role = s_(sub, "role");
-                        self.subagents.push((id.clone(), role.clone()));
-                        let mut event = subagent(id, SubagentStatus::Running);
-                        if let AdapterEvent::Subagent { description, subagent_type, parent_id, output, .. } = &mut event
-                        {
-                            *description = role;
-                            *subagent_type = s_(sub, "type_name");
-                            *parent_id = Some(launcher.clone());
-                            *output = s_(sub, "initial_prompt");
+                    if subs.is_empty() {
+                        // Generic sub-agent step without a `subagents[]` payload (e.g. `browser_subagent`).
+                        self.subagents.push(ActiveSubagent {
+                            id: launcher.clone(),
+                            role: Some(tool_name.clone()),
+                            conversation_id: None,
+                        });
+                        self.message_counts.insert(launcher.clone(), 1);
+                        let mut event = subagent(launcher.clone(), SubagentStatus::Running);
+                        if let AdapterEvent::Subagent { description, subagent_type, message_count, .. } = &mut event {
+                            *description = Some(tool_name.clone());
+                            *subagent_type = Some(tool_name.clone());
+                            *message_count = Some(1);
                         }
                         out.push(event);
+                    } else {
+                        for (i, sub) in subs.iter().enumerate() {
+                            let id = format!("{launcher}:{i}");
+                            let role = s_(sub, "role");
+                            let type_name = s_(sub, "type_name");
+                            let conv_id = s_(sub, "conversation_id");
+                            if let Some(cid) = &conv_id {
+                                self.conv_to_node.insert(cid.clone(), id.clone());
+                            }
+                            let label = role
+                                .clone()
+                                .or_else(|| type_name.as_deref().and_then(|t| self.defined_roles.get(t)).cloned())
+                                .or_else(|| type_name.clone());
+                            self.subagents.push(ActiveSubagent {
+                                id: id.clone(),
+                                role: role.or_else(|| label.clone()),
+                                conversation_id: conv_id,
+                            });
+                            self.message_counts.insert(id.clone(), 1);
+                            let mut event = subagent(id, SubagentStatus::Running);
+                            if let AdapterEvent::Subagent {
+                                description,
+                                subagent_type,
+                                parent_id,
+                                prompt,
+                                message_count,
+                                ..
+                            } = &mut event
+                            {
+                                *description = label;
+                                *subagent_type = type_name;
+                                *parent_id = Some(launcher.clone());
+                                *prompt = s_(sub, "initial_prompt");
+                                *message_count = Some(1);
+                            }
+                            out.push(event);
+                        }
                     }
                 }
                 if done && self.finished_tools.insert(step) {
                     self.add_usage(s.get("usage"), &mut out);
                     let is_error = state != "DONE";
+                    for (i, sub) in subs.iter().enumerate() {
+                        if let Some(cid) = s_(sub, "conversation_id") {
+                            let node_id = format!("{launcher}:{i}");
+                            self.conv_to_node.insert(cid.clone(), node_id.clone());
+                            if let Some(active) = self.subagents.iter_mut().find(|a| a.id == node_id) {
+                                active.conversation_id = Some(cid);
+                            }
+                        }
+                    }
                     if is_error {
                         let prefix = format!("{launcher}:");
                         let ids: Vec<String> = self
                             .subagents
                             .iter()
-                            .filter(|(id, _)| id.starts_with(&prefix))
-                            .map(|(id, _)| id.clone())
+                            .filter(|a| a.id == launcher || a.id.starts_with(&prefix))
+                            .map(|a| a.id.clone())
                             .collect();
-                        self.subagents.retain(|(id, _)| !ids.contains(id));
+                        self.subagents.retain(|a| !ids.contains(&a.id));
                         out.extend(ids.into_iter().map(|id| subagent(id, SubagentStatus::Failed)));
+                    } else if subs.is_empty() && self.subagents.iter().any(|a| a.id == launcher) {
+                        self.subagents.retain(|a| a.id != launcher);
+                        out.push(subagent(launcher.clone(), SubagentStatus::Completed));
                     }
                     let roles: Vec<&str> =
                         subs.iter().filter_map(|sub| sub.get("role").and_then(Value::as_str)).collect();
@@ -297,13 +414,17 @@ impl AntigravityParser {
         out
     }
 
-    /// Ends the running sub-agents whose role matches.
-    fn end_subagents(&mut self, status: SubagentStatus, matches: impl Fn(Option<&str>) -> bool) -> Vec<AdapterEvent> {
+    /// Ends the running sub-agents matching the predicate.
+    fn end_subagents(
+        &mut self,
+        status: SubagentStatus,
+        matches: impl Fn(&ActiveSubagent) -> bool,
+    ) -> Vec<AdapterEvent> {
         let mut out = Vec::new();
-        self.subagents.retain(|(id, role)| {
-            let ends = matches(role.as_deref());
+        self.subagents.retain(|sub| {
+            let ends = matches(sub);
             if ends {
-                out.push(subagent(id.clone(), status));
+                out.push(subagent(sub.id.clone(), status));
             }
             !ends
         });
@@ -443,11 +564,75 @@ mod tests {
             ]
         );
         assert!(events.iter().any(|e| matches!(e, AdapterEvent::Subagent {
-            tool_call_id, subagent_type: Some(t), parent_id: Some(p), output: Some(o), ..
-        } if tool_call_id == "agy:n:2:0" && t == "research" && p == "agy:n:2" && o.contains("OK"))));
+            tool_call_id, subagent_type: Some(t), parent_id: Some(p), prompt: Some(pr), message_count: Some(1), ..
+        } if tool_call_id == "agy:n:2:0" && t == "research" && p == "agy:n:2" && pr.contains("OK"))));
         assert!(events.iter().any(|e| matches!(e, AdapterEvent::ToolCallResult { id, output, .. }
             if id == "agy:n:8" && output.contains("Successfully killed 2 subagent(s)"))));
         assert!(parser.subagents.is_empty());
+    }
+
+    const DEFINE_AND_INVOKE: &str = include_str!("fixtures/define_and_invoke.jsonl");
+
+    #[test]
+    fn define_invoke_send_message_and_browser_subagent() {
+        let mut parser = AntigravityParser::new("n");
+        let events: Vec<AdapterEvent> = DEFINE_AND_INVOKE.lines().flat_map(|l| parser.feed(l)).collect();
+        assert_eq!(
+            parser.defined_roles.get("checker").map(String::as_str),
+            Some("Verifies files and their contents in the workspace.")
+        );
+        assert_eq!(
+            parser.conv_to_node.get("209140fb-48a7-4031-b541-4eb3e2065658").map(String::as_str),
+            Some("agy:n:15:0")
+        );
+        assert!(events.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            description: Some(d),
+            subagent_type: Some(t),
+            status: SubagentStatus::Running,
+            prompt: Some(pr),
+            message_count: Some(1),
+            ..
+        } if tool_call_id == "agy:n:15:0" && d == "File Checker" && t == "checker" && pr.contains("a.txt"))));
+        // Ends with turn result.
+        assert!(events.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            status: SubagentStatus::Completed,
+            ..
+        } if tool_call_id == "agy:n:15:0")));
+
+        // Follow-up send_message increments message_count on the same node id.
+        let msg_ev = parser.feed(
+            r#"{"event":"step_update","step_update":{"step_index":20,"state":"ACTIVE","step_type":"tool","tool_name":"send_message","tool_info":{"name":"send_message","parameters":{"Recipient":"209140fb-48a7-4031-b541-4eb3e2065658","Message":"Re-check b.txt"}}}}"#,
+        );
+        assert!(msg_ev.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            status: SubagentStatus::Running,
+            prompt: Some(pr),
+            message_count: Some(2),
+            ..
+        } if tool_call_id == "agy:n:15:0" && pr == "Re-check b.txt")));
+
+        // Generic browser_subagent handled by name without assuming parameter fields.
+        let b1 = parser.feed(
+            r#"{"event":"step_update","step_update":{"step_index":21,"state":"ACTIVE","step_type":"tool","tool_name":"browser_subagent","tool_info":{"name":"browser_subagent","parameters":{}}}}"#,
+        );
+        assert!(b1.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            description: Some(d),
+            status: SubagentStatus::Running,
+            message_count: Some(1),
+            ..
+        } if tool_call_id == "agy:n:21" && d == "browser_subagent")));
+        let b2 = parser.feed(
+            r#"{"event":"step_update","step_update":{"step_index":21,"state":"DONE","step_type":"tool","tool_name":"browser_subagent","tool_info":{"name":"browser_subagent","parameters":{},"output":"Page verified"}}}"#,
+        );
+        assert!(b2.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            status: SubagentStatus::Completed,
+            output: Some(o),
+            ..
+        } if tool_call_id == "agy:n:21" && o == "Page verified")));
     }
 
     #[test]

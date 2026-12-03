@@ -48,10 +48,10 @@ export const SubagentTerminal = memo(function SubagentTerminal({ threadId, sub }
   const pinnedRef = useRef(true);
 
   const taskLines = useMemo(() => all.filter((l) => l.parentId === sub.id), [all, sub.id]);
-  const outputLines = useMemo(
-    () => (sub.output ? sub.output.split("\n").slice(-MAX_OUTPUT_LINES) : []),
-    [sub.output],
-  );
+  const outputLines = useMemo(() => {
+    const text = sub.output ?? (sub.source === "task" ? sub.prompt : null);
+    return text ? text.split("\n").slice(-MAX_OUTPUT_LINES) : [];
+  }, [sub.output, sub.prompt, sub.source]);
   const toolCount =
     sub.source === "task" ? (sub.toolUses ?? taskLines.filter((l: TermLine) => l.kind === "tool").length) : null;
 

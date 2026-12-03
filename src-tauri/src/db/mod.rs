@@ -14,6 +14,8 @@ pub mod providers;
 pub mod remote;
 pub mod settings;
 #[cfg(feature = "desktop")]
+pub mod subagents;
+#[cfg(feature = "desktop")]
 pub mod threads;
 #[cfg(feature = "desktop")]
 pub mod usage;

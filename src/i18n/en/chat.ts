@@ -275,6 +275,34 @@ const chat: Translation<typeof fr> = {
   // Chat store toasts
   answerFailed: "Couldn't send the answer",
   stopFailed: "Couldn't stop the agent",
+
+  // Agents graph view
+  tabConversation: "Conversation",
+  tabAgents: "Agents",
+  agentsMainRole: "Main",
+  agentsGraphAria: "Graph of agents and sub-agents",
+  agentsChipsAria: "Quick agents list",
+  agentsRunningCount: (v) => `${v.n} running`,
+  agentsDoneCount: (v) => `${v.n} done`,
+  agentsFailedCount: (v) => `${v.n} failed`,
+  agentsMessages: (v) => (Number(v.n) === 1 ? `${v.n} message` : `${v.n} messages`),
+  agentsToolsCount: (v) => (Number(v.n) === 1 ? `${v.n} tool` : `${v.n} tools`),
+  agentsLastTool: "Last tool: {tool}",
+  agentsStatusRunning: "Running",
+  agentsStatusCompleted: "Done",
+  agentsStatusFailed: "Failed",
+  agentsStatusIdle: "Idle",
+  agentsPrompt: "Prompt",
+  agentsCommand: "Command",
+  agentsLastOutput: "Last output",
+  agentsNoPrompt: "No prompt recorded.",
+  agentsNoOutput: "No output yet.",
+  agentsWorkingOutput: "Working…",
+  agentsLaunchedSubagents: "Launched sub-agents",
+  agentsSourceTask: "Sub-agent",
+  agentsSourceCommand: "Launched CLI",
+  agentsSourceProcess: "Process",
+  agentsTotalSubagents: (v) => (Number(v.n) === 1 ? `${v.n} sub-agent` : `${v.n} sub-agents`),
 };
 
 export default chat;

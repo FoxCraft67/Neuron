@@ -139,6 +139,7 @@ pub fn run() {
             commands::threads::respond_permission,
             commands::threads::stop_thread,
             commands::threads::get_thread_history,
+            commands::threads::get_thread_subagents,
             commands::threads::rename_thread,
             commands::threads::delete_thread,
             commands::threads::restore_thread,

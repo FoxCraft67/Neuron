@@ -7,6 +7,7 @@ import { type MessageKey, t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
 import { useActivity } from "@/stores/activity";
+import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useDashboard } from "@/stores/dashboard";
 import { type Attention, attentionFor, useLive } from "@/stores/live";
@@ -154,6 +155,7 @@ export function useAgentEventBridge(): void {
         }
         useChat.getState().enqueue(envelope);
         useActivity.getState().apply(envelope);
+        useAgentGraph.getState().applyEvent(envelope);
         const live = useLive.getState();
         const before = live.attention[envelope.threadId];
         const statusBefore = live.threads[envelope.threadId]?.status;

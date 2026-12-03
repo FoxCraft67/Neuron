@@ -21,6 +21,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0013_thread_title_source", include_str!("../../migrations/0013_thread_title_source.sql")),
     ("0014_thread_context_usage", include_str!("../../migrations/0014_thread_context_usage.sql")),
     ("0015_thread_task_plan", include_str!("../../migrations/0015_thread_task_plan.sql")),
+    ("0016_subagent_graph", include_str!("../../migrations/0016_subagent_graph.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -74,6 +75,7 @@ mod tests {
         "remote_clients",
         "remote_hosts",
         "workspace_grants",
+        "thread_subagents",
     ];
 
     fn fresh() -> Connection {
@@ -214,7 +216,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 15);
+        assert_eq!(LATEST_VERSION, 16);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {

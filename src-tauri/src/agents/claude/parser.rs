@@ -124,6 +124,12 @@ pub struct ClaudeParser {
     /// Tasks that are not sub-agents, by tool call id: the CLI also reports a long Bash command as a task
     /// (`task_type: local_bash`), its progress and end without the type.
     other_tasks: HashSet<String>,
+    /// Nested sub-agents: `tool_use_id` → parent sub-agent's `tool_use_id`.
+    subagent_parents: HashMap<String, String>,
+    /// `task_id` / `agentId` / sub-agent name → launching `tool_use_id` (resolves `SendMessage`).
+    agent_id_to_node: HashMap<String, String>,
+    /// Number of invocations / follow-up messages sent to each sub-agent node id.
+    subagent_msg_counts: HashMap<String, u32>,
     /// Text of `<synthetic>` messages (written by the CLI, not the model), held until the `result` says whether
     /// it was a local command's output (`local_command`) or an ordinary notice. `(item id, text)`.
     synthetic: Vec<(String, String)>,
@@ -276,6 +282,10 @@ impl ClaudeParser {
     fn on_task(&mut self, subtype: &str, v: &Value) -> Vec<AdapterEvent> {
         let Some(tool_call_id) = s(v, "tool_use_id") else { return Vec::new() };
         if subtype == "task_started" {
+            if let Some(task_id) = s(v, "task_id").filter(|t| !t.is_empty()) {
+                self.agent_id_to_node.insert(task_id, tool_call_id.clone());
+            }
+            self.subagent_msg_counts.entry(tool_call_id.clone()).or_insert(1);
             let backgrounded = v.get("is_backgrounded").and_then(Value::as_bool) == Some(true)
                 || self.background_tools.contains(&tool_call_id);
             if backgrounded {
@@ -330,6 +340,11 @@ impl ClaudeParser {
             _ => SubagentStatus::Running,
         };
         let usage = v.get("usage");
+        let parent_node_id = self.subagent_parents.get(&tool_call_id).cloned();
+        let message_count = self.subagent_msg_counts.get(&tool_call_id).copied();
+        let prompt = (subtype == "task_started").then(|| s(v, "prompt").filter(|p| !p.trim().is_empty())).flatten();
+        let output =
+            (subtype == "task_notification").then(|| s(v, "summary").filter(|o| !o.trim().is_empty())).flatten();
         // A background sub-agent: its card finishes too (after the background task itself).
         let mut out = finished;
         out.push(AdapterEvent::Subagent {
@@ -342,7 +357,10 @@ impl ClaudeParser {
             last_tool: s(v, "last_tool_name"),
             agent: None,
             parent_id: None,
-            output: None,
+            parent_node_id,
+            prompt,
+            output,
+            message_count,
         });
         out
     }
@@ -441,6 +459,46 @@ impl ClaudeParser {
                     let input = block.get("input").cloned().unwrap_or(Value::Null);
                     if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
                         self.background_tools.insert(id.clone());
+                    }
+                    if matches!(name.as_str(), "Agent" | "Task") {
+                        if let Some(p) = &parent {
+                            self.subagent_parents.insert(id.clone(), p.clone());
+                        }
+                        self.subagent_msg_counts.entry(id.clone()).or_insert(1);
+                        if let Some(named) = s(&input, "name").filter(|n| !n.trim().is_empty()) {
+                            self.agent_id_to_node.insert(named, id.clone());
+                        }
+                    } else if name == "SendMessage" {
+                        if let Some(target) = s(&input, "to").filter(|t| !t.trim().is_empty()) {
+                            let node_id = self
+                                .agent_id_to_node
+                                .get(&target)
+                                .cloned()
+                                .or_else(|| self.subagent_msg_counts.contains_key(&target).then_some(target));
+                            if let Some(target_node_id) = node_id {
+                                let count = self.subagent_msg_counts.entry(target_node_id.clone()).or_insert(1);
+                                *count = count.saturating_add(1);
+                                let msg_text = s(&input, "message")
+                                    .or_else(|| s(&input, "prompt"))
+                                    .or_else(|| s(&input, "summary"))
+                                    .filter(|m| !m.trim().is_empty());
+                                out.push(AdapterEvent::Subagent {
+                                    tool_call_id: target_node_id.clone(),
+                                    description: None,
+                                    subagent_type: None,
+                                    status: SubagentStatus::Running,
+                                    tool_uses: None,
+                                    tokens: None,
+                                    last_tool: None,
+                                    agent: None,
+                                    parent_id: None,
+                                    parent_node_id: self.subagent_parents.get(&target_node_id).cloned(),
+                                    prompt: msg_text,
+                                    output: None,
+                                    message_count: Some(*count),
+                                });
+                            }
+                        }
                     }
                     if matches!(name.as_str(), "KillShell" | "TaskStop") {
                         if let Some(target) = input
@@ -565,6 +623,11 @@ impl ClaudeParser {
         let mut out = Vec::new();
         for b in tool_results {
             let Some(id) = s(b, "tool_use_id") else { continue };
+            if let Some(agent_id) =
+                v.pointer("/tool_use_result/agentId").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+            {
+                self.agent_id_to_node.insert(agent_id.to_string(), id.clone());
+            }
             let output = tool_result_text(b.get("content").unwrap_or(&Value::Null));
             let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
             if self.background_tools.remove(&id) {
@@ -1052,10 +1115,39 @@ mod tests {
         assert_eq!(statuses.last(), Some(&SubagentStatus::Completed));
         assert!(events.iter().any(|e| matches!(e,
             AdapterEvent::Subagent { tool_uses: Some(1), last_tool: Some(t), .. } if t == "Read")));
+        assert!(events.iter().any(|e| matches!(e,
+            AdapterEvent::Subagent { prompt: Some(p), message_count: Some(1), .. } if p.contains("a.txt"))));
+        assert!(events.iter().any(|e| matches!(e,
+            AdapterEvent::Subagent { status: SubagentStatus::Completed, output: Some(o), .. } if o.contains("hello"))));
         // The final answer is still the main agent's.
         assert!(
             events.iter().any(|e| matches!(e, AdapterEvent::BlockCompleted { text, .. } if text.contains("hello")))
         );
+    }
+
+    #[test]
+    fn nested_subagent_and_send_message_increment_counts() {
+        let mut parser = ClaudeParser::new();
+        let _ = parser.feed(r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tool_p","name":"Agent","input":{"description":"Lead","subagent_type":"general-purpose","prompt":"Coordinate"}}]},"parent_tool_use_id":null}"#);
+        let _ = parser.feed(r#"{"type":"system","subtype":"task_started","task_id":"agent_p","tool_use_id":"tool_p","description":"Lead","subagent_type":"general-purpose","task_type":"local_agent","prompt":"Coordinate"}"#);
+        // Nested sub-agent launched by tool_p.
+        let _ = parser.feed(r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"tool_c","name":"Agent","input":{"description":"Worker","subagent_type":"Explore","prompt":"Scan"}}]},"parent_tool_use_id":"tool_p"}"#);
+        let child_ev = parser.feed(r#"{"type":"system","subtype":"task_started","task_id":"agent_c","tool_use_id":"tool_c","description":"Worker","subagent_type":"Explore","task_type":"local_agent","prompt":"Scan"}"#);
+        assert!(child_ev.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            parent_node_id: Some(parent),
+            message_count: Some(1),
+            ..
+        } if tool_call_id == "tool_c" && parent == "tool_p")));
+
+        // Follow-up SendMessage to agent_p increments message_count to 2 on tool_p.
+        let msg_ev = parser.feed(r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"tool_sm","name":"SendMessage","input":{"to":"agent_p","message":"Summarize results"}}]},"parent_tool_use_id":null}"#);
+        assert!(msg_ev.iter().any(|e| matches!(e, AdapterEvent::Subagent {
+            tool_call_id,
+            prompt: Some(pr),
+            message_count: Some(2),
+            ..
+        } if tool_call_id == "tool_p" && pr == "Summarize results")));
     }
 
     #[test]
