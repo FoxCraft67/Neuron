@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "neuron"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "neuron-mobile"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "neuron",
  "serde_json",
