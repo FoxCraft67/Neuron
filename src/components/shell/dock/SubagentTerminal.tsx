@@ -4,6 +4,7 @@ import { VendorLogo } from "@/components/ui/AgentLogo";
 import { LiveTimer } from "@/components/ui/LiveTimer";
 import { type MessageKey, t } from "@/i18n";
 import { formatTokens } from "@/lib/format";
+import { formatModelShort } from "@/lib/models";
 import { EMPTY_LINES, type SubagentInfo, type TermLine, useActivity } from "@/stores/activity";
 import { subagentMeta } from "./subagentMeta";
 import { TermLineView } from "./TermLineView";
@@ -66,10 +67,18 @@ export const SubagentTerminal = memo(function SubagentTerminal({ threadId, sub }
   }, []);
 
   return (
-    <div className="min-w-0 rounded-lg border bg-card/60 animate-in fade-in-0 duration-150">
+    <div className="@container min-w-0 rounded-lg border bg-card/60 animate-in fade-in-0 duration-150">
       <div className="flex min-w-0 items-center gap-1.5 px-2 pt-1.5 text-[11px]">
         <VendorLogo vendor={meta.vendor} size={12} className="shrink-0" />
         <span className="shrink-0 font-medium text-foreground">{meta.label}</span>
+        {sub.model && (
+          <span
+            className="hidden max-w-24 shrink-0 truncate rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground @[260px]:inline"
+            title={sub.model}
+          >
+            {formatModelShort(sub.model)}
+          </span>
+        )}
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title={sub.description}>
           {sub.description}
         </span>

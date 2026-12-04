@@ -46,6 +46,8 @@ export interface SubagentInfo {
   source: SubagentSource;
   /** Agent CLI (`claude`, `codex`, `antigravity`, `gemini`…), for `command` / `process`. */
   agent: string | null;
+  /** Model running this sub-agent when known. */
+  model: string | null;
   command: string | null;
   pid: number | null;
   /** Prompt or latest message sent to it. */
@@ -271,6 +273,7 @@ export const useActivity = create<ActivityState>((set, get) => {
               endedAt: null,
               source: "task",
               agent: null,
+              model: str(input.model),
               command: null,
               pid: null,
               prompt: str(input.prompt),
@@ -319,6 +322,7 @@ export const useActivity = create<ActivityState>((set, get) => {
             endedAt: event.status === "running" ? null : (prev?.endedAt ?? ts),
             source,
             agent: prev?.agent ?? event.agent ?? null,
+            model: event.model ?? prev?.model ?? null,
             command: prev?.command ?? event.command ?? null,
             pid: event.pid ?? prev?.pid ?? null,
             prompt: event.prompt ?? prev?.prompt ?? null,

@@ -118,6 +118,7 @@ export const AgentsGraphView = memo(function AgentsGraphView({
       {/* SVG dependency-free layered graph */}
       <AgentGraphSvg
         chatAgent={agent}
+        chatModel={liveModel}
         rootStatus={rootStatus}
         rootStartedAt={rootStartedAt}
         rootEndedAt={rootEndedAt}

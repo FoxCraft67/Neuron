@@ -6,6 +6,7 @@ import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
 import { AGENTS } from "@/lib/agents";
 import { formatElapsed } from "@/lib/format";
+import { formatModelShort } from "@/lib/models";
 import { IS_LINUX } from "@/lib/platform";
 import {
   computeAgentGraphLayout,
@@ -25,6 +26,7 @@ import {
 
 interface AgentGraphSvgProps {
   chatAgent: AgentKind;
+  chatModel: string | null;
   rootStatus: GraphNodeStatus;
   rootStartedAt: number;
   rootEndedAt: number | null;
@@ -108,6 +110,7 @@ function SvgRunningElapsed({
  */
 export const AgentGraphSvg = memo(function AgentGraphSvg({
   chatAgent,
+  chatModel,
   rootStatus,
   rootStartedAt,
   rootEndedAt,
@@ -165,13 +168,15 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
   const maxWidth = containerWidth ?? DEFAULT_MAX_WIDTH;
 
   const layout = useMemo(() => {
+    const rootSubPrefix = chatModel ? formatModelShort(chatModel) : rootMeta.providerLabel;
     const inputs: GraphNodeInput[] = nodes.map((n) => {
       const vis = visualById.get(n.id);
+      const subPrefix = n.model ? formatModelShort(n.model) : (vis?.providerLabel ?? "");
       return {
         id: n.id,
         parentNodeId: n.parentNodeId,
         label: vis?.label ?? n.role,
-        subtitle: `${vis?.providerLabel ?? ""} · 0:00`,
+        subtitle: `${subPrefix} · 0:00`,
         status: n.status,
         messageCount: n.messageCount,
         startedAt: n.startedAt,
@@ -180,13 +185,13 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
     return computeAgentGraphLayout(
       {
         label: rootMeta.label,
-        subtitle: `${rootMeta.providerLabel} · 0:00`,
+        subtitle: `${rootSubPrefix} · 0:00`,
         status: rootStatus,
       },
       inputs,
       { maxWidth },
     );
-  }, [nodes, visualById, rootMeta, rootStatus, maxWidth]);
+  }, [nodes, visualById, rootMeta, chatModel, rootStatus, maxWidth]);
 
   // Paint muted edges first so active/selected edges always appear cleanly on top of shared rails.
   const orderedEdges = useMemo(() => {
@@ -233,13 +238,17 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         ? null
         : (raw?.endedAt ?? raw?.startedAt ?? rootStartedAt);
 
+    const fullModel = node.isRoot ? chatModel : (raw?.model ?? null);
+    const subPrefix = fullModel ? formatModelShort(fullModel) : vis.providerLabel;
+    const tooltipMeta = fullModel ? `${vis.providerLabel} · ${fullModel}` : vis.providerLabel;
+
     return (
       <g
         key={node.id}
         role="button"
         tabIndex={0}
         aria-pressed={selected}
-        aria-label={`${vis.label} — ${vis.providerLabel} (${t(statusInfo.label)})`}
+        aria-label={`${vis.label} — ${tooltipMeta} (${t(statusInfo.label)})`}
         onClick={() => onSelect(node.id)}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -249,7 +258,7 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         }}
         className="cursor-pointer outline-none focus-visible:opacity-95"
       >
-        <title>{`${vis.label} (${vis.providerLabel}) — ${t(statusInfo.label)}`}</title>
+        <title>{`${vis.label} (${tooltipMeta}) — ${t(statusInfo.label)}`}</title>
         {/* Soft selection halo (static, no blur filter for WebKitGTK perf). */}
         {selected && (
           <rect
@@ -292,12 +301,12 @@ export const AgentGraphSvg = memo(function AgentGraphSvg({
         >
           {truncateText(vis.label, maxTitleChars)}
         </text>
-        {/* Status dot + provider label + elapsed time */}
+        {/* Status dot + model (or provider) label + elapsed time */}
         <circle cx={left + 18} cy={node.y + 11} r={3} fill={statusInfo.svgColor} />
         <SvgElapsed
           startedAt={startedAt}
           endedAt={endedAt}
-          prefix={vis.providerLabel}
+          prefix={subPrefix}
           x={left + 26}
           y={node.y + 14.5}
           maxChars={maxSubChars}

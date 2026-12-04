@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { LiveTimer } from "@/components/ui/LiveTimer";
 import { type MessageKey, t } from "@/i18n";
 import { formatTokens } from "@/lib/format";
+import { formatModelShort } from "@/lib/models";
 import { type GraphNodeStatus, ROOT_NODE_ID } from "./agentGraphLayout";
 import { GRAPH_STATUS_META, rootVisualMeta, subagentVisualMeta } from "./agentGraphMeta";
 
@@ -66,9 +67,13 @@ export const AgentNodeDetails = memo(function AgentNodeDetails({
                   {meta.providerLabel}
                 </Badge>
                 {chatModel && (
-                  <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">
-                    {chatModel}
-                  </span>
+                  <Badge
+                    variant="secondary"
+                    className="max-w-44 truncate font-mono text-[11px] font-normal text-muted-foreground"
+                    title={chatModel}
+                  >
+                    {formatModelShort(chatModel)}
+                  </Badge>
                 )}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -144,6 +149,15 @@ export const AgentNodeDetails = memo(function AgentNodeDetails({
               <Badge variant="outline" className="text-[11px] font-normal text-muted-foreground">
                 {meta.providerLabel}
               </Badge>
+              {selectedSub.model && (
+                <Badge
+                  variant="secondary"
+                  className="max-w-44 truncate font-mono text-[11px] font-normal text-muted-foreground"
+                  title={selectedSub.model}
+                >
+                  {formatModelShort(selectedSub.model)}
+                </Badge>
+              )}
               {selectedSub.subagentType && selectedSub.subagentType !== meta.label && (
                 <Badge variant="secondary" className="font-mono text-[11px] font-normal">
                   {selectedSub.subagentType}
