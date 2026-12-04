@@ -44,6 +44,10 @@ issue: AccessIssue | null, } | { "kind": "TaskPlanUpdated", tasks: Array<PlanTas
  */
 agent: string | null, 
 /**
+ * Model running this sub-agent when known.
+ */
+model: string | null, 
+/**
  * Command line that started it.
  */
 command: string | null, pid: number | null, 

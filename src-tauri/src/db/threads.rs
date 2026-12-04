@@ -515,8 +515,19 @@ pub fn list_active(conn: &Connection) -> AppResult<Vec<ThreadSummary>> {
     Ok(threads)
 }
 
+const SELECT_ONE: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t.title, t.status,
+            t.created_at, t.updated_at, t.ended_at, t.pinned_at, t.archived_at,
+            COALESCE((SELECT SUM(input_tokens + output_tokens) FROM token_usage WHERE thread_id = t.id), 0),
+            COALESCE((SELECT SUM(cost_usd) FROM token_usage WHERE thread_id = t.id), 0.0),
+            t.cwd, t.permission_mode, t.effort, t.context IS NOT NULL,
+            t.workspace_device, t.workspace_device_name, t.workspace_cwd, t.workspace_project_id,
+            t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at,
+            t.task_plan_json
+     FROM threads t
+     LEFT JOIN projects p ON p.id = t.project_id";
+
 pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ThreadSummary>> {
-    let mut stmt = conn.prepare_cached(&format!("{SELECT} WHERE t.id = ?1 AND t.deleted_at IS NULL"))?;
+    let mut stmt = conn.prepare_cached(&format!("{SELECT_ONE} WHERE t.id = ?1 AND t.deleted_at IS NULL"))?;
     let mut thread = stmt.query_row([id], from_row).optional()?;
     if let Some(t) = thread.as_mut() {
         attach_compact_percents(conn, std::slice::from_mut(t));
@@ -575,10 +586,18 @@ pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<
         params.push(rusqlite::types::Value::Text(status.as_str().to_string()));
         sql.push_str(&format!(" AND t.status = ?{}", params.len()));
     }
+    let needle = filter.title_query.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    // Push ASCII title filtering into SQL so `LIMIT` always bounds rows fetched; keep Rust filter for Unicode case.
+    if let Some(ref q) = needle {
+        if q.is_ascii() {
+            let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            params.push(rusqlite::types::Value::Text(format!("%{escaped}%")));
+            sql.push_str(&format!(" AND LOWER(t.title) LIKE ?{} ESCAPE '\\'", params.len()));
+        }
+    }
     sql.push_str(" ORDER BY t.updated_at DESC");
 
-    let needle = filter.title_query.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
-    if needle.is_none() {
+    if needle.as_ref().is_none_or(|q| q.is_ascii()) {
         params.push(rusqlite::types::Value::Integer(i64::from(cap)));
         sql.push_str(&format!(" LIMIT ?{}", params.len()));
     }
@@ -586,7 +605,7 @@ pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), from_row)?;
     let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
-    if let Some(needle) = needle {
+    if let Some(needle) = needle.filter(|q| !q.is_ascii()) {
         threads.retain(|t| t.title.to_lowercase().contains(&needle));
         threads.truncate(cap as usize);
     }

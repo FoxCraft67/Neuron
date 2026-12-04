@@ -84,11 +84,14 @@ pub(crate) async fn project_overview_inner(state: &AppState, project_id: String)
     let opts = state.db.call(|c| crate::app_settings::load(c)).await?.context;
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(&p.path);
-        let preview = context::build(&root, &p.name, now_ms(), &opts)?;
+        let (preview, built_git, built_recent) = context::build_with_parts(&root, &p.name, now_ms(), &opts)?;
         let memory = crate::memory::context_section(&memory_items).filter(|_| opts.inject_memory);
         let preview = context::with_memory(Some(preview), memory)
             .unwrap_or_else(|| ContextBundle { markdown: String::new(), sources: Vec::new() });
-        Ok(ProjectOverview { git: context::git_snapshot(&root), recent_files: context::recent_files(&root), preview })
+        // Reuse the git snapshot and recent-file walk already computed for the preview when enabled.
+        let git = if opts.git_snapshot { built_git } else { context::git_snapshot(&root) };
+        let recent_files = if opts.recent_files { built_recent } else { context::recent_files(&root) };
+        Ok(ProjectOverview { git, recent_files, preview })
     })
     .await?
 }

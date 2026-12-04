@@ -46,7 +46,8 @@ fn first_line(s: &str, max: usize) -> String {
 
 /// Commands for an agent in a working directory (cached 15 min). Empty when the CLI can't tell.
 pub async fn list(agent: AgentKind, cwd: &Path) -> Vec<SlashCommand> {
-    let key = (agent, cwd.display().to_string());
+    let canon = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let key = (agent, canon.display().to_string());
     if let Ok(guard) = CACHE.lock() {
         if let Some((at, list)) = guard.as_ref().and_then(|m| m.get(&key)) {
             if at.elapsed() < TTL {

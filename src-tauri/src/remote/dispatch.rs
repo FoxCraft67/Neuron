@@ -14,6 +14,11 @@ use crate::state::{AppState, Shared};
 
 const BYPASS: &str = "bypassPermissions";
 
+/// Returns the trimmed non-empty `grantId` string when present, or `None`.
+fn non_empty_grant(args: &Value) -> Option<&str> {
+    args.get("grantId").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty())
+}
+
 /// Minimum level a remote call needs, `None` when the command is not available remotely. Some arguments raise
 /// the level: « Tout autoriser » and an arbitrary working directory need [`AccessLevel::Full`].
 ///
@@ -21,6 +26,10 @@ const BYPASS: &str = "bypassPermissions";
 /// and is intercepted directly in [`crate::remote::node::Node`] (allowed at [`AccessLevel::Read`], i.e. for any
 /// paired client) before reaching `Backend::call`.
 pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
+    required_level_for("", method, args)
+}
+
+pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<AccessLevel> {
     use AccessLevel::{Chat, Full, Read};
     let str_at = |pointer: &str| args.pointer(pointer).and_then(Value::as_str);
     let level = match method {
@@ -54,14 +63,14 @@ pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
             _ => return None,
         },
         "workspace_context" => {
-            if args.get("grantId").and_then(Value::as_str).is_some() {
+            if non_empty_grant(args).is_some() {
                 Read
             } else {
                 Full
             }
         }
         "workspace_op" => {
-            if args.get("grantId").and_then(Value::as_str).is_some() {
+            if non_empty_grant(args).is_some() {
                 Chat
             } else {
                 Full
@@ -70,7 +79,18 @@ pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
         "create_thread" => {
             // A folder of the remote device's choosing (not one of its projects) = run an agent anywhere.
             let anywhere = args.pointer("/input/cwd").is_some_and(|v| !v.is_null());
-            if anywhere || str_at("/input/permissionMode") == Some(BYPASS) { Full } else { Chat }
+            // Targeting a third-party workspace from this host requires Full (prevents lateral movement).
+            // Direction 2 (a Chat client delegating back to its own workspace with an explicit grant) stays at Chat.
+            let foreign_workspace = match args.pointer("/input/workspace") {
+                Some(ws) if !ws.is_null() => {
+                    let target_self = !client.is_empty()
+                        && ws.get("deviceId").and_then(Value::as_str) == Some(client)
+                        && ws.get("grantId").and_then(Value::as_str).is_some_and(|g| !g.trim().is_empty());
+                    !target_self
+                }
+                _ => false,
+            };
+            if anywhere || foreign_workspace || str_at("/input/permissionMode") == Some(BYPASS) { Full } else { Chat }
         }
         "update_thread_settings" => {
             if str_at("/settings/permissionMode") == Some(BYPASS) {
@@ -140,7 +160,7 @@ async fn read_attachment(
 
 /// Runs a remote call with the caller's level.
 pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str, args: Value) -> AppResult<Value> {
-    let Some(needed) = required_level(method, &args) else {
+    let Some(needed) = required_level_for(client, method, &args) else {
         return Err(AppError::Invalid(crate::tr!(
             "« {method} » n'est pas disponible depuis un autre appareil",
             "“{method}” is not available from another device"
@@ -168,11 +188,14 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         }
         "workspace_op" => {
             let grant_id: Option<String> = arg(a, "grantId")?;
+            if grant_id.as_deref().is_some_and(|g| g.trim().is_empty()) {
+                return Err(AppError::Invalid(crate::tr!("identifiant d'accès vide", "empty grant id")));
+            }
             let read_only: Option<bool> = arg(a, "readOnly")?;
             let op: crate::remote::workspace::WorkspaceOp = arg(a, "op")?;
-            let res = match grant_id.filter(|g| !g.is_empty()) {
+            let res = match non_empty_grant(a) {
                 Some(gid) => {
-                    crate::remote::workspace::execute_with_grant(state, client, &gid, read_only.unwrap_or(false), op)
+                    crate::remote::workspace::execute_with_grant(state, client, gid, read_only.unwrap_or(false), op)
                         .await?
                 }
                 None => {
@@ -184,10 +207,13 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         }
         "workspace_context" => {
             let grant_id: Option<String> = arg(a, "grantId")?;
+            if grant_id.as_deref().is_some_and(|g| g.trim().is_empty()) {
+                return Err(AppError::Invalid(crate::tr!("identifiant d'accès vide", "empty grant id")));
+            }
             let project_name: Option<String> = arg(a, "projectName")?;
-            let bundle = match grant_id.filter(|g| !g.is_empty()) {
+            let bundle = match non_empty_grant(a) {
                 Some(gid) => {
-                    crate::remote::workspace::build_context_with_grant(state, client, &gid, project_name).await?
+                    crate::remote::workspace::build_context_with_grant(state, client, gid, project_name).await?
                 }
                 None => {
                     let root_cwd: String = arg(a, "rootCwd")?;
@@ -209,7 +235,22 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
             threads::send_message_inner(state, arg(a, "threadId")?, arg(a, "text")?, arg(a, "attachments")?).await?,
         ),
         "list_slash_commands" => {
-            json(threads::list_slash_commands_inner(state, arg(a, "agent")?, arg(a, "cwd")?).await?)
+            let agent = arg(a, "agent")?;
+            let cwd: Option<String> = arg(a, "cwd")?;
+            // Prevent Read/Chat clients from probing arbitrary host directories or spawning CLIs there.
+            if level < AccessLevel::Full
+                && let Some(ref raw) = cwd
+                && !raw.trim().is_empty()
+            {
+                let allowed = is_known_workspace_dir(state, raw).await?;
+                if !allowed {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "dossier non autorisé pour list_slash_commands",
+                        "folder not allowed for list_slash_commands"
+                    )));
+                }
+            }
+            json(threads::list_slash_commands_inner(state, agent, cwd).await?)
         }
         "paste_attachment" => {
             json(threads::paste_attachment_inner(state, arg(a, "name")?, arg(a, "mime")?, arg(a, "data")?).await?)
@@ -253,7 +294,7 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         }
         "rename_project" => json(projects::rename_project_inner(state, arg(a, "projectId")?, arg(a, "name")?).await?),
         "list_models" => json(threads::list_models_inner(state, arg(a, "refresh")?).await?),
-        "agent_images" => json(threads::agent_images_inner(state, arg(a, "threadId")?, arg(a, "paths")?).await?),
+        "agent_images" => json(threads::agent_images_inner(state, arg(a, "threadId")?, arg(a, "paths")?, true).await?),
 
         "read_attachment" => json(read_attachment(state, arg(a, "threadId")?, arg(a, "path")?).await?),
 
@@ -277,6 +318,28 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         // Listed in `required_level` but not wired here: a programming error, never a remote one.
         other => Err(AppError::Other(format!("remote method not wired: {other}"))),
     }
+}
+
+/// Checks whether `raw` matches a registered Neuron project folder or an existing thread's cwd.
+async fn is_known_workspace_dir(state: &Shared, raw: &str) -> AppResult<bool> {
+    let (projects, thread_cwds) = state
+        .db
+        .call(|c| {
+            let projs = crate::db::projects::list(c)?;
+            let mut stmt =
+                c.prepare_cached("SELECT DISTINCT cwd FROM threads WHERE cwd IS NOT NULL AND deleted_at IS NULL")?;
+            let cwds: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok((projs, cwds))
+        })
+        .await?;
+    let raw = raw.to_string();
+    tokio::task::spawn_blocking(move || {
+        let Ok(target) = std::fs::canonicalize(&raw) else { return false };
+        projects.iter().filter_map(|p| std::fs::canonicalize(&p.path).ok()).any(|p| target.starts_with(&p))
+            || thread_cwds.iter().filter_map(|d| std::fs::canonicalize(d).ok()).any(|d| d == target)
+    })
+    .await
+    .map_err(Into::into)
 }
 
 /// Runs a reverse call initiated by a paired host over an existing client → host connection.
@@ -316,8 +379,11 @@ mod tests {
         assert_eq!(required_level("list_threads", &json!({})), Some(Read));
         assert_eq!(required_level("remote_capabilities", &json!({})), Some(Read));
         assert_eq!(required_level("workspace_op", &json!({})), Some(Full));
+        assert_eq!(required_level("workspace_op", &json!({"grantId": ""})), Some(Full));
+        assert_eq!(required_level("workspace_op", &json!({"grantId": "   "})), Some(Full));
         assert_eq!(required_level("workspace_op", &json!({"grantId": "g1"})), Some(Chat));
         assert_eq!(required_level("workspace_context", &json!({})), Some(Full));
+        assert_eq!(required_level("workspace_context", &json!({"grantId": ""})), Some(Full));
         assert_eq!(required_level("workspace_context", &json!({"grantId": "g1"})), Some(Read));
         assert_eq!(required_level("search_messages", &json!({"query": "rust"})), Some(Read));
         assert_eq!(required_level("send_message", &json!({"threadId": "t"})), Some(Chat));
@@ -356,6 +422,14 @@ mod tests {
         assert_eq!(required_level("respond_permission", &plan), Some(Chat));
         let plan_bypass = json!({"threadId": "t", "requestId": "r", "allow": true, "mode": "bypassPermissions"});
         assert_eq!(required_level("respond_permission", &plan_bypass), Some(Full));
+
+        // Cross-device workspace: third-party target requires Full; self-targeted Direction 2 with grant stays Chat.
+        let lateral = json!({"input": {"agent": "claude_code", "workspace": {"deviceId": "other-peer", "cwd": "/repo", "grantId": null}}});
+        assert_eq!(required_level_for("client-a", "create_thread", &lateral), Some(Full));
+        let self_no_grant = json!({"input": {"agent": "claude_code", "workspace": {"deviceId": "client-a", "cwd": "/repo", "grantId": ""}}});
+        assert_eq!(required_level_for("client-a", "create_thread", &self_no_grant), Some(Full));
+        let self_with_grant = json!({"input": {"agent": "claude_code", "workspace": {"deviceId": "client-a", "cwd": "/repo", "grantId": "g-1"}}});
+        assert_eq!(required_level_for("client-a", "create_thread", &self_with_grant), Some(Chat));
     }
 
     #[test]

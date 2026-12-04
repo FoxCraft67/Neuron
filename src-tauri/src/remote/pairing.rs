@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use ts_rs::TS;
 
+use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 
 /// How long a code stays valid.
@@ -20,6 +21,10 @@ pub const MAX_ATTEMPTS: u8 = 3;
 
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
+fn default_pairing_level() -> AccessLevel {
+    AccessLevel::Chat
+}
+
 /// The pairing window opened on the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +33,9 @@ pub struct PairingCode {
     pub code: String,
     #[ts(type = "number")]
     pub expires_at: i64,
+    /// Access level the host chose to grant to the next paired device.
+    #[serde(default = "default_pairing_level")]
+    pub level: AccessLevel,
 }
 
 #[derive(Debug, Clone)]
@@ -43,16 +51,19 @@ pub struct PairingWindow {
     /// Opened while this device is reachable from the internet: a device outside the local network may pair (with
     /// the invitation). Otherwise pairing stays a local-network gesture.
     pub internet: bool,
+    /// Access level chosen by the host user when opening this window (never trusted from the client).
+    pub level: AccessLevel,
 }
 
 impl PairingWindow {
-    pub fn open(now: i64, internet: bool) -> Self {
+    pub fn open(now: i64, internet: bool, level: AccessLevel) -> Self {
         Self {
             id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),
-            code: PairingCode { code: new_code(), expires_at: now + CODE_TTL_MS },
+            code: PairingCode { code: new_code(), expires_at: now + CODE_TTL_MS, level },
             attempts: 0,
             in_flight: 0,
             internet,
+            level,
         }
     }
 
@@ -304,8 +315,10 @@ mod tests {
 
     #[test]
     fn window_and_codes() {
-        let w = PairingWindow::open(1000, false);
+        let w = PairingWindow::open(1000, false, AccessLevel::Chat);
         assert_eq!(w.code.code.len(), 6);
+        assert_eq!(w.code.level, AccessLevel::Chat);
+        assert_eq!(w.level, AccessLevel::Chat);
         assert!(w.code.code.chars().all(|c| c.is_ascii_digit()));
         assert!(w.is_open(1000) && !w.is_open(1000 + CODE_TTL_MS));
         let closed = PairingWindow { attempts: MAX_ATTEMPTS, ..w };

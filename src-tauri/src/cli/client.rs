@@ -11,6 +11,7 @@ use super::output::{self, ago, on_off, short_id, table};
 use crate::agents::access::AgentAccess;
 use crate::commands::remote::{RemoteDevices, RemoteStatus};
 use crate::control::{self, InstanceMode};
+use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 
 pub async fn run(cmd: Command, paths: &crate::state::AppPaths) -> AppResult<i32> {
@@ -152,16 +153,20 @@ async fn remote(dir: &Path, cmd: RemoteCmd) -> AppResult<i32> {
             let status: RemoteStatus = control::call(dir, "remote_set_internet", json!({ "enabled": on })).await?;
             print_remote(&status);
         }
-        RemoteCmd::Tools { enabled, scope } => {
-            let status: RemoteStatus =
-                control::call(dir, "remote_set_tools", json!({ "enabled": enabled, "scope": scope })).await?;
+        RemoteCmd::Tools { enabled, scope, allow_shell } => {
+            let status: RemoteStatus = control::call(
+                dir,
+                "remote_set_tools",
+                json!({ "enabled": enabled, "scope": scope, "allowShell": allow_shell }),
+            )
+            .await?;
             print_remote(&status);
         }
         RemoteCmd::Name(name) => {
             let status: RemoteStatus = control::call(dir, "remote_set_device_name", json!({ "name": name })).await?;
             print_remote(&status);
         }
-        RemoteCmd::Code => return pair(dir).await,
+        RemoteCmd::Code { level } => return pair(dir, level).await,
         RemoteCmd::Devices => devices(dir).await?,
         RemoteCmd::Level { device, level } => {
             let list: RemoteDevices = control::call(dir, "remote_devices", Value::Null).await?;
@@ -238,7 +243,7 @@ async fn devices(dir: &Path) -> AppResult<()> {
 }
 
 /// Opens the pairing window, shows the code and waits for a device to pair (or the window to close).
-async fn pair(dir: &Path) -> AppResult<i32> {
+async fn pair(dir: &Path, level: Option<AccessLevel>) -> AppResult<i32> {
     let status: RemoteStatus = control::call(dir, "remote_status", Value::Null).await?;
     if !status.settings.enabled {
         return Err(AppError::Invalid(crate::tr!(
@@ -248,7 +253,8 @@ async fn pair(dir: &Path) -> AppResult<i32> {
     }
     let before: RemoteDevices = control::call(dir, "remote_devices", Value::Null).await?;
     let known: HashSet<String> = before.clients.into_iter().map(|c| c.node_id).collect();
-    let code: crate::remote::pairing::PairingCode = control::call(dir, "remote_start_pairing", Value::Null).await?;
+    let code: crate::remote::pairing::PairingCode =
+        control::call(dir, "remote_start_pairing", json!({ "level": level })).await?;
     let minutes = crate::remote::pairing::CODE_TTL_MS / 60_000;
     println!("{}", crate::tr!("Code d'appairage : {}", "Pairing code: {}", output::spaced_code(&code.code)));
     println!(

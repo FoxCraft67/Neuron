@@ -165,12 +165,13 @@ pub enum PermissionState {
     Denied,
 }
 
-/// Next sequence number shared by messages and tool calls of a thread.
+/// Next sequence number shared by messages and tool calls of a thread (two O(log N) index-max seeks).
 pub fn next_seq(conn: &Connection, thread_id: &str) -> AppResult<i64> {
     Ok(conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM (
-             SELECT seq FROM messages WHERE thread_id = ?1
-             UNION ALL SELECT seq FROM tool_calls WHERE thread_id = ?1 AND seq IS NOT NULL)",
+        "SELECT MAX(
+             COALESCE((SELECT MAX(seq) FROM messages WHERE thread_id = ?1), 0),
+             COALESCE((SELECT MAX(seq) FROM tool_calls WHERE thread_id = ?1), 0)
+         ) + 1",
         [thread_id],
         |r| r.get(0),
     )?)

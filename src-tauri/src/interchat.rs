@@ -45,6 +45,30 @@ fn quota_map() -> &'static Mutex<HashMap<String, (String, u32)>> {
     QUOTA.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Sliding window rate limit for remote peers invoking `interchat` `send`/`start` on this host.
+const REMOTE_PEER_MAX_SENDS_PER_MIN: usize = 20;
+
+fn remote_peer_quota_map() -> &'static Mutex<HashMap<String, Vec<std::time::Instant>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Vec<std::time::Instant>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn check_and_consume_remote_peer_quota(peer: &str) -> AppResult<()> {
+    let now = std::time::Instant::now();
+    let window = Duration::from_secs(60);
+    let mut map = remote_peer_quota_map().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let timestamps = map.entry(peer.to_string()).or_default();
+    timestamps.retain(|ts| now.duration_since(*ts) < window);
+    if timestamps.len() >= REMOTE_PEER_MAX_SENDS_PER_MIN {
+        return Err(AppError::Invalid(crate::tr!(
+            "limite atteinte : trop d'envois inter-chats depuis cet appareil",
+            "limit reached: too many inter-chat sends from this device"
+        )));
+    }
+    timestamps.push(now);
+    Ok(())
+}
+
 fn check_and_consume_quota(caller_thread_id: &str, turn_message_id: &str) -> AppResult<()> {
     let mut map = quota_map().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let entry = map.entry(caller_thread_id.to_string()).or_insert_with(|| (turn_message_id.to_string(), 0));
@@ -261,6 +285,8 @@ pub async fn chats_send(state: &Shared, input: ChatsSendInput) -> AppResult<Chat
 
     if let Some(ref c_info) = caller {
         check_and_consume_quota(&c_info.thread.id, &c_info.turn_message_id)?;
+    } else {
+        check_and_consume_remote_peer_quota("local:anonymous")?;
     }
 
     let origin = build_origin(caller.as_ref(), input.caller_agent);
@@ -321,6 +347,8 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
 
     if let Some(ref c_info) = caller {
         check_and_consume_quota(&c_info.thread.id, &c_info.turn_message_id)?;
+    } else {
+        check_and_consume_remote_peer_quota("local:anonymous")?;
     }
 
     let created = create_thread_inner(
@@ -648,12 +676,13 @@ pub async fn serve_remote(
             let mut origin = origin.ok_or_else(|| {
                 AppError::Invalid(crate::tr!("origine du message manquante", "missing message origin"))
             })?;
-            if origin.depth > MAX_DEPTH {
+            if origin.depth == 0 || origin.depth > MAX_DEPTH {
                 return Err(AppError::Invalid(crate::tr!(
-                    "trop de délégations en chaîne (profondeur max : {MAX_DEPTH})",
-                    "too many chained delegations (max depth: {MAX_DEPTH})"
+                    "profondeur de délégation invalide (1..={MAX_DEPTH})",
+                    "invalid delegation depth (1..={MAX_DEPTH})"
                 )));
             }
+            check_and_consume_remote_peer_quota(client)?;
             // The name this device gave the sender when pairing, not the one it claims.
             let client_id = client.to_string();
             let device_name = state

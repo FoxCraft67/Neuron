@@ -15,6 +15,10 @@ parentNodeId: string | null, source: SubagentSource,
  */
 agent: string | null, 
 /**
+ * Model used by this sub-agent when known (e.g. `claude-haiku-4-5`, `gemini-4-neon-high`).
+ */
+model: string | null, 
+/**
  * Role or short description displayed on the graph pill.
  */
 role: string, subagentType: string | null, status: SubagentStatus, prompt: string | null, output: string | null, command: string | null, toolUses: number | null, tokens: number | null, lastTool: string | null, messageCount: number, startedAt: number, endedAt: number | null, };

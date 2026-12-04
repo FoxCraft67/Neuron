@@ -21,6 +21,15 @@ pub fn sender() -> broadcast::Sender<WireEvent> {
     hub().clone()
 }
 
+/// Forwards an already-serialized JSON value without cloning/re-serializing when no client is listening.
+pub fn forward_value(channel: &str, payload: serde_json::Value) {
+    let tx = hub();
+    if tx.receiver_count() == 0 {
+        return;
+    }
+    let _ = tx.send(WireEvent { channel: channel.to_string(), payload });
+}
+
 /// Called next to each local `emit`: forwards the event to the connected clients, if any.
 pub fn forward<T: Serialize>(channel: &str, payload: &T) {
     let tx = hub();

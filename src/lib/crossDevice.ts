@@ -97,7 +97,12 @@ export async function startChatWithDevices({
     if (!ownNodeId) {
       throw new Error("remote node id unavailable");
     }
-    const grant = await remote.createGrant(aiDevice, resolvedCwd, "project_only");
+    const grant = await remote.createGrant(
+      aiDevice,
+      resolvedCwd,
+      "project_only",
+      input.permissionMode === "plan",
+    );
     grantId = grant.id;
     workspace = {
       deviceId: ownNodeId,

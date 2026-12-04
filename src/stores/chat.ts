@@ -225,9 +225,9 @@ export const useChat = create<ChatState>((set, get) => {
     const pending = new Map(queue);
     queue.clear();
     set((s) => {
-      const threads = { ...s.threads };
+      let threads: Record<string, ChatThread> | null = null;
       for (const [threadId, events] of pending) {
-        const t = threads[threadId];
+        const t = (threads ?? s.threads)[threadId];
         if (!t?.loaded) {
           // History still loading (another chat's events triggered this frame): `load` replays them once done.
           if (t?.loading) queue.set(threadId, events);
@@ -235,9 +235,12 @@ export const useChat = create<ChatState>((set, get) => {
         }
         let items = t.items;
         for (const e of events) items = reduce(items, e);
-        if (items !== t.items) threads[threadId] = { ...t, items };
+        if (items !== t.items) {
+          threads ??= { ...s.threads };
+          threads[threadId] = { ...t, items };
+        }
       }
-      return { threads };
+      return threads ? { threads } : s;
     });
   };
 

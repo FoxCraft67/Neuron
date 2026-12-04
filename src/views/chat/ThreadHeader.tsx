@@ -90,6 +90,8 @@ export const ThreadHeader = memo(function ThreadHeader({
   runningSubagents = 0,
 }: ThreadHeaderProps) {
   const live = useLive((s) => s.threads[threadId]);
+  const ownNodeId = useDevices((s) => s.status?.nodeId ?? null);
+  const navProjects = useNav((s) => s.projects);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -146,8 +148,6 @@ export const ThreadHeader = memo(function ThreadHeader({
   const statusMeta = STATUS[live.status];
   const agentMeta = AGENTS[live.agent];
   const device = deviceOfThread(threadId);
-  const ownNodeId = useDevices((s) => s.status?.nodeId ?? null);
-  const navProjects = useNav((s) => s.projects);
   const workspace = live.workspace;
   const localFolderPath =
     workspace !== null

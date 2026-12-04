@@ -66,7 +66,29 @@ pub fn create(conn: &Connection, name: &str, path: &str, now: i64) -> AppResult<
 }
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ProjectSummary>> {
-    Ok(list(conn)?.into_iter().find(|p| p.id == id))
+    let sql = format!(
+        "SELECT p.id, p.name, p.path, p.created_at, p.last_opened_at,
+                COUNT(t.id),
+                COUNT(CASE WHEN t.status IN ({}) THEN 1 END)
+         FROM projects p LEFT JOIN threads t ON t.project_id = p.id AND t.deleted_at IS NULL
+         WHERE p.id = ?1
+         GROUP BY p.id",
+        ThreadStatus::active_sql_list()
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    Ok(stmt
+        .query_row([id], |r| {
+            Ok(ProjectSummary {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                path: r.get(2)?,
+                created_at: r.get(3)?,
+                last_opened_at: r.get(4)?,
+                thread_count: r.get(5)?,
+                active_count: r.get(6)?,
+            })
+        })
+        .optional()?)
 }
 
 pub fn path_of(conn: &Connection, id: &str) -> AppResult<Option<String>> {
@@ -91,18 +113,19 @@ fn normalize_path(path: &str) -> String {
 /// Find the registered project whose stored path matches `path` (normalized separators, trailing slashes, and case on Windows).
 pub fn id_by_path(conn: &Connection, path: &std::path::Path) -> AppResult<Option<String>> {
     let target = normalize_path(&path.to_string_lossy());
-    let canon_target = std::fs::canonicalize(path).ok();
     let mut stmt = conn.prepare_cached("SELECT id, path FROM projects")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows {
-        let (id, stored) = row?;
-        if normalize_path(&stored) == target {
-            return Ok(Some(id));
+    let rows: Vec<(String, String)> =
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<_, _>>()?;
+    // Fast path: pure string comparison without filesystem syscalls while holding the SQLite mutex.
+    for (id, stored) in &rows {
+        if normalize_path(stored) == target {
+            return Ok(Some(id.clone()));
         }
-        if let Some(ref ct) = canon_target {
-            if std::fs::canonicalize(&stored).ok().as_ref() == Some(ct) {
-                return Ok(Some(id));
-            }
+    }
+    let Some(ct) = std::fs::canonicalize(path).ok() else { return Ok(None) };
+    for (id, stored) in rows {
+        if std::fs::canonicalize(&stored).ok().as_ref() == Some(&ct) {
+            return Ok(Some(id));
         }
     }
     Ok(None)

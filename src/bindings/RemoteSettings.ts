@@ -18,10 +18,14 @@ deviceName: string,
  */
 internet: boolean, 
 /**
- * Paired `Full` clients may run remote workspace tools (files & shell) on this device.
+ * Paired `Full` clients may run remote workspace tools (files) on this device.
  */
 allowRemoteTools: boolean, 
 /**
  * Folder scope for remote workspace tools on this device.
  */
-remoteToolsScope: WorkspaceScope, };
+remoteToolsScope: WorkspaceScope, 
+/**
+ * Explicit opt-in allowing remote shell execution (`WorkspaceOp::Run`) on this device.
+ */
+allowRemoteShell: boolean, };

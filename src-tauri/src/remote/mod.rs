@@ -62,10 +62,13 @@ pub struct RemoteSettings {
     pub device_name: String,
     /// Reachable / reaching paired devices outside the local network (public relays + address directory).
     pub internet: bool,
-    /// Paired `Full` clients may run remote workspace tools (files & shell) on this device.
+    /// Paired `Full` clients may run remote workspace tools (files) on this device.
     pub allow_remote_tools: bool,
     /// Folder scope for remote workspace tools on this device.
     pub remote_tools_scope: store::WorkspaceScope,
+    /// Explicit opt-in allowing remote shell execution (`WorkspaceOp::Run`) on this device.
+    #[serde(default)]
+    pub allow_remote_shell: bool,
 }
 
 impl Default for RemoteSettings {
@@ -76,6 +79,7 @@ impl Default for RemoteSettings {
             internet: false,
             allow_remote_tools: false,
             remote_tools_scope: store::WorkspaceScope::ProjectOnly,
+            allow_remote_shell: false,
         }
     }
 }
@@ -107,20 +111,33 @@ pub fn save_settings(conn: &Connection, settings: &RemoteSettings) -> AppResult<
 /// This device's identity, created on first use. Whoever has this file can pass for this device: it stays in the
 /// app's data folder, readable by the user only on Unix.
 fn load_or_create_secret(data_dir: &Path) -> AppResult<SecretKey> {
+    use std::io::{ErrorKind, Write};
     let path = data_dir.join(KEY_FILE);
-    if let Ok(bytes) = std::fs::read(&path) {
-        if let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) {
-            return Ok(SecretKey::from_bytes(&bytes));
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            if let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) {
+                return Ok(SecretKey::from_bytes(&bytes));
+            }
+            return Err(AppError::Other(crate::tr!(
+                "fichier de clé distant corrompu : {}",
+                "corrupted remote key file: {}",
+                path.display()
+            )));
         }
-        tracing::warn!("remote: unreadable key file, a new identity is created");
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
     let secret = SecretKey::generate();
-    std::fs::write(&path, secret.to_bytes())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(&path)?;
+    file.write_all(&secret.to_bytes())?;
+    file.sync_all()?;
     Ok(secret)
 }
 
@@ -286,11 +303,25 @@ impl<C: RemoteCtx> Backend for ClientBackend<C> {
         Box::pin(async { None })
     }
 
+    fn is_paired_host(&self, host: String) -> BoxFut<bool> {
+        let ctx = self.ctx();
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return false };
+            ctx.db().call(move |c| store::has_host(c, &host)).await.unwrap_or(false)
+        })
+    }
+
     fn call(&self, _client: String, _level: store::AccessLevel, _request: RpcRequest) -> BoxFut<AppResult<Value>> {
         Box::pin(async { Err(not_hosting()) })
     }
 
-    fn client_paired(&self, _client: String, _name: String, _kind: protocol::DeviceKind) -> BoxFut<AppResult<()>> {
+    fn client_paired(
+        &self,
+        _client: String,
+        _name: String,
+        _kind: protocol::DeviceKind,
+        _level: store::AccessLevel,
+    ) -> BoxFut<AppResult<()>> {
         Box::pin(async { Err(not_hosting()) })
     }
 
@@ -389,6 +420,10 @@ impl Backend for AppBackend {
         })
     }
 
+    fn is_paired_host(&self, host: String) -> BoxFut<bool> {
+        self.client.is_paired_host(host)
+    }
+
     fn call(&self, client: String, level: AccessLevel, request: RpcRequest) -> BoxFut<AppResult<Value>> {
         let state = self.state();
         Box::pin(async move {
@@ -407,11 +442,16 @@ impl Backend for AppBackend {
         })
     }
 
-    fn client_paired(&self, client: String, name: String, kind: DeviceKind) -> BoxFut<AppResult<()>> {
+    fn client_paired(
+        &self,
+        client: String,
+        name: String,
+        kind: DeviceKind,
+        level: AccessLevel,
+    ) -> BoxFut<AppResult<()>> {
         let state = self.state();
         Box::pin(async move {
             let state = state.ok_or_else(|| AppError::Other("application shutting down".into()))?;
-            let level = kind.default_level();
             state.db.call(move |c| store::upsert_client(c, &client, &name, level, kind, now_ms())).await
         })
     }

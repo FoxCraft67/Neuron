@@ -116,6 +116,8 @@ pub struct Detected {
     pub program: String,
     /// The prompt, when one is visible (longest argument with spaces).
     pub prompt: Option<String>,
+    /// Model flag (`-m <id>` / `--model <id>` / `--model=<id>`), when present.
+    pub model: Option<String>,
 }
 
 /// Maximum nesting depth when recursively inspecting `bash -c` / `sh -c` inline scripts.
@@ -543,7 +545,33 @@ fn detect_segment(words: &[&str], depth: u8) -> Option<Detected> {
         return None;
     }
     let prompt = args.iter().filter(|a| a.contains(' ')).max_by_key(|a| a.len()).map(|a| a.trim().to_string());
-    Some(Detected { key, program: program.to_string(), prompt })
+    let model = extract_model_flag(args);
+    Some(Detected { key, program: program.to_string(), prompt, model })
+}
+
+/// Extracts `-m <val>`, `--model <val>`, or `--model=<val>` from an agent CLI invocation.
+fn extract_model_flag(args: &[&str]) -> Option<String> {
+    let mut i = 0;
+    while let Some(&arg) = args.get(i) {
+        if arg == "--" {
+            break;
+        }
+        if let Some(val) = arg.strip_prefix("--model=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                return Some(trimmed.to_string());
+            }
+        } else if (arg == "--model" || arg == "-m")
+            && let Some(&next) = args.get(i + 1)
+        {
+            let trimmed = next.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                return Some(trimmed.to_string());
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Tools that run a shell command, for every agent (Claude `Bash`, Codex `Shell`, agy `run_command`…).
@@ -948,5 +976,17 @@ mod tests {
             ]
         );
         assert!(tracker.finish_all().is_empty());
+    }
+
+    #[test]
+    fn detect_cli_extracts_model_flag() {
+        let a = detect_cli("claude -p --model claude-haiku-4-5 \"audit tests\"").unwrap();
+        assert_eq!(a.model.as_deref(), Some("claude-haiku-4-5"));
+        let b = detect_cli("codex exec -m gpt-5.4 \"check code\"").unwrap();
+        assert_eq!(b.model.as_deref(), Some("gpt-5.4"));
+        let c = detect_cli("agy --model=gemini-4-neon-high -p \"inspect repo\"").unwrap();
+        assert_eq!(c.model.as_deref(), Some("gemini-4-neon-high"));
+        let d = detect_cli("codex exec \"no model flag\"").unwrap();
+        assert_eq!(d.model, None);
     }
 }

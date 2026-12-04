@@ -261,20 +261,26 @@ fn window_kind(window: &str) -> Option<WindowKind> {
     }
 }
 
-/// Provider-reported state of a card's window: the most used group (binding constraint) and, when the provider
-/// reports several groups for it, every one of them.
-fn live_quota(conn: &Connection, provider: &Provider, now: i64) -> AppResult<(Option<LiveQuota>, Vec<LiveQuota>)> {
-    let Some((reported_at, windows)) = stored_windows(conn, provider.agent, now)? else {
-        return Ok((None, Vec::new()));
+fn live_quota_from(
+    stored: Option<&(i64, Vec<LiveWindow>)>,
+    provider: &Provider,
+) -> (Option<LiveQuota>, Vec<LiveQuota>) {
+    let Some((reported_at, windows)) = stored else {
+        return (None, Vec::new());
     };
     let all: Vec<LiveQuota> = windows
-        .into_iter()
+        .iter()
         .filter(|w| window_kind(&w.window) == Some(provider.window_kind))
-        .map(|w| LiveQuota { utilization: w.utilization, resets_at: w.resets_at, reported_at, group: w.group })
+        .map(|w| LiveQuota {
+            utilization: w.utilization,
+            resets_at: w.resets_at,
+            reported_at: *reported_at,
+            group: w.group.clone(),
+        })
         .collect();
     let most_used = all.iter().max_by(|a, b| a.utilization.total_cmp(&b.utilization)).cloned();
     let groups = if all.len() > 1 { all } else { Vec::new() };
-    Ok((most_used, groups))
+    (most_used, groups)
 }
 
 /// Editable fields of a provider card.
@@ -321,6 +327,16 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Option<Provider>> {
 }
 
 pub fn usage(conn: &Connection, provider: Provider, now: i64) -> AppResult<ProviderUsage> {
+    let stored = stored_windows(conn, provider.agent, now)?;
+    usage_with_windows(conn, provider, now, stored.as_ref())
+}
+
+fn usage_with_windows(
+    conn: &Connection,
+    provider: Provider,
+    now: i64,
+    stored: Option<&(i64, Vec<LiveWindow>)>,
+) -> AppResult<ProviderUsage> {
     let window_start = match provider.window_kind.duration_ms() {
         Some(len) => now - len,
         None if provider.window_kind == WindowKind::Credits => provider.created_at,
@@ -349,23 +365,18 @@ pub fn usage(conn: &Connection, provider: Provider, now: i64) -> AppResult<Provi
         _ => None,
     };
 
-    let (live, groups) = live_quota(conn, &provider, now)?;
+    let (live, groups) = live_quota_from(stored, &provider);
     Ok(ProviderUsage { provider, used, ratio, resets_at, window_start, live, groups })
 }
 
-/// Window kinds an agent's subscription reported (Claude 5 h / 7 j, Antigravity per tier, Codex free = 30 j).
-/// Empty when it reported nothing yet.
-fn reported_kinds(conn: &Connection, agent: AgentKind, now: i64) -> AppResult<Vec<WindowKind>> {
-    let Some((_, windows)) = stored_windows(conn, agent, now)? else {
-        return Ok(Vec::new());
-    };
+fn reported_kinds_from(windows: &[LiveWindow]) -> Vec<WindowKind> {
     let mut kinds = Vec::new();
     for kind in windows.iter().filter_map(|w| window_kind(&w.window)) {
         if !kinds.contains(&kind) {
             kinds.push(kind);
         }
     }
-    Ok(kinds)
+    kinds
 }
 
 fn agent_rank(agent: AgentKind) -> usize {
@@ -384,9 +395,14 @@ fn window_rank(kind: WindowKind) -> usize {
 /// Agents that reported nothing keep their configured cards.
 pub fn list_with_usage(conn: &Connection, now: i64) -> AppResult<Vec<ProviderUsage>> {
     let mut providers = list(conn)?;
+    let mut cached_windows: HashMap<AgentKind, (i64, Vec<LiveWindow>)> = HashMap::new();
     let mut reported: HashMap<AgentKind, Vec<WindowKind>> = HashMap::new();
     for agent in [AgentKind::ClaudeCode, AgentKind::Antigravity, AgentKind::Codex] {
-        let kinds = reported_kinds(conn, agent, now)?;
+        let Some(stored) = stored_windows(conn, agent, now)? else {
+            continue;
+        };
+        let kinds = reported_kinds_from(&stored.1);
+        cached_windows.insert(agent, stored);
         if kinds.is_empty() {
             continue;
         }
@@ -414,7 +430,13 @@ pub fn list_with_usage(conn: &Connection, now: i64) -> AppResult<Vec<ProviderUsa
     }
     providers.retain(|p| reported.get(&p.agent).is_none_or(|kinds| kinds.contains(&p.window_kind)));
     providers.sort_by_key(|p| (agent_rank(p.agent), window_rank(p.window_kind), p.sort_order));
-    providers.into_iter().map(|p| usage(conn, p, now)).collect()
+    providers
+        .into_iter()
+        .map(|p| {
+            let stored = cached_windows.get(&p.agent);
+            usage_with_windows(conn, p, now, stored)
+        })
+        .collect()
 }
 
 pub fn update(conn: &Connection, input: &ProviderUpdate, now: i64) -> AppResult<()> {

@@ -251,6 +251,9 @@ pub enum AgentEvent {
         /// agent whose own sub-agent it is when not Claude (`antigravity`).
         #[serde(default)]
         agent: Option<String>,
+        /// Model running this sub-agent when known.
+        #[serde(default)]
+        model: Option<String>,
         /// Command line that started it.
         #[serde(default)]
         command: Option<String>,

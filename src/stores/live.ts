@@ -180,6 +180,22 @@ export const useLive = create<LiveState>((set, get) => ({
       return;
     }
 
+    // High-frequency / timeline-only events never change any `LiveThread` field (or SQLite `threads.updated_at`).
+    // Returning before `set` avoids cloning `threads` and re-rendering the shell/sidebar/header on every token.
+    switch (event.kind) {
+      case "MessageDelta":
+      case "MessageCompleted":
+      case "CommandOutput":
+      case "ToolCallStart":
+      case "ToolCallResult":
+      case "TaskNotification":
+      case "SubagentUpdate":
+      case "TurnSummary":
+        return;
+      default:
+        break;
+    }
+
     set((state) => {
       const t = state.threads[threadId];
       if (!t) return state;
@@ -250,10 +266,7 @@ export const useLive = create<LiveState>((set, get) => ({
         case "TaskPlanUpdated":
           next = { ...next, taskPlan: event.tasks };
           break;
-        case "TaskNotification":
-        case "MessageDelta":
-        case "ToolCallStart":
-        case "ToolCallResult":
+        case "UserMessage":
           break;
       }
       return { threads: { ...state.threads, [threadId]: next }, attention, dockDismissed };

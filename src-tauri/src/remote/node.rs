@@ -16,7 +16,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinHandle;
 use ts_rs::TS;
 
@@ -43,6 +43,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
 /// A request may start a CLI (`agent_access`, `list_models`): generous.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Maximum concurrent RPC streams served per paired client connection (bounds memory for 32 MiB frames).
+const MAX_CONCURRENT_RPCS: usize = 24;
+/// Maximum discovered nearby mDNS peers retained in memory.
+const MAX_NEARBY_PEERS: usize = 256;
 /// Sent to a client whose event stream fell behind: it reloads its lists instead of trusting partial updates.
 pub const RESYNC_CHANNEL: &str = "remote://resync";
 
@@ -50,6 +54,10 @@ pub const RESYNC_CHANNEL: &str = "remote://resync";
 pub trait Backend: Send + Sync + 'static {
     /// Level granted to a paired client (`None` = not paired, connection refused).
     fn client_level(&self, client: String) -> BoxFut<Option<AccessLevel>>;
+    /// Whether `host` is a paired outbound host this device is allowed to dial.
+    fn is_paired_host(&self, _host: String) -> BoxFut<bool> {
+        Box::pin(async { true })
+    }
     /// Runs a request of a paired client.
     fn call(&self, client: String, level: AccessLevel, request: RpcRequest) -> BoxFut<AppResult<Value>>;
     /// Runs a reverse request sent by a paired host over an already-established client → host connection
@@ -57,8 +65,14 @@ pub trait Backend: Send + Sync + 'static {
     fn reverse_call(&self, _host: String, _request: RpcRequest) -> BoxFut<AppResult<Value>> {
         Box::pin(async { Err(AppError::Invalid("reverse call not supported".into())) })
     }
-    /// A client just paired with this device (default level depends on `kind`).
-    fn client_paired(&self, client: String, name: String, kind: DeviceKind) -> BoxFut<AppResult<()>>;
+    /// A client just paired with this device, receiving the `level` chosen by the host when opening the window.
+    fn client_paired(
+        &self,
+        client: String,
+        name: String,
+        kind: DeviceKind,
+        level: AccessLevel,
+    ) -> BoxFut<AppResult<()>>;
     /// This device just paired with a host.
     fn host_paired(&self, host: String, name: String) -> BoxFut<AppResult<()>>;
     fn client_seen(&self, client: String);
@@ -273,7 +287,12 @@ impl Node {
                         DiscoveryEvent::Discovered { endpoint_info, .. } if endpoint_info.endpoint_id != own => {
                             let name = endpoint_info.data.user_data().map(|u| clean_name(u.as_ref()));
                             let id = endpoint_info.endpoint_id;
-                            lock(&node.nearby).insert(id, name.unwrap_or_else(|| clean_name("")));
+                            {
+                                let mut nearby = lock(&node.nearby);
+                                if nearby.contains_key(&id) || nearby.len() < MAX_NEARBY_PEERS {
+                                    nearby.insert(id, name.unwrap_or_else(|| clean_name("")));
+                                }
+                            }
                             node.backend.discovered(id.to_string());
                             node.backend.changed();
                         }
@@ -382,14 +401,14 @@ impl Node {
 
     // --- Pairing window (host side) ---
 
-    pub fn open_pairing(&self) -> AppResult<PairingCode> {
+    pub fn open_pairing(&self, level: AccessLevel) -> AppResult<PairingCode> {
         if !self.hosting {
             return Err(AppError::Invalid(crate::tr!(
                 "active d'abord l'accès depuis d'autres appareils",
                 "enable access from other devices first"
             )));
         }
-        let window = PairingWindow::open(now_ms(), self.internet);
+        let window = PairingWindow::open(now_ms(), self.internet, level);
         let code = window.code.clone();
         *lock(&self.pairing) = Some(window);
         self.backend.changed();
@@ -448,7 +467,7 @@ impl Node {
     /// Atomically reserves one attempt slot on the active pairing window before the host sends any SPAKE2 reply.
     /// Returns `None` if no open window allows this peer.
     fn begin_pairing_attempt(&self, local: bool) -> Option<PairingAttempt<'_>> {
-        let (window_id, code, exhausted) = {
+        let (window_id, code, level, exhausted) = {
             let mut guard = lock(&self.pairing);
             let now = now_ms();
             let window = guard.as_mut()?;
@@ -463,12 +482,12 @@ impl Node {
             }
             window.attempts += 1;
             window.in_flight += 1;
-            (window.id, window.code.code.clone(), !window.is_open(now))
+            (window.id, window.code.code.clone(), window.level, !window.is_open(now))
         };
         if exhausted {
             self.backend.changed();
         }
-        Some(PairingAttempt { node: self, window_id, code, completed: false })
+        Some(PairingAttempt { node: self, window_id, code, level, completed: false })
     }
 
     // --- Host side: serving paired clients ---
@@ -540,8 +559,13 @@ impl Node {
         if !keys.verify(&confirm.confirm) || !attempt.complete() {
             return write_frame(send, &PairOutcome { ok: false, reason: Some(wrong_code()) }).await;
         }
-        self.backend.client_paired(peer.to_string(), clean_name(&hello.name), hello.kind).await?;
-        tracing::info!(peer = %peer.fmt_short(), kind = hello.kind.as_str(), "remote: device paired");
+        self.backend.client_paired(peer.to_string(), clean_name(&hello.name), hello.kind, attempt.level).await?;
+        tracing::info!(
+            peer = %peer.fmt_short(),
+            kind = hello.kind.as_str(),
+            level = attempt.level.as_str(),
+            "remote: device paired"
+        );
         self.backend.changed();
         write_frame(send, &PairOutcome { ok: true, reason: None }).await
     }
@@ -581,11 +605,16 @@ impl Node {
             }
         });
 
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RPCS));
         while let Ok((send, recv)) = conn.accept_bi().await {
+            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else { break };
             let node = Arc::clone(&self);
             let client = client.clone();
             let filter = Arc::clone(&filter);
-            tokio::spawn(async move { node.answer(client, filter, send, recv).await });
+            tokio::spawn(async move {
+                let _permit = permit;
+                node.answer(client, filter, send, recv).await;
+            });
         }
         forward.abort();
         if let Some(conns) = lock(&self.clients).get_mut(&peer) {
@@ -646,6 +675,9 @@ impl Node {
     /// The live connection to a host, opened when needed (its events start flowing to [`Backend::host_event`]).
     pub async fn connect_host(self: &Arc<Self>, host: &str) -> AppResult<Connection> {
         let id = parse_id(host)?;
+        if !self.backend.is_paired_host(host.to_string()).await {
+            return Err(AppError::Invalid(crate::tr!("appareil non appairé", "device not paired")));
+        }
         let live = |node: &Self| lock(&node.hosts).get(&id).filter(|c| c.close_reason().is_none()).cloned();
         if let Some(conn) = live(self) {
             return Ok(conn);
@@ -835,6 +867,7 @@ struct PairingAttempt<'a> {
     node: &'a Node,
     window_id: u64,
     code: String,
+    level: AccessLevel,
     completed: bool,
 }
 
@@ -963,8 +996,18 @@ mod tests {
                 Ok(json!({ "reverseHost": host, "args": request.args }))
             })
         }
-        fn client_paired(&self, client: String, _name: String, kind: DeviceKind) -> BoxFut<AppResult<()>> {
-            lock(&self.clients).entry(client.clone()).or_insert_with(|| kind.default_level());
+        fn is_paired_host(&self, host: String) -> BoxFut<bool> {
+            let paired = lock(&self.hosts).contains_key(&host);
+            Box::pin(async move { paired })
+        }
+        fn client_paired(
+            &self,
+            client: String,
+            _name: String,
+            kind: DeviceKind,
+            level: AccessLevel,
+        ) -> BoxFut<AppResult<()>> {
+            lock(&self.clients).entry(client.clone()).or_insert(level);
             lock(&self.client_kinds).insert(client, kind);
             Box::pin(async { Ok(()) })
         }
@@ -1012,7 +1055,7 @@ mod tests {
 
         // No pairing window: refused. Wrong code: refused and counted.
         assert!(client.pair(&host_id, "123456", DeviceKind::Desktop).await.is_err());
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Full).unwrap();
         // Local network only (no internet mode): no invitation.
         assert!(host.invite().is_none());
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
@@ -1079,7 +1122,7 @@ mod tests {
         let (client, _, _) = node("Portable", false).await;
         client.add_addr(host.addr());
         let host_id = host.id().to_string();
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
         for _ in 0..3 {
             assert!(client.pair(&host_id, wrong, DeviceKind::Desktop).await.is_err());
@@ -1100,7 +1143,7 @@ mod tests {
         client.add_addr(host.addr());
         let host_id = host.id().to_string();
         let client_id = client.id().to_string();
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Full).unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
         for _ in 0..2 {
             assert!(client.pair(&host_id, wrong, DeviceKind::Desktop).await.is_err());
@@ -1120,7 +1163,7 @@ mod tests {
         let (client, _, _) = node("Portable", false).await;
         client.add_addr(host.addr());
         let host_id = host.id();
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
 
         // Simulate an attacker that checks the host's confirmation locally and drops the connection without
@@ -1154,7 +1197,7 @@ mod tests {
         let (client, _, _) = node("Portable", false).await;
         client.add_addr(host.addr());
         let host_id = host.id();
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
         let wrong = if code.code == "000000" { "111111" } else { "000000" };
 
         let mut tasks = Vec::new();
@@ -1250,7 +1293,7 @@ mod tests {
         client_a.add_addr(host.addr());
         client_b.add_addr(host.addr());
         let host_id = host.id().to_string();
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
 
         let (res_a, res_b) = tokio::join!(
             client_a.pair(&host_id, &code.code, DeviceKind::Desktop),
@@ -1270,7 +1313,7 @@ mod tests {
         let (host, _, _) = node("PC", false).await;
         let (client, _, _) = node("Portable", false).await;
         client.add_addr(host.addr());
-        assert!(host.open_pairing().is_err());
+        assert!(host.open_pairing(AccessLevel::Chat).is_err());
         assert!(client.pair(&host.id().to_string(), "123456", DeviceKind::Desktop).await.is_err());
         client.shutdown().await;
         host.shutdown().await;
@@ -1326,7 +1369,7 @@ mod tests {
         let host_id = host.id().to_string();
         let phone_id = phone.id().to_string();
 
-        let code = host.open_pairing().unwrap();
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
         assert_eq!(phone.pair(&host_id, &code.code, DeviceKind::Phone).await.unwrap(), "PC");
         assert_eq!(lock(&host_backend.clients).get(&phone_id), Some(&AccessLevel::Chat));
         assert_eq!(lock(&host_backend.client_kinds).get(&phone_id), Some(&DeviceKind::Phone));

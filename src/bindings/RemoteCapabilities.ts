@@ -10,6 +10,10 @@ export type RemoteCapabilities = {
  */
 workspaceTools: boolean, workspaceScope: WorkspaceScope, 
 /**
+ * Whether remote shell execution (`WorkspaceOp::Run`) is explicitly opted in on this device.
+ */
+workspaceShell: boolean, 
+/**
  * Target OS: `"windows"`, `"linux"`, `"macos"`.
  */
 os: string, version: string, 

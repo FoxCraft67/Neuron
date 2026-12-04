@@ -212,6 +212,8 @@ pub enum AdapterEvent {
         last_tool: Option<String>,
         /// Agent whose own sub-agent it is, when not Claude (`antigravity`).
         agent: Option<String>,
+        /// Model running this sub-agent when known.
+        model: Option<String>,
         /// Call that launched it when its id is not that call's (several sub-agents per call).
         parent_id: Option<String>,
         /// Parent sub-agent node id when launched by another sub-agent (`None` = main agent).
@@ -222,6 +224,11 @@ pub enum AdapterEvent {
         output: Option<String>,
         /// Number of invocations / messages sent to this sub-agent node (1 on launch, incremented on follow-up).
         message_count: Option<u32>,
+    },
+    /// Local transcript log URI reported for a running sub-agent (Antigravity `log_uri`), probed lazily for its model.
+    SubagentLogUri {
+        tool_call_id: String,
+        log_uri: String,
     },
     ToolCallResult {
         id: String,

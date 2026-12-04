@@ -112,7 +112,7 @@ mod tests {
         let host = Arc::new(AppState::open(paths, Arc::new(HeadlessSink), std::time::Instant::now()).unwrap());
         client_api::update_settings(&host, |s| s.enabled = true).await.unwrap();
         let host_node = host.remote.ensure(&host).await.unwrap();
-        let code = host_node.open_pairing().unwrap();
+        let code = host_node.open_pairing(crate::db::remote::AccessLevel::Chat).unwrap();
         let link = host_node.pairing_link().expect("pairing link while the window is open");
 
         let phone = MobileState::open(root.join("phone"), Arc::new(HeadlessSink)).unwrap();

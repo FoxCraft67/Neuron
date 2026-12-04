@@ -4,4 +4,4 @@ import type { WorkspaceScope } from "./WorkspaceScope";
 /**
  * Explicit authorization issued by this device letting a paired AI host run workspace tools in `root_cwd`.
  */
-export type WorkspaceGrant = { id: string, peerNodeId: string, peerName: string, threadId: string | null, rootCwd: string, scope: WorkspaceScope, createdAt: number, };
+export type WorkspaceGrant = { id: string, peerNodeId: string, peerName: string, threadId: string | null, rootCwd: string, scope: WorkspaceScope, createdAt: number, expiresAt: number | null, readOnly: boolean, };

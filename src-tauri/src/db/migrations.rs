@@ -22,6 +22,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0014_thread_context_usage", include_str!("../../migrations/0014_thread_context_usage.sql")),
     ("0015_thread_task_plan", include_str!("../../migrations/0015_thread_task_plan.sql")),
     ("0016_subagent_graph", include_str!("../../migrations/0016_subagent_graph.sql")),
+    ("0017_security_perf_subagent_model", include_str!("../../migrations/0017_security_perf_subagent_model.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -216,7 +217,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 16);
+        assert_eq!(LATEST_VERSION, 17);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {
@@ -317,5 +318,40 @@ mod tests {
         let stored: Option<String> =
             conn.query_row("SELECT task_plan_json FROM threads WHERE id = 't1'", [], |r| r.get(0)).unwrap();
         assert!(stored.as_deref().is_some_and(|s| s.contains("Write a.txt")));
+    }
+
+    #[test]
+    fn migrates_v16_to_v17_security_perf_and_subagent_model() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_, sql) in &MIGRATIONS[..16] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        conn.execute(
+            "INSERT INTO workspace_grants (id, peer_node_id, peer_name, root_cwd, scope, created_at)
+             VALUES ('g1', 'peer1', 'Host', '/repo', 'project_only', 100)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
+
+        let (expires_at, read_only): (Option<i64>, i64) = conn
+            .query_row("SELECT expires_at, read_only FROM workspace_grants WHERE id = 'g1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((expires_at, read_only), (None, 0));
+
+        let dup_idx: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_messages_thread_seq'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dup_idx, 0);
+
+        let fk_idx: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_tool_calls_message'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk_idx, 1);
     }
 }

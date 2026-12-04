@@ -27,6 +27,9 @@ pub struct SubagentNode {
     pub source: SubagentSource,
     /// Agent CLI key (`claude`, `antigravity`, `codex`, `gemini`…).
     pub agent: Option<String>,
+    /// Model used by this sub-agent when known (e.g. `claude-haiku-4-5`, `gemini-4-neon-high`).
+    #[serde(default)]
+    pub model: Option<String>,
     /// Role or short description displayed on the graph pill.
     pub role: String,
     pub subagent_type: Option<String>,
@@ -54,6 +57,7 @@ pub struct SubagentUpsert {
     pub parent_node_id: Option<String>,
     pub source: SubagentSource,
     pub agent: Option<String>,
+    pub model: Option<String>,
     pub role: Option<String>,
     pub subagent_type: Option<String>,
     pub status: SubagentStatus,
@@ -77,13 +81,14 @@ pub fn upsert(conn: &Connection, u: &SubagentUpsert) -> AppResult<()> {
     let tokens = u.tokens.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
     conn.execute(
         "INSERT INTO thread_subagents (
-            thread_id, node_id, parent_node_id, source, agent, role, subagent_type,
+            thread_id, node_id, parent_node_id, source, agent, model, role, subagent_type,
             status, prompt, output, command, tool_uses, tokens, last_tool,
             message_count, started_at, ended_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(thread_id, node_id) DO UPDATE SET
             parent_node_id = COALESCE(excluded.parent_node_id, thread_subagents.parent_node_id),
             agent          = COALESCE(excluded.agent, thread_subagents.agent),
+            model          = COALESCE(excluded.model, thread_subagents.model),
             role           = CASE WHEN excluded.role != '' THEN excluded.role ELSE thread_subagents.role END,
             subagent_type  = COALESCE(excluded.subagent_type, thread_subagents.subagent_type),
             status         = excluded.status,
@@ -105,6 +110,7 @@ pub fn upsert(conn: &Connection, u: &SubagentUpsert) -> AppResult<()> {
             u.parent_node_id,
             u.source.as_str(),
             u.agent,
+            u.model,
             role,
             u.subagent_type,
             u.status.as_str(),
@@ -119,6 +125,17 @@ pub fn upsert(conn: &Connection, u: &SubagentUpsert) -> AppResult<()> {
             u.ended_at,
             u.updated_at,
         ],
+    )?;
+    Ok(())
+}
+
+/// Update only the model of an already-persisted sub-agent node (e.g. learned asynchronously from `log_uri`).
+pub fn set_model(conn: &Connection, thread_id: &str, node_id: &str, model: &str, ts: i64) -> AppResult<()> {
+    conn.execute(
+        "UPDATE thread_subagents
+            SET model = ?3, updated_at = ?4
+          WHERE thread_id = ?1 AND node_id = ?2",
+        params![thread_id, node_id, model, ts],
     )?;
     Ok(())
 }
@@ -194,7 +211,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: &str) -> AppResult<Vec<Suba
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT node_id, parent_node_id, source, agent, role, subagent_type, status,
+        "SELECT node_id, parent_node_id, source, agent, model, role, subagent_type, status,
                 prompt, output, command, tool_uses, tokens, last_tool, message_count,
                 started_at, ended_at
            FROM thread_subagents
@@ -202,26 +219,27 @@ pub fn list_for_thread(conn: &Connection, thread_id: &str) -> AppResult<Vec<Suba
           ORDER BY started_at ASC, rowid ASC",
     )?;
     let rows = stmt.query_map([thread_id], |r| {
-        let tool_uses: Option<i64> = r.get(10)?;
-        let tokens: Option<i64> = r.get(11)?;
-        let message_count: i64 = r.get(13)?;
+        let tool_uses: Option<i64> = r.get(11)?;
+        let tokens: Option<i64> = r.get(12)?;
+        let message_count: i64 = r.get(14)?;
         Ok(SubagentNode {
             id: r.get(0)?,
             parent_node_id: r.get(1)?,
             source: SubagentSource::parse(&r.get::<_, String>(2)?),
             agent: r.get(3)?,
-            role: r.get(4)?,
-            subagent_type: r.get(5)?,
-            status: SubagentStatus::parse(&r.get::<_, String>(6)?),
-            prompt: r.get(7)?,
-            output: r.get(8)?,
-            command: r.get(9)?,
+            model: r.get(4)?,
+            role: r.get(5)?,
+            subagent_type: r.get(6)?,
+            status: SubagentStatus::parse(&r.get::<_, String>(7)?),
+            prompt: r.get(8)?,
+            output: r.get(9)?,
+            command: r.get(10)?,
             tool_uses: tool_uses.and_then(|v| u64::try_from(v).ok()),
             tokens: tokens.and_then(|v| u64::try_from(v).ok()),
-            last_tool: r.get(12)?,
+            last_tool: r.get(13)?,
             message_count: u32::try_from(message_count.max(1)).unwrap_or(1),
-            started_at: r.get(14)?,
-            ended_at: r.get(15)?,
+            started_at: r.get(15)?,
+            ended_at: r.get(16)?,
         })
     })?;
     let nodes: Vec<SubagentNode> = rows.collect::<Result<_, _>>()?;
@@ -274,10 +292,16 @@ fn shorten(text: &str, max: usize) -> String {
 
 /// Reconstruct sub-agent graph nodes from persisted `tool_calls` (for pre-0016 chats).
 fn derive_from_tool_calls(conn: &Connection, thread_id: &str) -> AppResult<Vec<SubagentNode>> {
+    // Only fetch tool calls that can actually launch or interact with a sub-agent (avoids parsing every Read/Edit).
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, input_json, output, status, started_at, ended_at
            FROM tool_calls
           WHERE thread_id = ?1
+            AND LOWER(name) IN (
+                'define_subagent', 'agent', 'task', 'sendmessage', 'invoke_subagent', 'send_message',
+                'browser_subagent', 'bash', 'powershell', 'shell', 'exec', 'run_command',
+                'execute_command', 'run_shell_command'
+            )
           ORDER BY COALESCE(seq, 0) ASC, started_at ASC",
     )?;
     struct RawTool {
@@ -340,6 +364,7 @@ fn derive_from_tool_calls(conn: &Connection, thread_id: &str) -> AppResult<Vec<S
                     parent_node_id: None,
                     source: SubagentSource::Task,
                     agent: Some("claude".into()),
+                    model: str_field(&t.input, "model"),
                     role,
                     subagent_type,
                     status: status_from_tool(t.status),
@@ -389,6 +414,7 @@ fn derive_from_tool_calls(conn: &Connection, thread_id: &str) -> AppResult<Vec<S
                             parent_node_id: None,
                             source: SubagentSource::Task,
                             agent: Some("antigravity".into()),
+                            model: str_field(sub, "model"),
                             role,
                             subagent_type,
                             status: status_from_tool(t.status),
@@ -424,6 +450,7 @@ fn derive_from_tool_calls(conn: &Connection, thread_id: &str) -> AppResult<Vec<S
                     parent_node_id: None,
                     source: SubagentSource::Task,
                     agent: Some("antigravity".into()),
+                    model: None,
                     role: "browser_subagent".into(),
                     subagent_type: Some("browser_subagent".into()),
                     status: status_from_tool(t.status),
@@ -452,6 +479,7 @@ fn derive_from_tool_calls(conn: &Connection, thread_id: &str) -> AppResult<Vec<S
                         parent_node_id: None,
                         source: SubagentSource::Command,
                         agent: Some(found.key.to_string()),
+                        model: found.model,
                         role,
                         subagent_type: None,
                         status: status_from_tool(t.status),
@@ -496,6 +524,7 @@ mod tests {
                     parent_node_id: None,
                     source: SubagentSource::Task,
                     agent: Some("claude".into()),
+                    model: Some("claude-haiku-4-5".into()),
                     role: Some("Code Reviewer".into()),
                     subagent_type: Some("general-purpose".into()),
                     status: SubagentStatus::Running,
@@ -520,6 +549,7 @@ mod tests {
                     parent_node_id: None,
                     source: SubagentSource::Task,
                     agent: None,
+                    model: None,
                     role: None,
                     subagent_type: None,
                     status: SubagentStatus::Running,
@@ -544,6 +574,7 @@ mod tests {
                     parent_node_id: Some("root_sub".into()),
                     source: SubagentSource::Command,
                     agent: Some("codex".into()),
+                    model: Some("gpt-5.4".into()),
                     role: Some("Fix tests".into()),
                     subagent_type: None,
                     status: SubagentStatus::Completed,
@@ -566,6 +597,7 @@ mod tests {
             assert_eq!(list[0].id, "root_sub");
             assert_eq!(list[0].parent_node_id, None);
             assert_eq!(list[0].role, "Code Reviewer");
+            assert_eq!(list[0].model.as_deref(), Some("claude-haiku-4-5"));
             assert_eq!(list[0].prompt.as_deref(), Some("Review parser.rs"));
             assert_eq!(list[0].tool_uses, Some(3));
             assert_eq!(list[0].tokens, Some(12_000));

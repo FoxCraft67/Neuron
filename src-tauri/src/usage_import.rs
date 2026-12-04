@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(test)]
+use rusqlite::OptionalExtension;
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::agents::RateLimitWindow;
@@ -263,6 +265,7 @@ fn project_for(cwd: Option<&str>, projects: &[(String, String)]) -> Option<Strin
         .map(|(id, _)| id.clone())
 }
 
+#[cfg(test)]
 fn load_state(conn: &Connection, path: &str) -> rusqlite::Result<FileState> {
     conn.query_row(
         "SELECT offset, session, cwd, model, prev_total FROM usage_import_files WHERE path = ?1",
@@ -281,6 +284,30 @@ fn load_state(conn: &Connection, path: &str) -> rusqlite::Result<FileState> {
     .map(Option::unwrap_or_default)
 }
 
+fn load_all_states(conn: &Connection) -> rusqlite::Result<std::collections::HashMap<String, FileState>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT path, offset, session, cwd, model, prev_total FROM usage_import_files")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            FileState {
+                offset: r.get::<_, i64>(1)?.max(0) as u64,
+                session: r.get(2)?,
+                cwd: r.get(3)?,
+                model: r.get(4)?,
+                prev_total: r.get(5)?,
+            },
+        ))
+    })?;
+    rows.collect()
+}
+
+fn load_projects(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached("SELECT id, path FROM projects")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, normalize(&r.get::<_, String>(1)?))))?;
+    rows.collect()
+}
+
 /// Stores the rows of one file and its new read position, in one transaction. Returns the rows added.
 fn store(
     conn: &mut Connection,
@@ -288,12 +315,8 @@ fn store(
     path: &str,
     rows: &[Row],
     state: &FileState,
+    projects: &[(String, String)],
 ) -> rusqlite::Result<usize> {
-    let projects: Vec<(String, String)> = {
-        let mut stmt = conn.prepare_cached("SELECT id, path FROM projects")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, normalize(&r.get::<_, String>(1)?))))?;
-        rows.collect::<Result<_, _>>()?
-    };
     let tx = conn.transaction()?;
     let mut added = 0;
     {
@@ -305,7 +328,7 @@ fn store(
         for row in rows {
             let cost = row.model.as_deref().and_then(|m| crate::pricing::estimate(m, &row.usage)).unwrap_or(0.0);
             added += insert.execute(params![
-                project_for(row.cwd.as_deref(), &projects),
+                project_for(row.cwd.as_deref(), projects),
                 source.agent(),
                 row.model,
                 row.usage.input as i64,
@@ -344,12 +367,19 @@ async fn import_once(state: &Shared) -> usize {
     }
     let Some(home) = dirs::home_dir() else { return 0 };
     let files = tokio::task::spawn_blocking(move || log_files(&home)).await.unwrap_or_default();
+    if files.is_empty() {
+        return 0;
+    }
+    // Load all tracked file states & projects in ONE upfront DB call instead of N per-file mutex acquisitions.
+    let Ok((mut states, projects)) = state.db.call(|c| Ok((load_all_states(c)?, load_projects(c)?))).await else {
+        return 0;
+    };
+    let projects = Arc::new(projects);
     let mut added = 0;
     let mut codex_limits: Option<Limits> = None;
     for (source, path) in files {
         let key = path.display().to_string();
-        let k = key.clone();
-        let Ok(previous) = state.db.call(move |c| Ok(load_state(c, &k)?)).await else { continue };
+        let previous = states.remove(&key).unwrap_or_default();
         let before = previous.clone();
         let Ok(Ok(read)) = tokio::task::spawn_blocking(move || read_file(&path, source, previous)).await else {
             continue;
@@ -359,7 +389,8 @@ async fn import_once(state: &Shared) -> usize {
         if next == before {
             continue;
         }
-        match state.db.call(move |c| Ok(store(c, source, &key, &rows, &next)?)).await {
+        let projs = Arc::clone(&projects);
+        match state.db.call(move |c| Ok(store(c, source, &key, &rows, &next, &projs)?)).await {
             Ok(n) => added += n,
             Err(err) => tracing::warn!(%err, "usage import: file not stored"),
         }
@@ -486,8 +517,9 @@ mod tests {
         // First pass: the duplicate line counts once, the unfinished last line waits.
         let added = db
             .call(move |c| {
+                let projs = load_projects(c)?;
                 let FileRead { rows, state: next, .. } = read_file(&f1, Source::Claude, load_state(c, &p1)?).unwrap();
-                Ok(store(c, Source::Claude, &p1, &rows, &next)?)
+                Ok(store(c, Source::Claude, &p1, &rows, &next, &projs)?)
             })
             .await
             .unwrap();
@@ -497,8 +529,9 @@ mod tests {
         let f2 = file.clone();
         let added = db
             .call(move |c| {
+                let projs = load_projects(c)?;
                 let FileRead { rows, state: next, .. } = read_file(&f2, Source::Claude, load_state(c, &p2)?).unwrap();
-                Ok(store(c, Source::Claude, &p2, &rows, &next)?)
+                Ok(store(c, Source::Claude, &p2, &rows, &next, &projs)?)
             })
             .await
             .unwrap();

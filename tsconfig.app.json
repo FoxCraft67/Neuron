@@ -24,5 +24,6 @@
 
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "mobile/*.tsx", "mobile/screens"]
+  "include": ["src", "mobile/*.tsx", "mobile/screens"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
 }

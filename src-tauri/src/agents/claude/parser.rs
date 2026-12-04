@@ -130,6 +130,8 @@ pub struct ClaudeParser {
     agent_id_to_node: HashMap<String, String>,
     /// Number of invocations / follow-up messages sent to each sub-agent node id.
     subagent_msg_counts: HashMap<String, u32>,
+    /// Model used by each sub-agent node id (learned from tool input, sub-agent assistant messages, or resolvedModel).
+    subagent_models: HashMap<String, String>,
     /// Text of `<synthetic>` messages (written by the CLI, not the model), held until the `result` says whether
     /// it was a local command's output (`local_command`) or an ordinary notice. `(item id, text)`.
     synthetic: Vec<(String, String)>,
@@ -342,6 +344,7 @@ impl ClaudeParser {
         let usage = v.get("usage");
         let parent_node_id = self.subagent_parents.get(&tool_call_id).cloned();
         let message_count = self.subagent_msg_counts.get(&tool_call_id).copied();
+        let sub_model = self.subagent_models.get(&tool_call_id).cloned();
         let prompt = (subtype == "task_started").then(|| s(v, "prompt").filter(|p| !p.trim().is_empty())).flatten();
         let output =
             (subtype == "task_notification").then(|| s(v, "summary").filter(|o| !o.trim().is_empty())).flatten();
@@ -356,6 +359,7 @@ impl ClaudeParser {
             tokens: usage.and_then(|u| u.get("total_tokens")).and_then(Value::as_u64),
             last_tool: s(v, "last_tool_name"),
             agent: None,
+            model: sub_model,
             parent_id: None,
             parent_node_id,
             prompt,
@@ -446,6 +450,30 @@ impl ClaudeParser {
                     out.push(AdapterEvent::ContextUsage { used_tokens, window_tokens: self.context_window });
                 }
             }
+        } else if let Some(ref parent_id) = parent
+            && let Some(m) = s(message, "model").filter(|m| !m.trim().is_empty() && !m.starts_with('<'))
+        {
+            // Learn the sub-agent's actual running model from its own assistant messages.
+            let changed = self.subagent_models.get(parent_id).map(String::as_str) != Some(m.as_str());
+            if changed {
+                self.subagent_models.insert(parent_id.clone(), m.clone());
+                out.push(AdapterEvent::Subagent {
+                    tool_call_id: parent_id.clone(),
+                    description: None,
+                    subagent_type: None,
+                    status: SubagentStatus::Running,
+                    tool_uses: None,
+                    tokens: None,
+                    last_tool: None,
+                    agent: None,
+                    model: Some(m),
+                    parent_id: None,
+                    parent_node_id: self.subagent_parents.get(parent_id).cloned(),
+                    prompt: None,
+                    output: None,
+                    message_count: None,
+                });
+            }
         }
         let Some(content) = message.get("content").and_then(Value::as_array) else { return out };
         for (n, block) in content.iter().enumerate() {
@@ -467,6 +495,9 @@ impl ClaudeParser {
                         self.subagent_msg_counts.entry(id.clone()).or_insert(1);
                         if let Some(named) = s(&input, "name").filter(|n| !n.trim().is_empty()) {
                             self.agent_id_to_node.insert(named, id.clone());
+                        }
+                        if let Some(m) = s(&input, "model").filter(|m| !m.trim().is_empty()) {
+                            self.subagent_models.insert(id.clone(), m);
                         }
                     } else if name == "SendMessage" {
                         if let Some(target) = s(&input, "to").filter(|t| !t.trim().is_empty()) {
@@ -491,6 +522,7 @@ impl ClaudeParser {
                                     tokens: None,
                                     last_tool: None,
                                     agent: None,
+                                    model: self.subagent_models.get(&target_node_id).cloned(),
                                     parent_id: None,
                                     parent_node_id: self.subagent_parents.get(&target_node_id).cloned(),
                                     prompt: msg_text,
@@ -627,6 +659,35 @@ impl ClaudeParser {
                 v.pointer("/tool_use_result/agentId").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
             {
                 self.agent_id_to_node.insert(agent_id.to_string(), id.clone());
+            }
+            if single_result
+                && let Some(resolved) = v
+                    .pointer("/tool_use_result/resolvedModel")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty() && !m.starts_with('<'))
+            {
+                let changed = self.subagent_models.get(&id).map(String::as_str) != Some(resolved);
+                if changed {
+                    self.subagent_models.insert(id.clone(), resolved.to_string());
+                    let is_err = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    out.push(AdapterEvent::Subagent {
+                        tool_call_id: id.clone(),
+                        description: None,
+                        subagent_type: None,
+                        status: if is_err { SubagentStatus::Failed } else { SubagentStatus::Completed },
+                        tool_uses: None,
+                        tokens: None,
+                        last_tool: None,
+                        agent: None,
+                        model: Some(resolved.to_string()),
+                        parent_id: None,
+                        parent_node_id: self.subagent_parents.get(&id).cloned(),
+                        prompt: None,
+                        output: None,
+                        message_count: None,
+                    });
+                }
             }
             let output = tool_result_text(b.get("content").unwrap_or(&Value::Null));
             let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);

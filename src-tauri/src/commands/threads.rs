@@ -67,7 +67,7 @@ pub(crate) async fn create_thread_inner(state: &Shared, input: NewThreadInput) -
     }
     let id = uuid::Uuid::new_v4().to_string();
     let mode = input.permission_mode.clone().unwrap_or_else(|| "manual".into());
-    validate_settings(&mode, input.effort.as_deref())?;
+    validate_settings(&mode, input.effort.as_deref(), input.model.as_deref())?;
 
     let app_settings = state.db.call(|c| crate::app_settings::load(c)).await?;
     let ctx_opts = app_settings.context.clone();
@@ -85,8 +85,19 @@ pub(crate) async fn create_thread_inner(state: &Shared, input: NewThreadInput) -
                 "missing target device or folder"
             )));
         }
+        let target_device = ws.device_id.clone();
+        let known_peer = state
+            .db
+            .call(move |c| {
+                Ok(crate::db::remote::has_host(c, &target_device)? || crate::db::remote::has_client(c, &target_device)?)
+            })
+            .await?;
+        if !known_peer {
+            return Err(AppError::Invalid(crate::tr!("appareil non appairé", "device not paired")));
+        }
         let scratch = state.paths.data_dir.join("remote-scratch").join(&id);
-        std::fs::create_dir_all(&scratch)?;
+        let scratch_dir = scratch.clone();
+        tokio::task::spawn_blocking(move || std::fs::create_dir_all(&scratch_dir)).await??;
         let ws_runtime = threads::WorkspaceRuntime {
             target: threads::WorkspaceTarget {
                 device_id: ws.device_id.clone(),
@@ -291,7 +302,7 @@ pub(crate) async fn respond_permission_inner(
     answers: Option<std::collections::HashMap<String, String>>,
 ) -> AppResult<()> {
     if let Some(m) = mode.as_deref() {
-        validate_settings(m, None)?;
+        validate_settings(m, None, None)?;
     }
     state.agents.respond_permission(&thread_id, &request_id, allow, mode, answers)?;
     crate::agents::registry::emit_event(
@@ -526,7 +537,7 @@ pub async fn default_cwd(state: State<'_, Shared>) -> AppResult<String> {
     default_cwd_inner(&state).await
 }
 
-fn validate_settings(mode: &str, effort: Option<&str>) -> AppResult<()> {
+fn validate_settings(mode: &str, effort: Option<&str>, model: Option<&str>) -> AppResult<()> {
     if !PERMISSION_MODES.contains(&mode) {
         return Err(AppError::Invalid(crate::tr!(
             "mode de permission inconnu : {mode}",
@@ -540,6 +551,11 @@ fn validate_settings(mode: &str, effort: Option<&str>) -> AppResult<()> {
                 "niveau de raisonnement inconnu : {e}",
                 "unknown reasoning level: {e}"
             )));
+        }
+    }
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if m.starts_with('-') || m.chars().any(char::is_control) {
+            return Err(AppError::Invalid(crate::tr!("nom de modèle invalide : {m}", "invalid model name: {m}")));
         }
     }
     Ok(())
@@ -591,7 +607,7 @@ pub(crate) async fn update_thread_settings_inner(
     thread_id: String,
     settings: ThreadSettingsInput,
 ) -> AppResult<ThreadSummary> {
-    validate_settings(&settings.permission_mode, settings.effort.as_deref())?;
+    validate_settings(&settings.permission_mode, settings.effort.as_deref(), settings.model.as_deref())?;
     let id = thread_id.clone();
     let before = {
         let id = thread_id.clone();
@@ -709,6 +725,7 @@ pub(crate) async fn agent_images_inner(
     state: &AppState,
     thread_id: String,
     paths: Vec<String>,
+    confined: bool,
 ) -> AppResult<Vec<crate::attachments::Attachment>> {
     const MAX: usize = 24;
     let id = thread_id.clone();
@@ -718,7 +735,7 @@ pub(crate) async fn agent_images_inner(
         let mut seen = std::collections::HashSet::new();
         paths
             .iter()
-            .filter_map(|p| crate::attachments::local_image(p, cwd.as_deref()))
+            .filter_map(|p| crate::attachments::local_image_checked(p, cwd.as_deref(), confined))
             .filter(|a| seen.insert(a.path.to_lowercase()))
             .take(MAX)
             .collect::<Vec<_>>()
@@ -736,7 +753,7 @@ pub async fn agent_images(
     thread_id: String,
     paths: Vec<String>,
 ) -> AppResult<Vec<crate::attachments::Attachment>> {
-    let images = agent_images_inner(&state, thread_id, paths).await?;
+    let images = agent_images_inner(&state, thread_id, paths, false).await?;
     let scope = tauri::Manager::asset_protocol_scope(&app);
     for image in &images {
         if let Err(err) = scope.allow_file(&image.path) {

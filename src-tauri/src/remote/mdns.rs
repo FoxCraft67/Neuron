@@ -348,8 +348,13 @@ fn sync_interfaces(discoverer: &DropGuard, current: &mut BTreeSet<Ipv4Addr>, sta
     *current = next;
 }
 
+const MAX_MDNS_PEERS: usize = 256;
+
 fn cache_item(cache: &mut HashMap<EndpointId, AddressLookupItem>, item: AddressLookupItem) -> bool {
     let id = item.endpoint_id();
+    if !cache.contains_key(&id) && cache.len() >= MAX_MDNS_PEERS {
+        return false;
+    }
     let changed = cache.get(&id).is_none_or(|old| old.endpoint_info() != item.endpoint_info());
     cache.insert(id, item);
     changed

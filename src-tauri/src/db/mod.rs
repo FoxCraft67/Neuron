@@ -36,8 +36,23 @@ impl Db {
     /// Open (or create) the database file, configure it and apply pending migrations.
     pub fn open(path: &Path) -> AppResult<Self> {
         let mut conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         configure(&conn, true)?;
         migrations::apply(&mut conn)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = Path::new(&format!("{}{suffix}", path.display()));
+                if sidecar.exists() {
+                    let _ = std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         Ok(Self::from_conn(conn))
     }
 

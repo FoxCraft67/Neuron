@@ -167,6 +167,7 @@ fn cli_subagent_event(tool_call_id: String, status: SubagentStatus, source: Suba
         last_tool: None,
         source,
         agent: None,
+        model: None,
         command: None,
         pid: None,
         output: None,
@@ -177,6 +178,83 @@ fn cli_subagent_event(tool_call_id: String, status: SubagentStatus, source: Suba
         started_at: None,
         ended_at: None,
     }
+}
+
+/// Converts a `file://` URI (e.g. Antigravity sub-agent `log_uri`) into a local path.
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = if cfg!(windows) {
+        let stripped = rest.strip_prefix('/').unwrap_or(rest);
+        if stripped.as_bytes().get(1) == Some(&b':') { stripped } else { rest }
+    } else {
+        rest
+    };
+    // Minimal percent-decoding for common path characters (%20, etc.).
+    let mut out = Vec::with_capacity(rest.len());
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.trim().is_empty()).then(|| PathBuf::from(decoded))
+}
+
+/// Reads the first `model` field reported in an Antigravity sub-agent `transcript.jsonl` (bounded read).
+fn read_transcript_model(path: &std::path::Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    let reader = BufReader::new(file.take(256 * 1024));
+    for line in reader.lines().take(24).flatten() {
+        let Ok(val) = serde_json::from_str::<Value>(&line) else { continue };
+        if let Some(m) =
+            val.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty() && !m.starts_with('<'))
+        {
+            return Some(m.to_string());
+        }
+    }
+    None
+}
+
+/// Lazily resolves an Antigravity sub-agent's model from its `log_uri` transcript without blocking the pump.
+fn spawn_transcript_model_probe(
+    db: Db,
+    events: Arc<dyn EventSink>,
+    thread_id: String,
+    node_id: String,
+    log_uri: String,
+) {
+    let Some(path) = file_uri_to_path(&log_uri) else { return };
+    tauri::async_runtime::spawn(async move {
+        for delay_ms in [0u64, 1_000, 2_500, 5_000] {
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let probe_path = path.clone();
+            let found = tokio::task::spawn_blocking(move || read_transcript_model(&probe_path)).await.ok().flatten();
+            if let Some(model) = found {
+                let (tid, nid, m) = (thread_id.clone(), node_id.clone(), model.clone());
+                let _ = db.call(move |c| crate::db::subagents::set_model(c, &tid, &nid, &m, now_ms())).await;
+                let mut ev = cli_subagent_event(node_id, SubagentStatus::Running, SubagentSource::Task);
+                if let AgentEvent::SubagentUpdate { agent, model: ev_model, .. } = &mut ev {
+                    *agent = Some("antigravity".into());
+                    *ev_model = Some(model);
+                }
+                emit(events.as_ref(), &thread_id, ev);
+                return;
+            }
+        }
+    });
 }
 
 /// Emit finished updates for any sub-agents still tracked when a turn ends or a chat stops / exits.
@@ -845,14 +923,24 @@ impl AgentRegistry {
                 TrackerUpdate::Started { id, agent, merged } => {
                     let source = if merged { SubagentSource::Command } else { SubagentSource::Process };
                     let cmd_short = (!merged).then(|| shorten(&agent.command));
+                    let proc_model =
+                        (!merged).then(|| subagents::detect_cli(&agent.command).and_then(|d| d.model)).flatten();
                     let mut event = cli_subagent_event(id.clone(), SubagentStatus::Running, source);
-                    if let AgentEvent::SubagentUpdate { agent: a, command, pid, started_at, message_count, .. } =
-                        &mut event
+                    if let AgentEvent::SubagentUpdate {
+                        agent: a,
+                        model: ev_model,
+                        command,
+                        pid,
+                        started_at,
+                        message_count,
+                        ..
+                    } = &mut event
                     {
                         *a = Some(agent.key.to_string());
                         *pid = Some(agent.pid);
                         // A merged sub-agent keeps the command the agent wrote (more readable).
                         if !merged {
+                            *ev_model = proc_model.clone();
                             *command = cmd_short.clone();
                             *started_at = Some(ts);
                             *message_count = Some(1);
@@ -865,6 +953,7 @@ impl AgentRegistry {
                             parent_node_id: None,
                             source,
                             agent: Some(agent.key.to_string()),
+                            model: proc_model,
                             role: Some(agent.key.to_string()),
                             subagent_type: None,
                             status: SubagentStatus::Running,
@@ -1154,6 +1243,7 @@ impl AgentRegistry {
                         };
                         let desc = str_in("description").or_else(|| str_in("name"));
                         let sub_type = str_in("subagent_type");
+                        let sub_model = str_in("model");
                         let prompt = str_in("prompt");
                         let role = desc.clone().or_else(|| sub_type.clone());
                         let agent_key = (rt.agent == AgentKind::ClaudeCode).then(|| "claude".to_string());
@@ -1163,6 +1253,7 @@ impl AgentRegistry {
                             parent_node_id: parent_id.clone(),
                             source: SubagentSource::Task,
                             agent: agent_key.clone(),
+                            model: sub_model.clone(),
                             role,
                             subagent_type: sub_type.clone(),
                             status: SubagentStatus::Running,
@@ -1191,6 +1282,7 @@ impl AgentRegistry {
                                 last_tool: None,
                                 source: SubagentSource::Task,
                                 agent: agent_key,
+                                model: sub_model,
                                 command: None,
                                 pid: None,
                                 output: None,
@@ -1214,6 +1306,7 @@ impl AgentRegistry {
                             parent_node_id: parent_id.clone(),
                             source: SubagentSource::Command,
                             agent: Some(found.key.to_string()),
+                            model: found.model.clone(),
                             role: Some(role),
                             subagent_type: None,
                             status: SubagentStatus::Running,
@@ -1233,6 +1326,7 @@ impl AgentRegistry {
                         if let AgentEvent::SubagentUpdate {
                             description,
                             agent,
+                            model: ev_model,
                             command,
                             parent_node_id,
                             prompt,
@@ -1243,6 +1337,7 @@ impl AgentRegistry {
                         {
                             *description = found.prompt.clone();
                             *agent = Some(found.key.to_string());
+                            *ev_model = found.model;
                             *command = Some(command_line);
                             *parent_node_id = parent_id;
                             *prompt = found.prompt;
@@ -1296,6 +1391,7 @@ impl AgentRegistry {
                                             parent_node_id: None,
                                             source: SubagentSource::Command,
                                             agent: None,
+                                            model: None,
                                             role: None,
                                             subagent_type: None,
                                             status: SubagentStatus::Running,
@@ -1724,6 +1820,7 @@ impl AgentRegistry {
                     tokens,
                     last_tool,
                     agent,
+                    model,
                     parent_id,
                     parent_node_id,
                     prompt,
@@ -1742,6 +1839,7 @@ impl AgentRegistry {
                         parent_node_id: parent_node_id.clone(),
                         source: SubagentSource::Task,
                         agent: agent_key.clone(),
+                        model: model.clone(),
                         role: description.clone().or_else(|| subagent_type.clone()),
                         subagent_type: subagent_type.clone(),
                         status,
@@ -1770,6 +1868,7 @@ impl AgentRegistry {
                             last_tool,
                             source: SubagentSource::Task,
                             agent: agent_key,
+                            model,
                             command: None,
                             pid: None,
                             output,
@@ -1780,6 +1879,15 @@ impl AgentRegistry {
                             started_at: (status == SubagentStatus::Running).then_some(ts),
                             ended_at,
                         },
+                    );
+                }
+                AdapterEvent::SubagentLogUri { tool_call_id, log_uri } => {
+                    spawn_transcript_model_probe(
+                        db.clone(),
+                        Arc::clone(&state.events),
+                        id.clone(),
+                        tool_call_id,
+                        log_uri,
                     );
                 }
                 AdapterEvent::Warning(w) => tracing::debug!(thread = %id, "{w}"),
@@ -2529,6 +2637,7 @@ mod tests {
                 tokens: Some(4500),
                 last_tool: Some("Bash".into()),
                 agent: None,
+                model: Some("claude-sonnet-4-6".into()),
                 parent_id: None,
                 parent_node_id: None,
                 prompt: None,

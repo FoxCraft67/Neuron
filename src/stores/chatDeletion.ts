@@ -4,7 +4,7 @@
  */
 import { create } from "zustand";
 import { t } from "@/i18n";
-import { ipc, ipcErrorMessage } from "@/lib/ipc";
+import { ipc, ipcErrorMessage, remote } from "@/lib/ipc";
 import { useActivity } from "@/stores/activity";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
@@ -56,6 +56,8 @@ export const useChatDeletion = create<ChatDeletionState>((set, get) => ({
     useActivity.getState().clear(id);
     useAgentGraph.getState().forget(id);
     useDrafts.getState().clear(id);
+    // Revoke any local workspace grant issued by this device for a deleted remote cross-device chat.
+    void remote.revokeGrantsForThread(id).catch(() => undefined);
     useNav.setState((s) => ({ chats: s.chats.filter((c) => c.id !== id) }));
     void useNav.getState().load();
     void useDashboard.getState().load();

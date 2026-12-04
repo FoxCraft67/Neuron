@@ -59,14 +59,14 @@ pub async fn remote_set_device_name(state: State<'_, Shared>, name: String) -> A
     remote_set_device_name_inner(&state, name).await
 }
 
-pub async fn remote_start_pairing_inner(state: &Shared) -> AppResult<PairingCode> {
-    state.remote.ensure(state).await?.open_pairing()
+pub async fn remote_start_pairing_inner(state: &Shared, level: Option<AccessLevel>) -> AppResult<PairingCode> {
+    state.remote.ensure(state).await?.open_pairing(level.unwrap_or(AccessLevel::Chat))
 }
 
 /// Opens a pairing window on this device: the code to type on the other one (2 minutes, 3 attempts).
 #[tauri::command]
-pub async fn remote_start_pairing(state: State<'_, Shared>) -> AppResult<PairingCode> {
-    remote_start_pairing_inner(&state).await
+pub async fn remote_start_pairing(state: State<'_, Shared>, level: Option<AccessLevel>) -> AppResult<PairingCode> {
+    remote_start_pairing_inner(&state, level).await
 }
 
 pub async fn remote_cancel_pairing_inner(state: &Shared) -> AppResult<()> {
@@ -143,14 +143,22 @@ pub async fn remote_forget_inner(state: &Shared, node_id: String) -> AppResult<(
     client::forget(state, node_id).await
 }
 
-/// Enable/disable remote workspace tool execution (files & shell) for paired `Full` clients on this device.
-pub async fn remote_set_tools_inner(state: &Shared, enabled: bool, scope: WorkspaceScope) -> AppResult<RemoteStatus> {
+/// Enable/disable remote workspace tool execution (files, plus optional shell opt-in) for paired `Full` clients.
+pub async fn remote_set_tools_inner(
+    state: &Shared,
+    enabled: bool,
+    scope: WorkspaceScope,
+    allow_shell: Option<bool>,
+) -> AppResult<RemoteStatus> {
     state
         .db
         .call(move |c| {
             let mut settings = remote::load_settings(c)?;
             settings.allow_remote_tools = enabled;
             settings.remote_tools_scope = scope;
+            if let Some(shell) = allow_shell {
+                settings.allow_remote_shell = shell;
+            }
             remote::save_settings(c, &settings)
         })
         .await?;
@@ -163,13 +171,14 @@ pub async fn remote_set_tools(
     state: State<'_, Shared>,
     enabled: bool,
     scope: WorkspaceScope,
+    allow_shell: Option<bool>,
 ) -> AppResult<RemoteStatus> {
-    remote_set_tools_inner(&state, enabled, scope).await
+    remote_set_tools_inner(&state, enabled, scope, allow_shell).await
 }
 
 /// Active per-chat workspace grants issued by this device to paired AI hosts.
 pub async fn remote_list_grants_inner(state: &Shared) -> AppResult<Vec<WorkspaceGrant>> {
-    state.db.call(|c| store::list_active_grants(c)).await
+    state.db.call(|c| store::list_active_grants(c, now_ms())).await
 }
 
 #[tauri::command]
@@ -183,6 +192,7 @@ pub async fn remote_create_grant_inner(
     peer_node_id: String,
     root_cwd: String,
     scope: Option<WorkspaceScope>,
+    read_only: Option<bool>,
 ) -> AppResult<WorkspaceGrant> {
     if !std::path::Path::new(&root_cwd).is_dir() {
         return Err(AppError::NotFound(crate::tr!("dossier introuvable : {root_cwd}", "folder not found: {root_cwd}")));
@@ -195,9 +205,23 @@ pub async fn remote_create_grant_inner(
         .ok_or_else(|| AppError::NotFound(crate::tr!("appareil non appairé", "device not paired")))?;
     let grant_id = uuid::Uuid::new_v4().to_string();
     let scope = scope.unwrap_or(WorkspaceScope::ProjectOnly);
+    let read_only = read_only.unwrap_or(false);
     let grant = state
         .db
-        .call(move |c| store::create_grant(c, &grant_id, &host.node_id, &host.name, &root_cwd, scope, now_ms()))
+        .call(move |c| {
+            store::create_grant(
+                c,
+                &store::NewWorkspaceGrant {
+                    id: &grant_id,
+                    peer_node_id: &host.node_id,
+                    peer_name: &host.name,
+                    root_cwd: &root_cwd,
+                    scope,
+                    read_only,
+                    now: now_ms(),
+                },
+            )
+        })
         .await?;
     events::emit_local(state.events.as_ref(), REMOTE_STATUS_CHANNEL, &());
     Ok(grant)
@@ -209,8 +233,9 @@ pub async fn remote_create_grant(
     peer_node_id: String,
     root_cwd: String,
     scope: Option<WorkspaceScope>,
+    read_only: Option<bool>,
 ) -> AppResult<WorkspaceGrant> {
-    remote_create_grant_inner(&state, peer_node_id, root_cwd, scope).await
+    remote_create_grant_inner(&state, peer_node_id, root_cwd, scope, read_only).await
 }
 
 /// Associate an existing grant with the remote thread id created on the AI host.
@@ -231,6 +256,14 @@ pub async fn remote_revoke_grant_inner(state: &Shared, grant_id: String) -> AppR
 #[tauri::command]
 pub async fn remote_revoke_grant(state: State<'_, Shared>, grant_id: String) -> AppResult<()> {
     remote_revoke_grant_inner(&state, grant_id).await
+}
+
+/// Revoke every local workspace grant bound to a deleted remote thread.
+#[tauri::command]
+pub async fn remote_revoke_grants_for_thread(state: State<'_, Shared>, thread_id: String) -> AppResult<()> {
+    state.db.call(move |c| store::revoke_grants_for_thread(c, &thread_id, now_ms())).await?;
+    events::emit_local(state.events.as_ref(), REMOTE_STATUS_CHANNEL, &());
+    Ok(())
 }
 
 /// Capabilities advertised by a connected paired host (`None` for hosts older than v0.2.6).

@@ -21,11 +21,23 @@ pub fn log_dir(data_dir: &Path) -> PathBuf {
 /// running instance) has no log file instead of erasing the running instance's one — and, a launch later, its log.1.
 pub fn open_log(data_dir: &Path) -> Option<File> {
     let dir = log_dir(data_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
     fs::create_dir_all(&dir).ok()?;
     let current = dir.join(LOG_FILE);
     let _ = fs::rename(&current, dir.join(format!("{LOG_FILE}.1")));
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;

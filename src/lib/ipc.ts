@@ -73,16 +73,16 @@ import { STATUS } from "@/lib/status";
 /** Must match `AGENT_EVENT_CHANNEL` in `src-tauri/src/agents/events.rs`. */
 export const AGENT_EVENT_CHANNEL = "agent://event";
 /** memory.md edited outside the app, or an agent saved a memory through MCP. */
-export const MEMORY_CHANGED_CHANNEL = "memory://changed";
+const MEMORY_CHANGED_CHANNEL = "memory://changed";
 /** Subscription windows refreshed outside a chat turn (Antigravity `/quota`). */
-export const QUOTAS_CHANGED_CHANNEL = "quotas://changed";
+const QUOTAS_CHANGED_CHANNEL = "quotas://changed";
 /** A native notification was clicked; payload = the chat it was about (or null). */
-export const NOTIFICATION_CLICKED_CHANNEL = "notification://clicked";
+const NOTIFICATION_CLICKED_CHANNEL = "notification://clicked";
 
 /** An event of a paired device (`remote::REMOTE_EVENT_CHANNEL`). */
 export const REMOTE_EVENT_CHANNEL = "remote://event";
 /** Paired devices, connections, nearby devices or the pairing window changed. */
-export const REMOTE_STATUS_CHANNEL = "remote://status";
+const REMOTE_STATUS_CHANNEL = "remote://status";
 /** A paired device's event stream fell behind: reload its lists. */
 const REMOTE_RESYNC = "remote://resync";
 /** A merged list never waits longer than this for a device. */
@@ -92,7 +92,7 @@ const RECENT_LIMIT = 12;
 /** True when running inside the Tauri webview (false in a plain browser via `npm run dev`). */
 export const isTauri = (): boolean => "__TAURI_INTERNALS__" in window;
 
-export function isIpcError(value: unknown): value is IpcError {
+function isIpcError(value: unknown): value is IpcError {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -555,7 +555,7 @@ export const remote = {
   /** Reach / be reached by paired devices outside the local network (public relays; pairing there = invitation). */
   setInternet: (enabled: boolean) => invoke<RemoteStatus>("remote_set_internet", { enabled }),
   /** Opens a pairing window here: the 6-digit code to type on the other device (2 min, 3 attempts). */
-  startPairing: () => invoke<PairingCode>("remote_start_pairing"),
+  startPairing: (level: AccessLevel | null = null) => invoke<PairingCode>("remote_start_pairing", { level }),
   cancelPairing: () => invoke<void>("remote_cancel_pairing"),
   /** Neuron instances accepting connections on the local network. */
   nearby: () => invoke<NearbyDevice[]>("remote_nearby"),
@@ -565,18 +565,25 @@ export const remote = {
   pairInvite: (invite: string) => invoke<string>("remote_pair_invite", { invite }),
   devices: () => invoke<RemoteDevices>("remote_devices"),
   setLevel: (nodeId: string, level: AccessLevel) => invoke<void>("remote_set_level", { nodeId, level }),
-  /** Enable or disable remote workspace tool execution (files & shell) for paired Full peers on this device. */
-  setTools: (enabled: boolean, scope: WorkspaceScope) => invoke<RemoteStatus>("remote_set_tools", { enabled, scope }),
+  /** Enable or disable remote workspace tool execution (files + optional shell opt-in) for paired Full peers. */
+  setTools: (enabled: boolean, scope: WorkspaceScope, allowShell: boolean | null = null) =>
+    invoke<RemoteStatus>("remote_set_tools", { enabled, scope, allowShell }),
   /** Active per-chat workspace grants issued by this device to paired AI hosts. */
   listGrants: () => invoke<WorkspaceGrant[]>("remote_list_grants"),
   /** Issue a scoped grant letting a paired AI host execute workspace tools in `rootCwd` on this device. */
-  createGrant: (peerNodeId: string, rootCwd: string, scope: WorkspaceScope | null = null) =>
-    invoke<WorkspaceGrant>("remote_create_grant", { peerNodeId, rootCwd, scope }),
+  createGrant: (
+    peerNodeId: string,
+    rootCwd: string,
+    scope: WorkspaceScope | null = null,
+    readOnly: boolean | null = null,
+  ) => invoke<WorkspaceGrant>("remote_create_grant", { peerNodeId, rootCwd, scope, readOnly }),
   /** Bind a workspace grant to the remote thread id once created on the AI host. */
   bindGrantThread: (grantId: string, threadId: string) =>
     invoke<void>("remote_bind_grant_thread", { grantId, threadId }),
   /** Revoke an active workspace grant immediately. */
   revokeGrant: (grantId: string) => invoke<void>("remote_revoke_grant", { grantId }),
+  /** Revoke every local workspace grant bound to a deleted remote thread. */
+  revokeGrantsForThread: (threadId: string) => invoke<void>("remote_revoke_grants_for_thread", { threadId }),
   /** Capabilities advertised by a connected paired host (null when the host is an older version). */
   hostCapabilities: (device: string) => invoke<RemoteCapabilities | null>("remote_host_capabilities", { device }),
   /** A device that controls this one loses access right away. */

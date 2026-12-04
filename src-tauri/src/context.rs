@@ -92,24 +92,16 @@ pub fn template(project_name: &str) -> String {
     )
 }
 
-/// Never create `.neuron/` in a folder that doesn't exist (moved project, demo data).
+/// Never create `.neuron/` in a folder that doesn't exist.
 fn require_dir(root: &Path) -> AppResult<()> {
     if root.is_dir() {
         return Ok(());
     }
-    let message = if root.to_string_lossy().starts_with("demo:") {
-        crate::tr!(
-            "projet de démonstration : il n'a pas de vrai dossier. Ajoute un vrai projet (« Ajouter un projet ») pour \
-             utiliser le contexte.",
-            "demo project: it has no real folder. Add a real project (“Add a project”) to use the context."
-        )
-    } else {
-        let dir = root.display();
-        crate::tr!(
-            "dossier du projet introuvable : {dir} (déplacé ou supprimé ?)",
-            "project folder not found: {dir} (moved or deleted?)"
-        )
-    };
+    let dir = root.display();
+    let message = crate::tr!(
+        "dossier du projet introuvable : {dir} (déplacé ou supprimé ?)",
+        "project folder not found: {dir} (moved or deleted?)"
+    );
     Err(crate::error::AppError::NotFound(message))
 }
 
@@ -135,7 +127,17 @@ pub fn read_context(root: &Path) -> AppResult<Option<String>> {
     }
 }
 
+/// Largest `.neuron/context.md` accepted by `write_context` (100 KiB, matches MCP limit).
+pub const MAX_CONTEXT_BYTES: usize = 100 * 1024;
+
 pub fn write_context(root: &Path, content: &str) -> AppResult<()> {
+    if content.len() > MAX_CONTEXT_BYTES {
+        return Err(crate::error::AppError::Invalid(crate::tr!(
+            "contexte trop volumineux (max {} Ko)",
+            "context too large (max {} KiB)",
+            MAX_CONTEXT_BYTES / 1024
+        )));
+    }
     require_dir(root)?;
     let path = context_path(root);
     if let Some(dir) = path.parent() {
@@ -145,8 +147,10 @@ pub fn write_context(root: &Path, content: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Run `git args…` in `root` (no console window), stdout on success.
+/// Run `git args…` in `root` (no console window), draining stdout concurrently so large output never deadlocks
+/// the OS pipe buffer.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
+    use std::io::Read;
     let mut cmd = std::process::Command::new("git");
     cmd.args(args).current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -155,23 +159,38 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        // Cap read to 512 KiB so a huge repo status never blows RAM while still draining the pipe.
+        let _ = (&mut stdout).take(512 * 1024).read_to_end(&mut buf);
+        // Drain any remaining bytes so the child cannot block on write before exiting.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        String::from_utf8(buf).ok()
+    });
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
+            Ok(Some(_)) => {
+                let _ = reader.join();
+                return None;
+            }
             Ok(None) if started.elapsed() > GIT_TIMEOUT => {
                 let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = reader.join();
+                return None;
+            }
         }
     }
-    let mut out = String::new();
-    use std::io::Read;
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    Some(out)
+    reader.join().ok().flatten()
 }
 
 pub fn git_snapshot(root: &Path) -> Option<GitSnapshot> {
@@ -236,13 +255,14 @@ fn ago(ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// Assemble the context injected into a new chat of the project at `root`.
-pub fn build(
+/// Assemble the context injected into a new chat of the project at `root`, returning the intermediate git and
+/// recent-file snapshots so callers like `project_overview` don't run them twice.
+pub fn build_with_parts(
     root: &Path,
     project_name: &str,
     now_ms: i64,
     opts: &crate::app_settings::ContextSettings,
-) -> AppResult<ContextBundle> {
+) -> AppResult<(ContextBundle, Option<GitSnapshot>, Vec<RecentFile>)> {
     let dir = root.display();
     let mut md = crate::tr!(
         "# Contexte Neuron — projet « {project_name} »\n\
@@ -272,7 +292,8 @@ pub fn build(
         });
     }
 
-    if let Some(snapshot) = git_snapshot(root).filter(|_| opts.git_snapshot) {
+    let git = if opts.git_snapshot { git_snapshot(root) } else { None };
+    if let Some(ref snapshot) = git {
         md.push_str("\n## Git\n\n");
         if let Some(branch) = &snapshot.branch {
             md.push_str(&crate::tr!("Branche courante : `{branch}`\n", "Current branch: `{branch}`\n"));
@@ -311,7 +332,17 @@ pub fn build(
         });
     }
 
-    Ok(ContextBundle { markdown: md, sources })
+    Ok((ContextBundle { markdown: md, sources }, git, recent))
+}
+
+/// Build the project context bundle (without returning the intermediate git/recent snapshots).
+pub fn build(
+    root: &Path,
+    project_name: &str,
+    now_ms: i64,
+    opts: &crate::app_settings::ContextSettings,
+) -> AppResult<ContextBundle> {
+    build_with_parts(root, project_name, now_ms, opts).map(|(bundle, _, _)| bundle)
 }
 
 /// Add the global memory to a (possibly absent) project bundle. Chats outside a project get a bundle
@@ -546,5 +577,14 @@ mod tests {
 
         let off = neuron_intro(None, None, None, InterChatMode::Off);
         assert!(!off.contains("neuron_chats"));
+    }
+
+    #[test]
+    fn write_context_rejects_oversized_payload() {
+        let root = std::env::temp_dir().join(format!("neuron-ctx-cap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let big = "a".repeat(MAX_CONTEXT_BYTES + 1);
+        assert!(write_context(&root, &big).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

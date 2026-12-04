@@ -204,6 +204,7 @@ pub fn run() {
             commands::remote::remote_create_grant,
             commands::remote::remote_bind_grant_thread,
             commands::remote::remote_revoke_grant,
+            commands::remote::remote_revoke_grants_for_thread,
             commands::remote::remote_host_capabilities,
             commands::remote::remote_revoke,
             commands::remote::remote_forget,

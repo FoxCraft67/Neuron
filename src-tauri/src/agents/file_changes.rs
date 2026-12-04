@@ -163,19 +163,30 @@ impl FileTracker {
     /// Diffs of the files the tool modified (empty when it was not an edit or changed nothing).
     pub async fn finish(&mut self, tool_id: &str) -> Vec<FileChange> {
         let Some(snapshots) = self.pending.remove(tool_id) else { return Vec::new() };
-        let mut out = Vec::new();
+        let mut pairs = Vec::with_capacity(snapshots.len());
         for (path, before) in snapshots {
             let Ok(after) = read_text(&path).await else { continue };
-            if let Some(mut change) =
-                compute(&display_path(&path, self.cwd.as_deref()), before.as_deref(), after.as_deref())
-            {
-                if is_markdown(&path) {
-                    change.content = after.filter(|a| a.len() <= MAX_DIFF_BYTES);
-                }
-                out.push(change);
-            }
+            let display = display_path(&path, self.cwd.as_deref());
+            pairs.push((path, display, before, after));
         }
-        out
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        // Compute unified diffs off the async worker threads (files can be up to MAX_DIFF_BYTES).
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for (path, display, before, after) in pairs {
+                if let Some(mut change) = compute(&display, before.as_deref(), after.as_deref()) {
+                    if is_markdown(&path) {
+                        change.content = after.filter(|a| a.len() <= MAX_DIFF_BYTES);
+                    }
+                    out.push(change);
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default()
     }
 }
 

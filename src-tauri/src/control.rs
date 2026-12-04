@@ -92,15 +92,16 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Val
         "remote_set_enabled" => json(rc::remote_set_enabled_inner(state, arg(&args, "enabled")?).await?),
         "remote_set_internet" => json(rc::remote_set_internet_inner(state, arg(&args, "enabled")?).await?),
         "remote_set_device_name" => json(rc::remote_set_device_name_inner(state, arg(&args, "name")?).await?),
-        "remote_start_pairing" => json(rc::remote_start_pairing_inner(state).await?),
+        "remote_start_pairing" => json(rc::remote_start_pairing_inner(state, arg(&args, "level")?).await?),
         "remote_cancel_pairing" => json(rc::remote_cancel_pairing_inner(state).await?),
         "remote_devices" => json(rc::remote_devices_inner(state).await?),
         "remote_set_level" => {
             json(rc::remote_set_level_inner(state, arg(&args, "nodeId")?, arg(&args, "level")?).await?)
         }
-        "remote_set_tools" => {
-            json(rc::remote_set_tools_inner(state, arg(&args, "enabled")?, arg(&args, "scope")?).await?)
-        }
+        "remote_set_tools" => json(
+            rc::remote_set_tools_inner(state, arg(&args, "enabled")?, arg(&args, "scope")?, arg(&args, "allowShell")?)
+                .await?,
+        ),
         "remote_revoke" => json(rc::remote_revoke_inner(state, arg(&args, "nodeId")?).await?),
         "remote_forget" => json(rc::remote_forget_inner(state, arg(&args, "nodeId")?).await?),
         "remote_workspace_op" => {
@@ -261,10 +262,132 @@ pub fn address(data_dir: &Path) -> String {
 #[cfg(windows)]
 mod transport {
     use super::*;
+    use std::ffi::c_void;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 
     /// All pipe instances busy: retry for a short while.
     const ERROR_PIPE_BUSY: i32 = 231;
+    /// Prevent pipe servers from impersonating the calling client (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`).
+    const PIPE_SQOS_FLAGS: u32 = 0x0010_0000 | 0x0001_0000;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        security_descriptor: *mut c_void,
+        inherit_handle: i32,
+    }
+
+    #[repr(C)]
+    struct SidAndAttributes {
+        sid: *mut c_void,
+        attributes: u32,
+    }
+
+    #[repr(C)]
+    struct TokenUser {
+        user: SidAndAttributes,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn CloseHandle(handle: isize) -> i32;
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: isize, desired_access: u32, token_handle: *mut isize) -> i32;
+        fn GetTokenInformation(
+            token_handle: isize,
+            token_info_class: u32,
+            token_info: *mut c_void,
+            token_info_len: u32,
+            return_len: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_sd: *const u16,
+            revision: u32,
+            sd: *mut *mut c_void,
+            sd_size: *mut u32,
+        ) -> i32;
+    }
+
+    struct LocalMem(*mut c_void);
+    impl Drop for LocalMem {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `ConvertSidToStringSidW` / `ConvertStringSecurityDescriptor…`.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+
+    struct OwnedHandle(isize);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                // SAFETY: `self.0` is a valid token handle returned by `OpenProcessToken`.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    /// Builds a Windows security descriptor granting full access strictly to the current user's SID.
+    fn current_user_sd() -> std::io::Result<LocalMem> {
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_USER_CLASS: u32 = 1;
+        const SDDL_REVISION_1: u32 = 1;
+
+        let mut token: isize = 0;
+        // SAFETY: Standard Win32 calls with stack pointers and valid buffer sizes.
+        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _token = OwnedHandle(token);
+
+        let mut needed: u32 = 0;
+        unsafe { GetTokenInformation(token, TOKEN_USER_CLASS, std::ptr::null_mut(), 0, &mut needed) };
+        if needed == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe { GetTokenInformation(token, TOKEN_USER_CLASS, buf.as_mut_ptr().cast(), needed, &mut needed) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let user_sid = unsafe { (*(buf.as_ptr().cast::<TokenUser>())).user.sid };
+        let mut sid_w: *mut u16 = std::ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(user_sid, &mut sid_w) } == 0 || sid_w.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _sid_guard = LocalMem(sid_w.cast());
+        let sid_str = {
+            let mut len = 0usize;
+            while unsafe { *sid_w.add(len) } != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_w, len) })
+        };
+        let sddl = format!("O:{sid_str}G:{sid_str}D:P(A;;GA;;;{sid_str})");
+        let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || sd.is_null()
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(LocalMem(sd))
+    }
 
     pub struct Listener {
         name: String,
@@ -277,7 +400,16 @@ mod transport {
     }
 
     fn create(name: &str, first: bool) -> std::io::Result<NamedPipeServer> {
-        ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).create(name)
+        let sd = current_user_sd()?;
+        let mut sa = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            security_descriptor: sd.0,
+            inherit_handle: 0,
+        };
+        let mut opts = ServerOptions::new();
+        opts.first_pipe_instance(first).reject_remote_clients(true);
+        // SAFETY: `sa` points to a valid `SECURITY_ATTRIBUTES` backed by `sd` for the duration of `create`.
+        unsafe { opts.create_with_security_attributes_raw(name, (&mut sa as *mut SecurityAttributes).cast()) }
     }
 
     pub async fn bind(data_dir: &Path) -> AppResult<Listener> {
@@ -300,7 +432,7 @@ mod transport {
     pub async fn connect(data_dir: &Path) -> AppResult<impl AsyncRead + AsyncWrite + Unpin> {
         let name = address(data_dir);
         for _ in 0..50 {
-            match ClientOptions::new().open(&name) {
+            match ClientOptions::new().security_qos_flags(PIPE_SQOS_FLAGS).open(&name) {
                 Ok(client) => return Ok(client),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -315,9 +447,13 @@ mod transport {
 #[cfg(unix)]
 mod transport {
     use super::*;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use tokio::net::{UnixListener, UnixStream};
 
-    pub struct Listener(UnixListener);
+    pub struct Listener {
+        inner: UnixListener,
+        owner_uid: u32,
+    }
 
     fn socket_path(data_dir: &Path) -> PathBuf {
         data_dir.join("neuron.sock")
@@ -328,8 +464,9 @@ mod transport {
     }
 
     pub async fn bind(data_dir: &Path) -> AppResult<Listener> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(data_dir)?;
+        // Confine `data_dir` to 0o700 BEFORE binding `neuron.sock` so no TOCTOU window exposes the socket.
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data_dir)?;
+        let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
         let path = socket_path(data_dir);
         if path.exists() {
             if UnixStream::connect(&path).await.is_ok() {
@@ -340,12 +477,25 @@ mod transport {
         }
         let inner = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(Listener(inner))
+        let owner_uid = std::fs::metadata(&path)?.uid();
+        Ok(Listener { inner, owner_uid })
     }
 
     pub async fn serve(listener: Listener, ctl: Arc<Control>) -> AppResult<()> {
+        let owner_uid = listener.owner_uid;
         loop {
-            let (stream, _) = listener.0.accept().await?;
+            let (stream, _) = listener.inner.accept().await?;
+            match stream.peer_cred() {
+                Ok(cred) if cred.uid() == owner_uid => {}
+                Ok(cred) => {
+                    tracing::warn!(peer_uid = cred.uid(), owner_uid, "control: refused peer with mismatched uid");
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "control: unable to verify peer credentials");
+                    continue;
+                }
+            }
             let ctl = Arc::clone(&ctl);
             tauri::async_runtime::spawn(async move { handle(stream, &ctl).await });
         }

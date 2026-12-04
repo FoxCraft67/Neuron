@@ -50,6 +50,9 @@ pub struct RemoteCapabilities {
     /// Whether paired `Full` clients may execute workspace tools on this device.
     pub workspace_tools: bool,
     pub workspace_scope: WorkspaceScope,
+    /// Whether remote shell execution (`WorkspaceOp::Run`) is explicitly opted in on this device.
+    #[serde(default)]
+    pub workspace_shell: bool,
     /// Target OS: `"windows"`, `"linux"`, `"macos"`.
     pub os: String,
     pub version: String,
@@ -121,6 +124,7 @@ pub fn capabilities(settings: &RemoteSettings) -> RemoteCapabilities {
     RemoteCapabilities {
         workspace_tools: settings.allow_remote_tools,
         workspace_scope: settings.remote_tools_scope,
+        workspace_shell: settings.allow_remote_shell,
         os: current_os().into(),
         version: env!("CARGO_PKG_VERSION").into(),
         event_filter: true,
@@ -153,10 +157,19 @@ pub fn resolve_confined(root: &Path, raw: &str, scope: WorkspaceScope, allow_mis
     let resolved = if candidate.exists() {
         std::fs::canonicalize(&candidate)?
     } else if allow_missing_leaf {
-        // Canonicalize the deepest existing ancestor, then verify the remaining relative tail contains no `..`.
+        // Canonicalize the deepest existing ancestor, rejecting any dangling symlink along the missing tail
+        // (a broken symlink inside `root` pointing outside would otherwise pass `starts_with(&root_canon)`).
         let mut ancestor = candidate.as_path();
         let mut tail = Vec::new();
         while !ancestor.exists() {
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
+                if meta.file_type().is_symlink() {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "lien symbolique cassé refusé : {trimmed}",
+                        "dangling symlink refused: {trimmed}"
+                    )));
+                }
+            }
             let Some(name) = ancestor.file_name() else {
                 return Err(AppError::Invalid(crate::tr!("chemin invalide : {trimmed}", "invalid path: {trimmed}")));
             };
@@ -198,7 +211,9 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
 }
 
-/// Simple glob matcher supporting `*`, `?` and `**` (case-insensitive on Windows).
+const MAX_GLOB_PATTERN_CHARS: usize = 512;
+
+/// Simple glob matcher supporting `*`, `?` and `**` (case-insensitive on Windows), using two 1D DP rows.
 fn glob_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
     let (p, t) = if case_insensitive {
         (pattern.to_ascii_lowercase(), text.to_ascii_lowercase())
@@ -206,28 +221,31 @@ fn glob_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
         (pattern.to_string(), text.to_string())
     };
     let p: Vec<char> = p.replace('\\', "/").chars().collect();
-    let t: Vec<char> = t.replace('\\', "/").chars().collect();
-    // Standard glob DP: `*` matches within a segment unless doubled (`**` matches across `/`).
-    let (m, n) = (p.len(), t.len());
-    let mut dp = vec![vec![false; n + 1]; m + 1];
-    dp[0][0] = true;
-    for i in 1..=m {
-        if p[i - 1] == '*' {
-            dp[i][0] = dp[i - 1][0];
-        }
+    if p.len() > MAX_GLOB_PATTERN_CHARS {
+        return false;
     }
+    let t: Vec<char> = t.replace('\\', "/").chars().collect();
+    let (m, n) = (p.len(), t.len());
+    let mut prev = vec![false; n + 1];
+    let mut curr = vec![false; n + 1];
+    prev[0] = true;
     for i in 1..=m {
+        curr.fill(false);
+        if p[i - 1] == '*' {
+            curr[0] = prev[0];
+        }
         let is_double = p[i - 1] == '*' && ((i >= 2 && p[i - 2] == '*') || (i < m && p[i] == '*'));
         for j in 1..=n {
-            dp[i][j] = match p[i - 1] {
-                '*' if is_double => dp[i - 1][j] || dp[i][j - 1],
-                '*' => dp[i - 1][j] || (t[j - 1] != '/' && dp[i][j - 1]),
-                '?' => t[j - 1] != '/' && dp[i - 1][j - 1],
-                c => c == t[j - 1] && dp[i - 1][j - 1],
+            curr[j] = match p[i - 1] {
+                '*' if is_double => prev[j] || curr[j - 1],
+                '*' => prev[j] || (t[j - 1] != '/' && curr[j - 1]),
+                '?' => t[j - 1] != '/' && prev[j - 1],
+                c => c == t[j - 1] && prev[j - 1],
             };
         }
+        std::mem::swap(&mut prev, &mut curr);
     }
-    dp[m][n]
+    prev[n]
 }
 
 fn truncate_head_tail(text: &str, max_bytes: usize) -> String {
@@ -613,17 +631,24 @@ async fn exec_run(
     })
 }
 
-/// Executes a single workspace operation inside `root_cwd` with `scope` and `read_only` enforcement.
+/// Executes a single workspace operation inside `root_cwd` with `scope`, `read_only`, and `allow_shell` enforcement.
 pub async fn execute(
     root_cwd: &Path,
     scope: WorkspaceScope,
     read_only: bool,
+    allow_shell: bool,
     op: WorkspaceOp,
 ) -> AppResult<WorkspaceOpResult> {
     if read_only && matches!(op, WorkspaceOp::Write { .. } | WorkspaceOp::Edit { .. } | WorkspaceOp::Run { .. }) {
         return Err(AppError::Invalid(crate::tr!(
             "action refusée en mode lecture seule (Plan)",
             "action refused in read-only (Plan) mode"
+        )));
+    }
+    if !allow_shell && matches!(op, WorkspaceOp::Run { .. }) {
+        return Err(AppError::Invalid(crate::tr!(
+            "l'exécution de commandes shell à distance est désactivée sur cet appareil (Paramètres › Appareils)",
+            "remote shell command execution is disabled on this device (Settings › Devices)"
         )));
     }
     let root = root_cwd.to_path_buf();
@@ -662,14 +687,18 @@ pub async fn execute(
 
 /// Checks whether `root_cwd` is inside (or equal to) at least one registered Neuron project on this device.
 async fn verify_registered_project(state: &Shared, root_cwd: &str) -> AppResult<()> {
-    let target = std::fs::canonicalize(root_cwd).map_err(|_| {
-        AppError::NotFound(crate::tr!(
-            "dossier de travail introuvable : {root_cwd}",
-            "working folder not found: {root_cwd}"
-        ))
-    })?;
     let projects = state.db.call(|c| projects::list(c)).await?;
-    let inside = projects.iter().filter_map(|p| std::fs::canonicalize(&p.path).ok()).any(|p| target.starts_with(&p));
+    let root_owned = root_cwd.to_string();
+    let inside = tokio::task::spawn_blocking(move || -> AppResult<bool> {
+        let target = std::fs::canonicalize(&root_owned).map_err(|_| {
+            AppError::NotFound(crate::tr!(
+                "dossier de travail introuvable : {root_owned}",
+                "working folder not found: {root_owned}"
+            ))
+        })?;
+        Ok(projects.iter().filter_map(|p| std::fs::canonicalize(&p.path).ok()).any(|p| target.starts_with(&p)))
+    })
+    .await??;
     if !inside {
         return Err(AppError::Invalid(crate::tr!(
             "dossier refusé : seuls les projets enregistrés dans Neuron sont autorisés sur cet appareil",
@@ -696,7 +725,7 @@ pub async fn execute_as_host(
     if settings.remote_tools_scope == WorkspaceScope::ProjectOnly {
         verify_registered_project(state, root_cwd).await?;
     }
-    execute(Path::new(root_cwd), settings.remote_tools_scope, read_only, op).await
+    execute(Path::new(root_cwd), settings.remote_tools_scope, read_only, settings.allow_remote_shell, op).await
 }
 
 /// Authorizes and executes a workspace op using an explicit grant issued by this device (Direction 2).
@@ -708,13 +737,18 @@ pub async fn execute_with_grant(
     op: WorkspaceOp,
 ) -> AppResult<WorkspaceOpResult> {
     let (gid, peer) = (grant_id.to_string(), peer_node_id.to_string());
-    let grant = state.db.call(move |c| store::get_active_grant(c, &gid, &peer)).await?.ok_or_else(|| {
+    let (grant, settings) =
+        state.db.call(move |c| Ok((store::get_active_grant(c, &gid, &peer, now_ms())?, load_settings(c)?))).await?;
+    let grant = grant.ok_or_else(|| {
         AppError::Invalid(crate::tr!(
             "autorisation d'accès au dossier révoquée ou invalide",
             "workspace access grant revoked or invalid"
         ))
     })?;
-    execute(Path::new(&grant.root_cwd), grant.scope, read_only, op).await
+    let effective_read_only = grant.read_only || read_only;
+    // Shell execution is never sandboxed by `ProjectOnly`, so it always requires the explicit shell opt-in.
+    let allow_shell = settings.allow_remote_shell;
+    execute(Path::new(&grant.root_cwd), grant.scope, effective_read_only, allow_shell, op).await
 }
 
 /// Builds a project `ContextBundle` on this device for a remote AI host.
@@ -762,7 +796,7 @@ pub async fn build_context_with_grant(
     project_name: Option<String>,
 ) -> AppResult<Option<ContextBundle>> {
     let (gid, peer) = (grant_id.to_string(), peer_node_id.to_string());
-    let grant = state.db.call(move |c| store::get_active_grant(c, &gid, &peer)).await?.ok_or_else(|| {
+    let grant = state.db.call(move |c| store::get_active_grant(c, &gid, &peer, now_ms())).await?.ok_or_else(|| {
         AppError::Invalid(crate::tr!(
             "autorisation d'accès au dossier révoquée ou invalide",
             "workspace access grant revoked or invalid"
@@ -818,6 +852,7 @@ mod tests {
             &root,
             WorkspaceScope::ProjectOnly,
             false,
+            false,
             WorkspaceOp::Write {
                 path: "src/hello.rs".into(),
                 content: "fn main() {\n    println!(\"hi\");\n}\n".into(),
@@ -833,6 +868,7 @@ mod tests {
         let res = execute(
             &root,
             WorkspaceScope::ProjectOnly,
+            false,
             false,
             WorkspaceOp::Edit {
                 path: "src/hello.rs".into(),
@@ -852,6 +888,7 @@ mod tests {
             &root,
             WorkspaceScope::ProjectOnly,
             true,
+            false,
             WorkspaceOp::Read { path: "src/hello.rs".into(), offset: Some(1), limit: Some(10) },
         )
         .await
@@ -863,6 +900,7 @@ mod tests {
             &root,
             WorkspaceScope::ProjectOnly,
             true,
+            false,
             WorkspaceOp::Search {
                 mode: SearchMode::Glob,
                 pattern: "**/*.rs".into(),
@@ -879,6 +917,7 @@ mod tests {
             &root,
             WorkspaceScope::ProjectOnly,
             true,
+            false,
             WorkspaceOp::Search {
                 mode: SearchMode::Grep,
                 pattern: "bonjour".into(),
@@ -902,14 +941,28 @@ mod tests {
             },
             WorkspaceOp::Run { command: "echo hi".into(), cwd: None, timeout_secs: Some(5) },
         ] {
-            assert!(execute(&root, WorkspaceScope::ProjectOnly, true, op).await.is_err());
+            assert!(execute(&root, WorkspaceScope::ProjectOnly, true, true, op).await.is_err());
         }
 
-        // Run executes a simple command.
+        // Run is refused when shell opt-in is disabled, even outside read-only mode.
+        assert!(
+            execute(
+                &root,
+                WorkspaceScope::ProjectOnly,
+                false,
+                false,
+                WorkspaceOp::Run { command: "echo blocked".into(), cwd: None, timeout_secs: Some(5) },
+            )
+            .await
+            .is_err()
+        );
+
+        // Run executes a simple command when explicitly opted in.
         let run = execute(
             &root,
             WorkspaceScope::ProjectOnly,
             false,
+            true,
             WorkspaceOp::Run { command: "echo neuron-ok".into(), cwd: None, timeout_secs: Some(10) },
         )
         .await
@@ -918,5 +971,18 @@ mod tests {
         assert!(run.text.contains("neuron-ok"));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confinement_blocks_dangling_symlink_escape() {
+        let root = temp_dir("symlink-root");
+        let outside = temp_dir("symlink-out");
+        let target = outside.join("escaped.txt");
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(resolve_confined(&root, "link.txt", WorkspaceScope::ProjectOnly, true).is_err());
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
     }
 }

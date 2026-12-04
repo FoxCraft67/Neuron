@@ -34,7 +34,9 @@ impl AccessLevel {
         match value {
             "read" => AccessLevel::Read,
             "chat" => AccessLevel::Chat,
-            _ => AccessLevel::Full,
+            "full" => AccessLevel::Full,
+            // Fail closed on unknown/corrupted DB values rather than elevating privileges.
+            _ => AccessLevel::Read,
         }
     }
 }
@@ -67,6 +69,9 @@ impl WorkspaceScope {
     }
 }
 
+/// Sliding TTL for cross-device workspace grants (24 h, extended on every use).
+pub const GRANT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Explicit authorization issued by this device letting a paired AI host run workspace tools in `root_cwd`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +85,9 @@ pub struct WorkspaceGrant {
     pub scope: WorkspaceScope,
     #[ts(type = "number")]
     pub created_at: i64,
+    #[ts(type = "number | null")]
+    pub expires_at: Option<i64>,
+    pub read_only: bool,
 }
 
 /// A device allowed to control this one.
@@ -206,6 +214,18 @@ pub fn list_hosts(conn: &Connection) -> AppResult<Vec<RemoteHost>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub fn has_host(conn: &Connection, node_id: &str) -> AppResult<bool> {
+    let found: Option<i64> =
+        conn.query_row("SELECT 1 FROM remote_hosts WHERE node_id = ?1", [node_id], |r| r.get(0)).optional()?;
+    Ok(found.is_some())
+}
+
+pub fn has_client(conn: &Connection, node_id: &str) -> AppResult<bool> {
+    let found: Option<i64> =
+        conn.query_row("SELECT 1 FROM remote_clients WHERE node_id = ?1", [node_id], |r| r.get(0)).optional()?;
+    Ok(found.is_some())
+}
+
 pub fn delete_host(conn: &Connection, node_id: &str) -> AppResult<()> {
     conn.execute("DELETE FROM remote_hosts WHERE node_id = ?1", [node_id])?;
     Ok(())
@@ -225,31 +245,47 @@ fn grant_row(r: &Row<'_>) -> rusqlite::Result<WorkspaceGrant> {
         root_cwd: r.get(4)?,
         scope: WorkspaceScope::parse(&r.get::<_, String>(5)?),
         created_at: r.get(6)?,
+        expires_at: r.get(7)?,
+        read_only: r.get::<_, i64>(8)? != 0,
     })
 }
 
-pub fn create_grant(
-    conn: &Connection,
-    id: &str,
-    peer_node_id: &str,
-    peer_name: &str,
-    root_cwd: &str,
-    scope: WorkspaceScope,
-    now: i64,
-) -> AppResult<WorkspaceGrant> {
+pub struct NewWorkspaceGrant<'a> {
+    pub id: &'a str,
+    pub peer_node_id: &'a str,
+    pub peer_name: &'a str,
+    pub root_cwd: &'a str,
+    pub scope: WorkspaceScope,
+    pub read_only: bool,
+    pub now: i64,
+}
+
+pub fn create_grant(conn: &Connection, g: &NewWorkspaceGrant<'_>) -> AppResult<WorkspaceGrant> {
+    let expires_at = g.now.saturating_add(GRANT_TTL_MS);
     conn.execute(
-        "INSERT INTO workspace_grants (id, peer_node_id, peer_name, root_cwd, scope, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, peer_node_id, peer_name, root_cwd, scope.as_str(), now],
+        "INSERT INTO workspace_grants (id, peer_node_id, peer_name, root_cwd, scope, created_at, expires_at, read_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            g.id,
+            g.peer_node_id,
+            g.peer_name,
+            g.root_cwd,
+            g.scope.as_str(),
+            g.now,
+            expires_at,
+            i64::from(g.read_only),
+        ],
     )?;
     Ok(WorkspaceGrant {
-        id: id.to_string(),
-        peer_node_id: peer_node_id.to_string(),
-        peer_name: peer_name.to_string(),
+        id: g.id.to_string(),
+        peer_node_id: g.peer_node_id.to_string(),
+        peer_name: g.peer_name.to_string(),
         thread_id: None,
-        root_cwd: root_cwd.to_string(),
-        scope,
-        created_at: now,
+        root_cwd: g.root_cwd.to_string(),
+        scope: g.scope,
+        created_at: g.now,
+        expires_at: Some(expires_at),
+        read_only: g.read_only,
     })
 }
 
@@ -261,20 +297,38 @@ pub fn bind_grant_thread(conn: &Connection, grant_id: &str, thread_id: &str) -> 
     Ok(())
 }
 
-pub fn get_active_grant(conn: &Connection, id: &str, peer_node_id: &str) -> AppResult<Option<WorkspaceGrant>> {
+/// Fetches an active, non-expired grant and extends its sliding 24 h TTL so long-running cross-device chats stay alive.
+pub fn get_active_grant(
+    conn: &Connection,
+    id: &str,
+    peer_node_id: &str,
+    now: i64,
+) -> AppResult<Option<WorkspaceGrant>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, peer_node_id, peer_name, thread_id, root_cwd, scope, created_at
-         FROM workspace_grants WHERE id = ?1 AND peer_node_id = ?2 AND revoked_at IS NULL",
+        "SELECT id, peer_node_id, peer_name, thread_id, root_cwd, scope, created_at, expires_at, read_only
+         FROM workspace_grants
+         WHERE id = ?1 AND peer_node_id = ?2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?3)",
     )?;
-    Ok(stmt.query_row(params![id, peer_node_id], grant_row).optional()?)
+    let Some(mut grant) = stmt.query_row(params![id, peer_node_id, now], grant_row).optional()? else {
+        return Ok(None);
+    };
+    let next_expiry = now.saturating_add(GRANT_TTL_MS);
+    conn.execute(
+        "UPDATE workspace_grants SET expires_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+        params![id, next_expiry],
+    )?;
+    grant.expires_at = Some(next_expiry);
+    Ok(Some(grant))
 }
 
-pub fn list_active_grants(conn: &Connection) -> AppResult<Vec<WorkspaceGrant>> {
+pub fn list_active_grants(conn: &Connection, now: i64) -> AppResult<Vec<WorkspaceGrant>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, peer_node_id, peer_name, thread_id, root_cwd, scope, created_at
-         FROM workspace_grants WHERE revoked_at IS NULL ORDER BY created_at DESC",
+        "SELECT id, peer_node_id, peer_name, thread_id, root_cwd, scope, created_at, expires_at, read_only
+         FROM workspace_grants
+         WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)
+         ORDER BY created_at DESC",
     )?;
-    let rows = stmt.query_map([], grant_row)?;
+    let rows = stmt.query_map([now], grant_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -336,16 +390,53 @@ mod tests {
             assert!(list_hosts(c)?.is_empty());
             assert!(AccessLevel::Read < AccessLevel::Chat && AccessLevel::Chat < AccessLevel::Full);
 
-            // Workspace grants lifecycle.
-            let g = create_grant(c, "g1", "peer-b", "PC-Fixe", "/proj", WorkspaceScope::ProjectOnly, 10)?;
+            assert_eq!(AccessLevel::parse("unknown"), AccessLevel::Read);
+
+            // Workspace grants lifecycle & sliding 24 h TTL.
+            let g = create_grant(
+                c,
+                &NewWorkspaceGrant {
+                    id: "g1",
+                    peer_node_id: "peer-b",
+                    peer_name: "PC-Fixe",
+                    root_cwd: "/proj",
+                    scope: WorkspaceScope::ProjectOnly,
+                    read_only: false,
+                    now: 10,
+                },
+            )?;
             assert_eq!(g.scope, WorkspaceScope::ProjectOnly);
+            assert_eq!(g.expires_at, Some(10 + GRANT_TTL_MS));
+            assert!(!g.read_only);
             bind_grant_thread(c, "g1", "th-1")?;
-            assert_eq!(get_active_grant(c, "g1", "peer-b")?.unwrap().thread_id.as_deref(), Some("th-1"));
-            assert!(get_active_grant(c, "g1", "other-peer")?.is_none());
-            assert_eq!(list_active_grants(c)?.len(), 1);
-            revoke_grant(c, "g1", 20)?;
-            assert!(get_active_grant(c, "g1", "peer-b")?.is_none());
-            assert!(list_active_grants(c)?.is_empty());
+            let mid = 10 + GRANT_TTL_MS / 2;
+            let touched = get_active_grant(c, "g1", "peer-b", mid)?.unwrap();
+            assert_eq!(touched.thread_id.as_deref(), Some("th-1"));
+            assert_eq!(touched.expires_at, Some(mid + GRANT_TTL_MS));
+            // Still alive past original expiry because it was touched at `mid`.
+            assert!(get_active_grant(c, "g1", "peer-b", 10 + GRANT_TTL_MS + 1000)?.is_some());
+            // Expires once untouched for > 24 h.
+            let past_expiry = 10 + GRANT_TTL_MS + 1000 + GRANT_TTL_MS + 1;
+            assert!(get_active_grant(c, "g1", "peer-b", past_expiry)?.is_none());
+            assert!(list_active_grants(c, past_expiry)?.is_empty());
+
+            let g2 = create_grant(
+                c,
+                &NewWorkspaceGrant {
+                    id: "g2",
+                    peer_node_id: "peer-b",
+                    peer_name: "PC-Fixe",
+                    root_cwd: "/proj",
+                    scope: WorkspaceScope::ProjectOnly,
+                    read_only: true,
+                    now: 100,
+                },
+            )?;
+            assert!(g2.read_only);
+            assert!(get_active_grant(c, "g2", "other-peer", 100)?.is_none());
+            assert_eq!(list_active_grants(c, 100)?.len(), 2);
+            revoke_grant(c, "g2", 120)?;
+            assert!(get_active_grant(c, "g2", "peer-b", 120)?.is_none());
             Ok(())
         })
         .await

@@ -29,9 +29,9 @@ pub enum RemoteCmd {
     Enable { internet: bool },
     Disable,
     Internet(bool),
-    Tools { enabled: bool, scope: WorkspaceScope },
+    Tools { enabled: bool, scope: WorkspaceScope, allow_shell: Option<bool> },
     Name(String),
-    Code,
+    Code { level: Option<AccessLevel> },
     Devices,
     Level { device: String, level: AccessLevel },
     Revoke { device: String },
@@ -116,24 +116,45 @@ fn parse_remote(args: &[String]) -> Result<RemoteCmd, String> {
             [v] if v == "off" => Ok(RemoteCmd::Internet(false)),
             _ => Err(crate::tr!("usage : neuron remote internet on|off", "usage: neuron remote internet on|off")),
         },
-        "tools" => match rest {
-            [v] if v == "on" => Ok(RemoteCmd::Tools { enabled: true, scope: WorkspaceScope::ProjectOnly }),
-            [v] if v == "off" => Ok(RemoteCmd::Tools { enabled: false, scope: WorkspaceScope::ProjectOnly }),
-            [v, flag, scope] if v == "on" && flag == "--scope" => match scope.as_str() {
-                "projects" | "project_only" => {
-                    Ok(RemoteCmd::Tools { enabled: true, scope: WorkspaceScope::ProjectOnly })
+        "tools" => {
+            let usage = || {
+                crate::tr!(
+                    "usage : neuron remote tools on|off [--scope projects|full] [--shell|--no-shell]",
+                    "usage: neuron remote tools on|off [--scope projects|full] [--shell|--no-shell]"
+                )
+            };
+            let Some(state) = rest.first().map(String::as_str) else { return Err(usage()) };
+            let enabled = match state {
+                "on" => true,
+                "off" => false,
+                _ => return Err(usage()),
+            };
+            let mut scope = WorkspaceScope::ProjectOnly;
+            let mut allow_shell: Option<bool> = None;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--scope" if enabled && i + 1 < rest.len() => {
+                        scope = match rest[i + 1].as_str() {
+                            "projects" | "project_only" => WorkspaceScope::ProjectOnly,
+                            "full" => WorkspaceScope::Full,
+                            _ => return Err(usage()),
+                        };
+                        i += 2;
+                    }
+                    "--shell" if enabled => {
+                        allow_shell = Some(true);
+                        i += 1;
+                    }
+                    "--no-shell" => {
+                        allow_shell = Some(false);
+                        i += 1;
+                    }
+                    _ => return Err(usage()),
                 }
-                "full" => Ok(RemoteCmd::Tools { enabled: true, scope: WorkspaceScope::Full }),
-                _ => Err(crate::tr!(
-                    "usage : neuron remote tools on|off [--scope projects|full]",
-                    "usage: neuron remote tools on|off [--scope projects|full]"
-                )),
-            },
-            _ => Err(crate::tr!(
-                "usage : neuron remote tools on|off [--scope projects|full]",
-                "usage: neuron remote tools on|off [--scope projects|full]"
-            )),
-        },
+            }
+            Ok(RemoteCmd::Tools { enabled, scope, allow_shell })
+        }
         "name" => {
             let name = rest.join(" ");
             if name.trim().is_empty() {
@@ -142,7 +163,22 @@ fn parse_remote(args: &[String]) -> Result<RemoteCmd, String> {
                 Ok(RemoteCmd::Name(name.trim().to_string()))
             }
         }
-        "code" | "pair" => no_more(rest).map(|()| RemoteCmd::Code),
+        "code" | "pair" => match rest {
+            [] => Ok(RemoteCmd::Code { level: None }),
+            [flag, lvl] if flag == "--level" => {
+                let level = parse_level(lvl).ok_or_else(|| {
+                    crate::tr!(
+                        "usage : neuron remote code [--level read|chat|full]",
+                        "usage: neuron remote code [--level read|chat|full]"
+                    )
+                })?;
+                Ok(RemoteCmd::Code { level: Some(level) })
+            }
+            _ => Err(crate::tr!(
+                "usage : neuron remote code [--level read|chat|full]",
+                "usage: neuron remote code [--level read|chat|full]"
+            )),
+        },
         "devices" | "list" => no_more(rest).map(|()| RemoteCmd::Devices),
         "level" => {
             let usage = || {
@@ -183,9 +219,9 @@ Usage : neuron <commande>
   remote enable [--internet]      autorise d'autres appareils à piloter celui-ci
   remote disable                  n'autorise plus aucun appareil
   remote internet on|off          accessible hors du réseau local (relais publics)
-  remote tools on|off [--scope projects|full]  outils distants (fichiers/shell) pour pairs Full
+  remote tools on|off [--scope projects|full] [--shell|--no-shell]  outils distants pour pairs Full
   remote name <nom>               nom montré aux autres appareils
-  remote code                     ouvre l'appairage : code à saisir sur l'autre appareil
+  remote code [--level read|chat|full]  ouvre l'appairage : code à saisir sur l'autre appareil
   remote devices                  appareils appairés
   remote level <appareil> read|chat|full
   remote revoke <appareil>        retire l'accès d'un appareil
@@ -205,9 +241,9 @@ Usage: neuron <command>
   remote enable [--internet]      let other devices control this one
   remote disable                  no device may control this one anymore
   remote internet on|off          reachable outside the local network (public relays)
-  remote tools on|off [--scope projects|full]  remote workspace tools (files/shell) for Full peers
+  remote tools on|off [--scope projects|full] [--shell|--no-shell]  remote workspace tools for Full peers
   remote name <name>              name shown to the other devices
-  remote code                     open pairing: the code to type on the other device
+  remote code [--level read|chat|full]  open pairing: the code to type on the other device
   remote devices                  paired devices
   remote level <device> read|chat|full
   remote revoke <device>          remove a device's access
@@ -249,18 +285,34 @@ mod tests {
         assert_eq!(p("remote internet off"), Some(Ok(Command::Remote(RemoteCmd::Internet(false)))));
         assert_eq!(
             p("remote tools on"),
-            Some(Ok(Command::Remote(RemoteCmd::Tools { enabled: true, scope: WorkspaceScope::ProjectOnly })))
+            Some(Ok(Command::Remote(RemoteCmd::Tools {
+                enabled: true,
+                scope: WorkspaceScope::ProjectOnly,
+                allow_shell: None,
+            })))
         );
         assert_eq!(
-            p("remote tools on --scope full"),
-            Some(Ok(Command::Remote(RemoteCmd::Tools { enabled: true, scope: WorkspaceScope::Full })))
+            p("remote tools on --scope full --shell"),
+            Some(Ok(Command::Remote(RemoteCmd::Tools {
+                enabled: true,
+                scope: WorkspaceScope::Full,
+                allow_shell: Some(true),
+            })))
         );
         assert_eq!(
             p("remote tools off"),
-            Some(Ok(Command::Remote(RemoteCmd::Tools { enabled: false, scope: WorkspaceScope::ProjectOnly })))
+            Some(Ok(Command::Remote(RemoteCmd::Tools {
+                enabled: false,
+                scope: WorkspaceScope::ProjectOnly,
+                allow_shell: None,
+            })))
         );
         assert_eq!(p("remote name Mon serveur"), Some(Ok(Command::Remote(RemoteCmd::Name("Mon serveur".into())))));
-        assert_eq!(p("remote code"), Some(Ok(Command::Remote(RemoteCmd::Code))));
+        assert_eq!(p("remote code"), Some(Ok(Command::Remote(RemoteCmd::Code { level: None }))));
+        assert_eq!(
+            p("remote code --level full"),
+            Some(Ok(Command::Remote(RemoteCmd::Code { level: Some(AccessLevel::Full) })))
+        );
         assert_eq!(
             p("remote level PC de Kim chat"),
             Some(Ok(Command::Remote(RemoteCmd::Level { device: "PC de Kim".into(), level: AccessLevel::Chat })))

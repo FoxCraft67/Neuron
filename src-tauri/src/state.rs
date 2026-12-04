@@ -91,6 +91,13 @@ fn as_u64(value: u128) -> u64 {
 impl AppState {
     /// Open the database, apply migrations and prepare shared state. Local only, no network.
     pub fn open(paths: AppPaths, events: Arc<dyn EventSink>, started: Instant) -> AppResult<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&paths.data_dir)?;
+            let _ = std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&paths.data_dir)?;
 
         let db_started = Instant::now();

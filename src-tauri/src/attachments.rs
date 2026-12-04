@@ -67,7 +67,8 @@ fn is_displayable_image(mime: &str) -> bool {
 
 /// An image file an agent mentioned (`path` absolute or relative to `cwd`), described like an attachment so the
 /// chat reuses its thumbnails and viewer. `None` unless it is an existing image file of a sane size.
-pub fn local_image(path: &str, cwd: Option<&Path>) -> Option<Attachment> {
+/// When `confined` is `true` (remote requests), `path` must canonicalize inside `cwd` to block filesystem probing.
+pub fn local_image_checked(path: &str, cwd: Option<&Path>, confined: bool) -> Option<Attachment> {
     let raw = path.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
     let raw = raw.strip_prefix("file:///").unwrap_or(raw);
     if raw.is_empty() || raw.contains("://") {
@@ -77,6 +78,14 @@ pub fn local_image(path: &str, cwd: Option<&Path>) -> Option<Attachment> {
     if full.is_relative() {
         full = cwd?.join(full);
     }
+    if confined {
+        let root_canon = std::fs::canonicalize(cwd?).ok()?;
+        let full_canon = std::fs::canonicalize(&full).ok()?;
+        if !full_canon.starts_with(&root_canon) {
+            return None;
+        }
+        full = full_canon;
+    }
     let name = full.file_name()?.to_str()?.to_string();
     let mime = mime_of(&name);
     if !is_displayable_image(mime) {
@@ -85,6 +94,10 @@ pub fn local_image(path: &str, cwd: Option<&Path>) -> Option<Attachment> {
     let meta = std::fs::metadata(&full).ok().filter(|m| m.is_file() && m.len() <= MAX_AGENT_IMAGE)?;
     let path = full.display().to_string();
     Some(Attachment { id: path.clone(), name, path, mime: mime.to_string(), size: meta.len(), is_image: true })
+}
+
+pub fn local_image(path: &str, cwd: Option<&Path>) -> Option<Attachment> {
+    local_image_checked(path, cwd, false)
 }
 
 /// Keep a readable, filesystem-safe file name.
@@ -267,6 +280,15 @@ mod tests {
         assert!(local_image("missing.png", Some(&dir)).is_none(), "missing file");
         assert!(local_image("fox.png", None).is_none(), "relative path without a folder");
         assert!(local_image("https://example.com/a.png", Some(&dir)).is_none(), "remote");
+
+        // Confined mode (used by remote clients) rejects paths outside `cwd` or when `cwd` is absent.
+        let other = std::env::temp_dir().join(format!("neuron-local-image-out-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("secret.png"), b"png").unwrap();
+        assert!(local_image_checked("fox.png", Some(&dir), true).is_some());
+        assert!(local_image_checked(&other.join("secret.png").display().to_string(), Some(&dir), true).is_none());
+        assert!(local_image_checked(&absolute, None, true).is_none());
+        let _ = std::fs::remove_dir_all(&other);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

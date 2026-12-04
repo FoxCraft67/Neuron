@@ -53,7 +53,7 @@ impl EventSink for TauriSink {
         if let Err(err) = res {
             tracing::warn!(%err, channel, "emit failed");
         }
-        crate::remote::hub::forward(channel, &payload);
+        crate::remote::hub::forward_value(channel, payload);
     }
 
     fn emit_local(&self, channel: &str, payload: Value) {
@@ -68,7 +68,7 @@ pub struct HeadlessSink;
 
 impl EventSink for HeadlessSink {
     fn emit_value(&self, channel: &str, payload: Value) {
-        crate::remote::hub::forward(channel, &payload);
+        crate::remote::hub::forward_value(channel, payload);
     }
 }
 

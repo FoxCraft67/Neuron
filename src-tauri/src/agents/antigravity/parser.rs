@@ -71,6 +71,7 @@ fn subagent(id: String, status: SubagentStatus) -> AdapterEvent {
         tokens: None,
         last_tool: None,
         agent: Some("antigravity".into()),
+        model: None,
         parent_id: None,
         parent_node_id: None,
         prompt: None,
@@ -355,6 +356,7 @@ impl AntigravityParser {
                             if let AdapterEvent::Subagent {
                                 description,
                                 subagent_type,
+                                model,
                                 parent_id,
                                 prompt,
                                 message_count,
@@ -363,11 +365,20 @@ impl AntigravityParser {
                             {
                                 *description = label;
                                 *subagent_type = type_name;
+                                *model = s_(sub, "model");
                                 *parent_id = Some(launcher.clone());
                                 *prompt = s_(sub, "initial_prompt");
                                 *message_count = Some(1);
                             }
                             out.push(event);
+                            if s_(sub, "model").is_none()
+                                && let Some(uri) = s_(sub, "log_uri")
+                            {
+                                out.push(AdapterEvent::SubagentLogUri {
+                                    tool_call_id: format!("{launcher}:{i}"),
+                                    log_uri: uri,
+                                });
+                            }
                         }
                     }
                 }
@@ -375,11 +386,23 @@ impl AntigravityParser {
                     self.add_usage(s.get("usage"), &mut out);
                     let is_error = state != "DONE";
                     for (i, sub) in subs.iter().enumerate() {
+                        let node_id = format!("{launcher}:{i}");
                         if let Some(cid) = s_(sub, "conversation_id") {
-                            let node_id = format!("{launcher}:{i}");
                             self.conv_to_node.insert(cid.clone(), node_id.clone());
                             if let Some(active) = self.subagents.iter_mut().find(|a| a.id == node_id) {
                                 active.conversation_id = Some(cid);
+                            }
+                        }
+                        if !is_error {
+                            if let Some(sub_model) = s_(sub, "model") {
+                                let mut ev = subagent(node_id.clone(), SubagentStatus::Running);
+                                if let AdapterEvent::Subagent { model, parent_id, .. } = &mut ev {
+                                    *model = Some(sub_model);
+                                    *parent_id = Some(launcher.clone());
+                                }
+                                out.push(ev);
+                            } else if let Some(uri) = s_(sub, "log_uri") {
+                                out.push(AdapterEvent::SubagentLogUri { tool_call_id: node_id, log_uri: uri });
                             }
                         }
                     }
