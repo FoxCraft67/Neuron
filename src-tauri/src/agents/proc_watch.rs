@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::agents::subagents::{ProcAgent, program_key};
+use crate::agents::subagents::{ProcAgent, is_utility_call, program_key};
 use crate::state::Shared;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -53,7 +53,8 @@ fn agent_key(p: &ProcInfo) -> Option<&'static str> {
         let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
         (program_key(name)?, rest)
     };
-    if args.iter().any(|a| HELPER_ARGS.contains(&a.as_str())) {
+    // Helpers, and quick utility calls (`agy --version`, `codex login status`) that an agent runs to check a CLI.
+    if args.iter().any(|a| HELPER_ARGS.contains(&a.as_str())) || is_utility_call(args) {
         return None;
     }
     Some(key)
@@ -164,6 +165,9 @@ mod tests {
             p(6, 1, "node.exe", "node C:/Users/me/AppData/npm/node_modules/@google/gemini-cli/dist/index.js -p hi"),
             p(7, 1, "neuron.exe", "neuron --mcp-memory"),
             p(8, 1, "codex-linux-sandbox", "codex-linux-sandbox"),
+            // A quick version check, not an agent at work.
+            p(10, 1, "agy.exe", r"C:\Users\me\AppData\Local\agy\bin\agy.exe --version"),
+            p(11, 1, "codex.exe", "codex login status"),
             // Not under the chat.
             p(9, 100, "codex", "codex exec x"),
         ];

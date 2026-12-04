@@ -63,7 +63,21 @@ const UTILITY_ARGS: &[&str] = &[
     "debug",
     "status",
     "setup-token",
+    "changelog",
+    "conversations",
+    "agents",
+    "plugin",
+    "plugins",
 ];
+
+/// Whether `args` (after the program) make an agent CLI call a quick utility (`--version`, `mcp list`…): the first
+/// argument that is a word or a utility flag decides.
+pub fn is_utility_call<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter()
+        .map(AsRef::as_ref)
+        .find(|a| !a.starts_with('-') || UTILITY_ARGS.contains(a))
+        .is_some_and(|a| UTILITY_ARGS.contains(&a))
+}
 
 /// Commands that run the next word as the program.
 const WRAPPERS: &[&str] = &["env", "sudo", "nohup", "time", "exec", "command", "stdbuf", "timeout", "nice", "xargs"];
@@ -521,12 +535,11 @@ fn detect_segment(words: &[&str], depth: u8) -> Option<Detected> {
     let program = *words.get(i)?;
     let key = program_key(program)?;
     let args = &words[i + 1..];
-    let first = args.iter().find(|a| !a.starts_with('-') || UTILITY_ARGS.contains(a));
     if args.is_empty() && key != "antigravity" {
         // `claude` alone = interactive session, not something an agent runs.
         return None;
     }
-    if first.is_some_and(|a| UTILITY_ARGS.contains(a)) {
+    if is_utility_call(args) {
         return None;
     }
     let prompt = args.iter().filter(|a| a.contains(' ')).max_by_key(|a| a.len()).map(|a| a.trim().to_string());
@@ -808,6 +821,8 @@ mod tests {
             "cat claude.md",
             "grep -rn codex src/",
             "claude --version",
+            r"C:\Users\me\AppData\Local\agy\bin\agy.exe --version",
+            "agy changelog",
             "codex login status",
             "agy mcp add neuron",
             "gemini --help",
