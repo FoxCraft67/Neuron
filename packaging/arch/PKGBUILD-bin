@@ -1,6 +1,9 @@
 # Neuron — Arch Linux package of the prebuilt binary (built by .github/workflows/linux-main.yml, installed by
 # install.sh with `pacman -U`). To build from source instead: packaging/arch/PKGBUILD.
-pkgname=neuron
+pkgname=neuron-desktop
+# Until 0.2.16 the package was `neuron`, also the AUR's NEURON simulator (8.x), offered by AUR helpers as an
+# « update » of Neuron (issue #15). Install with `pacman -U --ask=4` to remove that former package in the same go.
+conflicts=('neuron<1.0')
 pkgver="${NEURON_PKGVER:-0.0.0}"
 pkgrel=1
 pkgdesc="Desktop cockpit for command-line AI agents (Claude Code, Codex, Antigravity)"

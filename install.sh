@@ -143,12 +143,52 @@ else
   die "$(m "Distribution non prise en charge (ni pacman, ni apt, ni dnf). Voir le README pour compiler à la main." "Unsupported distribution (no pacman, apt or dnf). See the README to build it by hand.")"
 fi
 
-installed_version() {
+# Package name. Until 0.2.16 it was `neuron`, also the name of an unrelated package of Debian / Ubuntu / Fedora / the
+# AUR (NEURON neuroscience simulator, 8.x), which system updates installed over Neuron (issue #15).
+PKG_NAME=neuron-desktop
+LEGACY_PKG=neuron
+
+# Installed version of package $1 (empty when it is not installed).
+pkg_version() {
   case "$FAMILY" in
-    arch) pacman -Q neuron 2>/dev/null | awk '{print $2}' ;;
-    debian) dpkg-query -W -f='${Status} ${Version}\n' neuron 2>/dev/null | awk '/install ok installed/ {print $4}' ;;
-    fedora) rpm -q --qf '%{VERSION}-%{RELEASE}\n' neuron 2>/dev/null | grep -v 'not installed' || true ;;
+    arch) pacman -Q "$1" 2>/dev/null | awk '{print $2}' ;;
+    debian) dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '/install ok installed/ {print $4}' ;;
+    fedora) rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null | grep -v 'not installed' || true ;;
   esac
+}
+
+# Version of the former Neuron package (`neuron` 0.x), never the simulator of the same name.
+legacy_version() {
+  local v
+  v="$(pkg_version "$LEGACY_PKG")"
+  case "$v" in 0.*) echo "$v" ;; esac
+}
+
+installed_version() {
+  local v
+  v="$(pkg_version "$PKG_NAME")"
+  if [ -n "$v" ]; then echo "$v"; else legacy_version; fi
+}
+
+# The installed Neuron packages (current name and/or former one).
+installed_packages() {
+  [ -z "$(pkg_version "$PKG_NAME")" ] || echo "$PKG_NAME"
+  [ -z "$(legacy_version)" ] || echo "$LEGACY_PKG"
+}
+
+# Debian / Ubuntu: the distribution's `neuron` (simulator) replaced Neuron during a system update (issue #15).
+# Offered for removal only when dpkg's log shows that upgrade from a Neuron 0.x version.
+offer_simulator_removal() {
+  [ "$FAMILY" = debian ] || return 0
+  local v
+  v="$(pkg_version "$LEGACY_PKG")"
+  case "$v" in "" | 0.*) return 0 ;; esac
+  zgrep -hqE " upgrade $LEGACY_PKG:[a-z0-9]+ 0\.[^ ]+ " /var/log/dpkg.log* 2>/dev/null || return 0
+  warn "$(m "Le paquet « neuron » de ta distribution (simulateur NEURON $v, sans rapport avec Neuron) a remplacé Neuron lors d'une mise à jour du système." "Your distribution's \"neuron\" package (NEURON simulator $v, unrelated to Neuron) replaced Neuron during a system update.")"
+  # Never with --yes: it is not ours.
+  if [ "$ASSUME_YES" != 1 ] && [ -n "$TTY" ] && ask "$(m "Le désinstaller (sudo apt-get remove neuron) ?" "Uninstall it (sudo apt-get remove neuron)?")" y; then
+    sudo apt-get remove -y "$LEGACY_PKG" && sudo apt-get autoremove -y || true
+  fi
 }
 
 stop_running() {
@@ -216,7 +256,7 @@ install_deps() {
       ;;
     fedora)
       sudo dnf install -y webkit2gtk4.1-devel openssl-devel curl wget file git mold libappindicator-gtk3-devel \
-        librsvg2-devel libxdo-devel gcc gcc-c++ make
+        librsvg2-devel libxdo-devel gcc gcc-c++ make rpm-build
       ;;
   esac
   [ "$FAMILY" = arch ] || ensure_rust
@@ -329,21 +369,24 @@ install_package_file() {
   step "$(m "Installation du paquet" "Installing the package")"
   case "$FAMILY" in
     arch)
-      if ! sudo pacman -U --noconfirm "$file"; then
+      # --ask=4: yes to removing the conflicting former package (`neuron` 0.x), in the same transaction.
+      if ! sudo pacman -U --noconfirm --ask=4 "$file"; then
         warn "$(m "pacman n'a pas pu installer les dépendances : la liste des paquets du système n'est plus à jour." "pacman could not install the dependencies: the system's package list is out of date.")"
         ask "$(m "Mettre à jour le système (sudo pacman -Syu) puis réessayer ?" "Upgrade the system (sudo pacman -Syu) and try again?")" y ||
           die "$(m "Lance « sudo pacman -Syu », puis relance ce script." "Run \"sudo pacman -Syu\", then run this script again.")"
         sudo pacman -Syu --noconfirm
-        sudo pacman -U --noconfirm "$file"
+        sudo pacman -U --noconfirm --ask=4 "$file"
       fi
       ;;
     debian)
+      # `Replaces: neuron (<< 1.0)`: the former package disappears once its files are taken over.
       sudo apt-get update
       sudo apt-get install -y --reinstall --allow-downgrades "$file"
       ;;
     fedora)
+      # `Obsoletes: neuron < 1.0`: dnf removes the former package.
       local current file_version
-      current="$(installed_version)"
+      current="$(pkg_version "$PKG_NAME")"
       file_version="$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$file" 2>/dev/null || true)"
       if [ -n "$current" ] && [ "$current" = "$file_version" ]; then
         sudo dnf reinstall -y "$file"
@@ -367,21 +410,41 @@ build_and_install() {
   step "$(m "Compilation (quelques minutes la première fois)" "Building (a few minutes the first time)")"
   case "$FAMILY" in
     arch)
-      (cd "$SRC_DIR/packaging/arch" && makepkg -sif --noconfirm)
+      # Built, then installed by install_package_file (makepkg -i can't answer the conflict with `neuron` 0.x).
+      (cd "$SRC_DIR/packaging/arch" && rm -f ./*.pkg.tar.* && makepkg -sf --noconfirm)
+      local pkg
+      pkg="$(ls -t "$SRC_DIR"/packaging/arch/"$PKG_NAME"-*.pkg.tar.* 2>/dev/null | head -n1)"
+      [ -n "$pkg" ] || die "$(m "Paquet introuvable après la compilation." "Package not found after the build.")"
+      install_package_file "$pkg"
       ;;
-    debian | fedora)
-      local bundle=deb
-      [ "$FAMILY" = fedora ] && bundle=rpm
+    debian)
       (
         cd "$SRC_DIR"
         # shellcheck disable=SC1091
         . packaging/linux-build-env.sh
-        neuron_npm_ci && npm run tauri build -- --bundles "$bundle"
+        neuron_npm_ci && npm run tauri build -- --bundles deb
       )
       local pkg
-      pkg="$(ls -t "$SRC_DIR"/src-tauri/target/release/bundle/"$bundle"/*."$bundle" 2>/dev/null | head -n1)"
-      [ -n "$pkg" ] || die "$(m "Paquet .$bundle introuvable après la compilation." ".$bundle package not found after the build.")"
+      pkg="$(ls -t "$SRC_DIR"/src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | head -n1)"
+      [ -n "$pkg" ] || die "$(m "Paquet .deb introuvable après la compilation." ".deb package not found after the build.")"
+      bash "$SRC_DIR/packaging/linux/rename-deb.sh" "$pkg" >/dev/null
       install_package_file "$pkg"
+      ;;
+    fedora)
+      (
+        cd "$SRC_DIR"
+        # shellcheck disable=SC1091
+        . packaging/linux-build-env.sh
+        neuron_npm_ci && npm run tauri build -- --no-bundle
+      )
+      local tree pkg
+      tree="$(mktemp -d)"
+      pkg="$tree/neuron-desktop.rpm"
+      bash "$SRC_DIR/packaging/linux/prebuilt-tree.sh" "$SRC_DIR" "$tree/neuron"
+      bash "$SRC_DIR/packaging/linux/build-rpm.sh" "$tree/neuron" "$LATEST" "$(uname -m)" "$pkg" >/dev/null ||
+        die "$(m "Paquet .rpm impossible à construire." "Could not build the .rpm package.")"
+      install_package_file "$pkg"
+      rm -rf "$tree"
       ;;
   esac
   # Commit actually installed: `neuron update` compares it with the head of main.
@@ -422,6 +485,7 @@ do_install() {
     build_and_install
   fi
   check_webkit
+  offer_simulator_removal
   after_install
 }
 
@@ -434,11 +498,7 @@ do_uninstall() {
   fi
   stop_running
   step "$(m "Désinstallation" "Uninstalling")"
-  case "$FAMILY" in
-    arch) sudo pacman -R --noconfirm neuron ;;
-    debian) sudo apt-get remove -y neuron ;;
-    fedora) sudo dnf remove -y neuron ;;
-  esac
+  remove_packages
   rm -f "$HOME/.config/autostart/Neuron.desktop" "$HOME/.config/autostart/neuron.desktop"
   rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/neuron"
   ok "$(m "Neuron est désinstallé." "Neuron is uninstalled.")"
@@ -464,10 +524,18 @@ do_uninstall() {
 remove_package() {
   stop_running
   step "$(m "Retrait de la version installée" "Removing the installed version")"
+  remove_packages
+}
+
+# Removes the installed Neuron packages (current and former name).
+remove_packages() {
+  local pkgs
+  mapfile -t pkgs < <(installed_packages)
+  [ "${#pkgs[@]}" -gt 0 ] || return 0
   case "$FAMILY" in
-    arch) sudo pacman -R --noconfirm neuron ;;
-    debian) sudo apt-get remove -y neuron ;;
-    fedora) sudo dnf remove -y neuron ;;
+    arch) sudo pacman -R --noconfirm "${pkgs[@]}" ;;
+    debian) sudo apt-get remove -y "${pkgs[@]}" ;;
+    fedora) sudo dnf remove -y "${pkgs[@]}" ;;
   esac
 }
 

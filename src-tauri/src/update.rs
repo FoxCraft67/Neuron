@@ -499,13 +499,19 @@ fn linux_package() -> Option<(LinuxFamily, &'static str)> {
     Some((family, prebuilt_asset(family, std::env::consts::ARCH)?))
 }
 
+/// Name of the Linux packages. Until 0.2.16 it was `neuron`, also an unrelated package of Debian / Ubuntu / Fedora /
+/// the AUR (NEURON simulator, 8.x) that system updates installed over Neuron (issue #15). The new packages take the
+/// former one's place: `Replaces` (.deb), `Obsoletes` (.rpm), `conflicts` + `--ask=4` (pacman).
+pub const LINUX_PACKAGE: &str = "neuron-desktop";
+
 /// Package manager command installing `file`, its dependencies included (run through `pkexec`). `reinstall`: the
 /// same version is installed already (an update of `main` often keeps the version number; pacman and apt reinstall
 /// it anyway).
 pub fn install_command(family: LinuxFamily, file: &Path, reinstall: bool) -> (&'static str, Vec<String>) {
     let file = file.display().to_string();
     match family {
-        LinuxFamily::Arch => ("pacman", vec!["-U".into(), "--noconfirm".into(), file]),
+        // --ask=4: yes to removing the conflicting former package (`neuron` 0.x), in the same transaction.
+        LinuxFamily::Arch => ("pacman", vec!["-U".into(), "--noconfirm".into(), "--ask=4".into(), file]),
         LinuxFamily::Debian => {
             ("apt-get", vec!["install".into(), "-y".into(), "--reinstall".into(), "--allow-downgrades".into(), file])
         }
@@ -521,7 +527,7 @@ async fn same_rpm_installed(file: &Path) -> bool {
         (out.status.success() && !version.is_empty()).then_some(version)
     };
     let format = "%{VERSION}-%{RELEASE}";
-    let installed = query(vec!["-q".into(), "--qf".into(), format.into(), "neuron".into()]).await;
+    let installed = query(vec!["-q".into(), "--qf".into(), format.into(), LINUX_PACKAGE.into()]).await;
     let offered = query(vec!["-qp".into(), "--qf".into(), format.into(), file.into()]).await;
     installed.is_some() && installed == offered
 }
@@ -643,7 +649,10 @@ mod tests {
         assert_eq!(install_command(LinuxFamily::Fedora, file, true).1[0], "reinstall");
         assert_eq!(install_command(LinuxFamily::Fedora, file, false).1[0], "install");
         let (program, args) = install_command(LinuxFamily::Arch, Path::new("/tmp/a/neuron-x86_64.pkg.tar.zst"), false);
-        assert_eq!((program, args.join(" ").as_str()), ("pacman", "-U --noconfirm /tmp/a/neuron-x86_64.pkg.tar.zst"));
+        assert_eq!(
+            (program, args.join(" ").as_str()),
+            ("pacman", "-U --noconfirm --ask=4 /tmp/a/neuron-x86_64.pkg.tar.zst")
+        );
     }
 
     /// This machine's package of `main` exists: `cargo test main_package -- --ignored` (Linux, network).

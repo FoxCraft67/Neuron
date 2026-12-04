@@ -54,24 +54,21 @@ jobs:
         run: |
           . packaging/linux-build-env.sh
           npm ci
-          npm run tauri build -- --bundles deb,rpm
+          npm run tauri build -- --bundles deb
 
       - name: Collect
         run: |
           set -euo pipefail
           arch=${{ matrix.arch }}
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          mkdir -p out pkg/neuron/icons
+          mkdir -p out pkg
+          # Packages named `neuron-desktop` (Debian / Ubuntu / Fedora / the AUR have an unrelated `neuron`, issue
+          # #15); asset names unchanged, the updaters of installed versions download them.
           cp src-tauri/target/release/bundle/deb/*.deb "out/neuron-$arch.deb"
-          cp src-tauri/target/release/bundle/rpm/*.rpm "out/neuron-$arch.rpm"
-          # Plain binary + desktop entry + icons (used for the pacman package).
-          cp src-tauri/target/release/neuron pkg/neuron/
-          cp packaging/arch/neuron.desktop pkg/neuron/
-          cp src-tauri/icons/32x32.png pkg/neuron/icons/32.png
-          cp src-tauri/icons/64x64.png pkg/neuron/icons/64.png
-          cp src-tauri/icons/128x128.png pkg/neuron/icons/128.png
-          cp src-tauri/icons/128x128@2x.png pkg/neuron/icons/256.png
-          cp src-tauri/icons/icon.png pkg/neuron/icons/512.png
+          bash packaging/linux/rename-deb.sh "out/neuron-$arch.deb"
+          # Plain binary + desktop entry + icons (pacman and .rpm packages).
+          bash packaging/linux/prebuilt-tree.sh . pkg/neuron
+          bash packaging/linux/build-rpm.sh pkg/neuron "$version" "$arch" "out/neuron-$arch.rpm"
           tar -C pkg -czf "out/neuron-$arch.tar.gz" neuron
           printf 'commit=%s\nversion=%s\n' "$GITHUB_SHA" "$version" > out/build-info.txt
           ls -la out
@@ -104,7 +101,7 @@ jobs:
           cp dist/neuron-x86_64.tar.gz /home/builder/pkg/neuron-linux.tar.gz
           chown -R builder /home/builder/pkg
           su builder -c "cd ~/pkg && NEURON_PKGVER='$version' PKGEXT=.pkg.tar.zst makepkg --nodeps --noconfirm"
-          cp /home/builder/pkg/neuron-*.pkg.tar.zst out/neuron-x86_64.pkg.tar.zst
+          cp /home/builder/pkg/neuron-desktop-*.pkg.tar.zst out/neuron-x86_64.pkg.tar.zst
           ls -la out
 
       - uses: actions/upload-artifact@v4

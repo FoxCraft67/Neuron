@@ -21,6 +21,9 @@ makepkg -si
 ```
 
 Update: `git pull` at the root of the repository, then `makepkg -si` again in `packaging/arch`.
+The package is `neuron-desktop` (until 0.2.16 it was `neuron`, the name of the AUR's NEURON simulator, which AUR
+helpers offered as an update). Coming from that former package, answer « y » when pacman offers to remove `neuron`
+(or `makepkg -sf && sudo pacman -U --ask=4 neuron-desktop-*.pkg.tar.zst`).
 Builds use `packaging/linux-build-env.sh` (no LTO, incremental, `mold` linker): updates only rebuild what changed.
 
 ## After installing
