@@ -173,7 +173,7 @@ const settings = {
   // ProvidersCard
   providersTitle: "Fournisseurs IA",
   providersDescription:
-    "Les CLI que Neuron pilote. L'installation et la connexion s'ouvrent dans un terminal ; Neuron détecte la fin tout seul.",
+    "Les CLI que Neuron pilote. L'installation, la connexion et les mises à jour s'ouvrent dans un terminal ; Neuron détecte la fin tout seul.",
   recheck: "Vérifier à nouveau",
   unknownState: "État inconnu",
   ready: "Prêt",
@@ -185,6 +185,20 @@ const settings = {
   installedUnverifiable: "Installé · connexion non vérifiable",
   signedIn: "Connecté",
   signedInAs: "Connecté · {account}",
+  cliUpdateAvailable: "Mise à jour disponible : {version}",
+  cliUpToDate: "À jour ({version})",
+  cliLatestUnknown: "Dernière version inconnue",
+  cliUpdateAction: "Mettre à jour",
+  cliUpdating: "Mise à jour…",
+  cliUpdateFailed: "Impossible de lancer la mise à jour",
+  cliUpdated: "{agent} mis à jour ({version})",
+  cliUpdatesCheck: "Vérifier",
+  cliUpdatesCheckFailed: "Impossible de vérifier les mises à jour des CLI",
+  cliUpdatesCheckedAt: "Mises à jour des CLI vérifiées {when}",
+  cliUpdatesNeverChecked: "Mises à jour des CLI jamais vérifiées",
+  cliUpdateAvailableTitle: "Mise à jour de {agent} disponible",
+  cliUpdateAvailableBody: "{from} → {to} · Paramètres → Agents & MCP",
+  cliUpdateSee: "Voir",
 
   // GenericClisSection
   cliDeleted: "CLI supprimé",

@@ -21,6 +21,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Tooltip,
@@ -30,16 +31,20 @@ import {
 import { AGENTS } from "@/lib/agents";
 import { cn } from "cn";
 import { AgyMemoryLine } from "./AgyMemoryLine";
+import { CliUpdateLine } from "./CliUpdateLine";
+import { CliUpdatesFooter } from "./CliUpdatesFooter";
 import { accessIssue, MANAGED_AGENTS, useAccess } from "@/stores/access";
+import { useCliUpdateStore } from "@/stores/cliUpdates";
 import { t } from "@/i18n";
 
-/** Claude Code, Antigravity, Codex: installed? signed in? — with « Installer » / « Se connecter ». */
+/** Claude Code, Antigravity, Codex: installed? signed in? up to date? — « Installer » / « Se connecter » / « Mettre à jour ». */
 export function ProvidersCard() {
   const loaded = useAccess((s) => s.loaded);
   const loading = useAccess((s) => s.loading);
 
   useEffect(() => {
     void useAccess.getState().load(true);
+    void useCliUpdateStore.getState().load();
   }, []);
 
   return (
@@ -79,12 +84,14 @@ export function ProvidersCard() {
           </Tooltip>
         </CardAction>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex min-w-0 flex-col gap-3">
         <ul className="flex min-w-0 flex-col divide-y">
           {MANAGED_AGENTS.map((agent) => (
             <ProviderRow key={agent} agent={agent} loaded={loaded} />
           ))}
         </ul>
+        <Separator />
+        <CliUpdatesFooter />
       </CardContent>
     </Card>
   );
@@ -142,7 +149,7 @@ function ProviderRow({ agent, loaded }: { agent: AgentKind; loaded: boolean }) {
       </div>
       {/* Neuron memory (MCP): automatic for Claude / Codex sessions, registered once for Antigravity. */}
       {access?.installed && (
-        <div className="min-w-0 pl-[30px]">
+        <div className="flex min-w-0 flex-col gap-1.5 pl-[30px]">
           {agent === "antigravity" ? (
             <AgyMemoryLine />
           ) : (
@@ -151,6 +158,7 @@ function ProviderRow({ agent, loaded }: { agent: AgentKind; loaded: boolean }) {
               <span>{t("settings.memoryEverySession")}</span>
             </span>
           )}
+          <CliUpdateLine agent={agent} />
         </div>
       )}
       {access && issue && (

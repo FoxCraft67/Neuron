@@ -7,8 +7,9 @@
 //!   `pkexec` for the package manager, restart: [`install_linux_prebuilt`]); a build from source and `neuron
 //!   update` go through `install.sh --update`.
 //!
-//! Used by the app (background check, Paramètres → Mises à jour) and by `neuron update`. Besides model prices, this
-//! is the app's only network call (none when the check is turned off).
+//! Used by the app (background check, Paramètres → Mises à jour) and by `neuron update`. Besides model prices and the
+//! agent CLI versions ([`crate::agents::cli_updates`], same switch), this is the app's only network call (none when
+//! the check is turned off).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

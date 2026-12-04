@@ -172,7 +172,7 @@ const settings: Translation<typeof fr> = {
   // ProvidersCard
   providersTitle: "AI providers",
   providersDescription:
-    "The CLIs Neuron drives. Install and sign-in open in a terminal; Neuron detects when they're done on its own.",
+    "The CLIs Neuron drives. Install, sign-in and updates open in a terminal; Neuron detects when they're done on its own.",
   recheck: "Check again",
   unknownState: "Unknown status",
   ready: "Ready",
@@ -184,6 +184,20 @@ const settings: Translation<typeof fr> = {
   installedUnverifiable: "Installed · sign-in can't be checked",
   signedIn: "Signed in",
   signedInAs: "Signed in · {account}",
+  cliUpdateAvailable: "Update available: {version}",
+  cliUpToDate: "Up to date ({version})",
+  cliLatestUnknown: "Latest version unknown",
+  cliUpdateAction: "Update",
+  cliUpdating: "Updating…",
+  cliUpdateFailed: "Could not start the update",
+  cliUpdated: "{agent} updated ({version})",
+  cliUpdatesCheck: "Check",
+  cliUpdatesCheckFailed: "Could not check the CLI updates",
+  cliUpdatesCheckedAt: "CLI updates checked {when}",
+  cliUpdatesNeverChecked: "CLI updates never checked",
+  cliUpdateAvailableTitle: "{agent} update available",
+  cliUpdateAvailableBody: "{from} → {to} · Settings → Agents & MCP",
+  cliUpdateSee: "View",
 
   // GenericClisSection
   cliDeleted: "CLI deleted",
