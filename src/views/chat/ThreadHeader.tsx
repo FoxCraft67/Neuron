@@ -126,7 +126,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   if (!live) {
     return (
       <header className={BAR} aria-busy="true">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
+        <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
           <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
             <Skeleton className="size-9 shrink-0 rounded-lg" />
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -189,7 +189,7 @@ export const ThreadHeader = memo(function ThreadHeader({
 
   return (
     <header className={BAR}>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
+      <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
         <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
           <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
             <AgentLogo agent={live.agent} size={18} />
@@ -323,7 +323,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         </div>
       </div>
       {subagentCount > 0 && onViewTabChange && (
-        <div className="mx-auto flex w-full max-w-3xl items-center pb-2">
+        <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl items-center pb-2">
           <Tabs
             value={viewTab}
             onValueChange={(v) => {
