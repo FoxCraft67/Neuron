@@ -20,6 +20,7 @@ const home: Translation<typeof fr> = {
   // SetupAgentsCard
   setupAgentsTitle: "Set up your agents",
   setupAgentsDescription: "Install and sign in to the CLIs you want to run in Neuron.",
+  setupAgentsDismiss: "Dismiss this card",
   // AgentTotals
   agentsShown: "Agents shown",
   showAgent: "Show {agent}",
@@ -98,6 +99,7 @@ const home: Translation<typeof fr> = {
   colTokens: "Tokens",
   colUpdated: "Updated",
   // SectionCards
+  overviewTitle: "Activity",
   kpiInput: "Input tokens",
   kpiInputHint: "Prompts and context sent (cache excluded)",
   kpiOutput: "Output tokens",

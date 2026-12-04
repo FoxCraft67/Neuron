@@ -19,6 +19,7 @@ import { ipcErrorMessage } from "@/lib/ipc";
 import type { ChatSettings } from "@/lib/models";
 import { useDashboard } from "@/stores/dashboard";
 import { useDevices } from "@/stores/devices";
+import { draftKey, fillComposer } from "@/stores/drafts";
 import { useLive } from "@/stores/live";
 import { findModel, useDeviceProviders, useModels } from "@/stores/models";
 import { useNav } from "@/stores/nav";
@@ -186,7 +187,19 @@ export function StartChatCard() {
             variant="ghost"
             size="xs"
             className="text-muted-foreground"
-            onClick={() => useUi.getState().startChat(resolvedProjectId)}
+            onClick={() => {
+              if (text.length > 0) {
+                fillComposer(draftKey(null, resolvedProjectId), text);
+                setText("");
+              }
+              useUi
+                .getState()
+                .startChat(
+                  resolvedProjectId,
+                  settings.agent,
+                  resolvedProjectId ? undefined : (pickedDevice ?? undefined),
+                );
+            }}
           >
             <span>{t("home.startChatFullView")}</span>
             <ArrowUpRight className="size-3.5" aria-hidden />
@@ -195,7 +208,7 @@ export function StartChatCard() {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-col rounded-xl border bg-background transition-colors duration-150 focus-within:border-ring/70">
+        <div className="flex flex-col rounded-xl border bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
           <textarea
             ref={textareaRef}
             rows={2}

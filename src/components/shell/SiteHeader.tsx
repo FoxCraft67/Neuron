@@ -67,7 +67,6 @@ function useViewTitle(view: View): { section: string; title: string; projectId: 
 export function SiteHeader() {
   const view = useUi((s) => s.view);
   const { section, title, projectId } = useViewTitle(view);
-  const dockOpen = useUi((s) => s.dockOpen);
   return (
     <header
       data-tauri-drag-region
@@ -75,7 +74,7 @@ export function SiteHeader() {
     >
       <div data-tauri-drag-region className="flex w-full min-w-0 items-center gap-1 pl-4 pr-2 lg:gap-2 lg:pl-6">
         <SidebarTrigger className="-ml-1" aria-label={t("shell.scSidebar")} title={t("shell.scSidebar")} />
-        <Separator orientation="vertical" className="mx-2 data-[orientation=vertical]:h-4" />
+        <Separator orientation="vertical" className="mx-2 self-center data-[orientation=vertical]:h-4" />
         <nav data-tauri-drag-region aria-label={t("shell.breadcrumb")} className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
           {projectId ? (
             <button
@@ -112,13 +111,8 @@ export function SiteHeader() {
             {t("shell.navNewChat")}
           </Button>
           <DockToggle />
-          {/* The window controls sit in the top-right corner: here, or in the live dock's header when it is open. */}
-          {!dockOpen && (
-            <>
-              <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
-              <WindowControls />
-            </>
-          )}
+          <Separator orientation="vertical" className="mx-1 self-center data-[orientation=vertical]:h-4" />
+          <WindowControls />
         </div>
       </div>
     </header>

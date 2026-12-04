@@ -88,23 +88,6 @@ export function ConsumptionCard() {
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              spacing={0}
-              value={range}
-              onValueChange={(v) => {
-                if (v === "day" || v === "week" || v === "month") {
-                  void useDashboard.getState().setRange(v);
-                }
-              }}
-              aria-label={t("home.rangeAria")}
-            >
-              <ToggleGroupItem value="day">{t("home.rangeDay")}</ToggleGroupItem>
-              <ToggleGroupItem value="week">{t("home.range7d")}</ToggleGroupItem>
-              <ToggleGroupItem value="month">{t("home.range30d")}</ToggleGroupItem>
-            </ToggleGroup>
             <Button
               type="button"
               variant="ghost"

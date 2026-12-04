@@ -6,15 +6,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MOD_LABEL } from "@/components/ui/Kbd";
 import { Separator } from "@/components/ui/separator";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
 import { STATUS } from "@/lib/status";
 import { selectDockIds, useLive } from "@/stores/live";
 import { useUi } from "@/stores/ui";
 import { DockCard } from "./dock/DockCard";
-import { WindowControls } from "./WindowControls";
 
-const DOCK_WIDTH = 380;
+const DOCK_WIDTH = 368;
 
 /** Ids of dock threads, optionally filtered by the selected project. */
 function useDockIds(): string[] {
@@ -30,30 +31,59 @@ function useDockIds(): string[] {
   );
 }
 
-/** Right-hand live panel (inset card, mirrors the sidebar). Hidden when closed — toggle from the header. */
+/** Right-hand live panel (inline below the header on desktop, right Sheet below md). */
 export function LiveDock() {
   const open = useUi((s) => s.dockOpen);
+  const isMobile = useIsMobile();
   const [rendered, setRendered] = useState(open);
   if (open && !rendered) setRendered(true);
   useEffect(() => {
     if (open) return;
-    const t = window.setTimeout(() => setRendered(false), 240);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setRendered(false), 240);
+    return () => window.clearTimeout(timer);
   }, [open]);
+
+  if (isMobile) {
+    return (
+      <Sheet open={open} onOpenChange={(next) => useUi.getState().setDockOpen(next)}>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="w-[min(368px,92vw)] gap-0 bg-sidebar p-0 text-sidebar-foreground sm:max-w-none"
+        >
+          <SheetTitle className="sr-only">{t("shell.liveThreads")}</SheetTitle>
+          <SheetDescription className="sr-only">{t("shell.dockEmptyBody")}</SheetDescription>
+          <DockInner />
+        </SheetContent>
+      </Sheet>
+    );
+  }
 
   return (
     <div
       aria-hidden={!open}
       inert={!open}
-      className="hidden shrink-0 overflow-hidden transition-[width] duration-200 ease-snappy md:flex"
+      className="flex shrink-0 overflow-hidden transition-[width] duration-200 ease-snappy"
       style={{ width: open ? DOCK_WIDTH : 0 }}
     >
-      {rendered && <DockPanel open={open} />}
+      {rendered && (
+        <aside
+          className={cn(
+            "flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
+            "transition-[opacity,transform] duration-200 ease-snappy",
+            open ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0",
+          )}
+          style={{ width: DOCK_WIDTH }}
+          aria-label={t("shell.liveThreads")}
+        >
+          <DockInner />
+        </aside>
+      )}
     </div>
   );
 }
 
-function DockPanel({ open }: { open: boolean }) {
+function DockInner() {
   const ids = useDockIds();
   const activeCount = useLive((s) => Object.values(s.threads).filter((t) => STATUS[t.status].active).length);
   const finishedIds = useLive(
@@ -62,25 +92,16 @@ function DockPanel({ open }: { open: boolean }) {
   const projectId = useUi((s) => s.selectedProjectId);
 
   return (
-    <aside
-      className={cn(
-        "m-2 flex shrink-0 flex-col overflow-hidden rounded-xl border bg-sidebar text-sidebar-foreground shadow-sm",
-        "animate-in fade-in-0 slide-in-from-right-3 transition-[opacity,transform] duration-200 ease-snappy",
-        open ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0",
-      )}
-      style={{ width: DOCK_WIDTH - 16 }}
-      aria-label={t("shell.liveThreads")}
-    >
-      {/* Rightmost header while open: part of the title bar, holds the window controls. */}
-      <header data-tauri-drag-region className="flex h-12 shrink-0 select-none items-center gap-2 pl-4 pr-2">
-        <Activity className="size-4 text-muted-foreground" />
-        <h2 data-tauri-drag-region className="text-sm font-medium">{t("shell.liveThreads")}</h2>
+    <>
+      <header className="flex h-11 shrink-0 select-none items-center gap-2 pl-4 pr-2">
+        <Activity className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <h2 className="min-w-0 truncate text-sm font-medium">{t("shell.liveThreads")}</h2>
         {activeCount > 0 && (
-          <Badge variant="secondary" className="font-mono tabular-nums animate-in zoom-in-75 fade-in-0 duration-200">
+          <Badge variant="secondary" className="shrink-0 font-mono tabular-nums animate-in zoom-in-75 fade-in-0 duration-150">
             {activeCount}
           </Badge>
         )}
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {finishedIds.length > 0 && (
             <Button
               variant="ghost"
@@ -104,8 +125,6 @@ function DockPanel({ open }: { open: boolean }) {
             <PanelRightClose />
           </Button>
         </div>
-        <Separator orientation="vertical" className="mx-0.5 data-[orientation=vertical]:h-4" />
-        <WindowControls />
       </header>
       <Separator />
 
@@ -116,7 +135,7 @@ function DockPanel({ open }: { open: boolean }) {
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div className="min-w-0 p-2">
           {ids.length === 0 ? (
-            <div className="flex flex-col items-center gap-1 px-6 py-12 text-center animate-in fade-in-0 duration-200">
+            <div className="flex flex-col items-center gap-1 px-6 py-12 text-center animate-in fade-in-0 duration-150">
               <p className="text-sm font-medium">{t("shell.dockEmptyTitle")}</p>
               <p className="text-xs text-muted-foreground">
                 {t("shell.dockEmptyBody")}
@@ -137,7 +156,7 @@ function DockPanel({ open }: { open: boolean }) {
           )}
         </div>
       </div>
-    </aside>
+    </>
   );
 }
 
@@ -145,18 +164,18 @@ function ProjectFilterNote() {
   const projectId = useUi((s) => s.selectedProjectId);
   const name = useLive((s) => Object.values(s.threads).find((t) => t.projectId === projectId)?.projectName);
   return (
-    <div className="mx-2 mt-2 flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-top-1 duration-200">
+    <div className="mx-2 mt-2 flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-top-1 duration-150">
       <span className="min-w-0 flex-1 truncate">
         {t("shell.dockProjectFilter")} <span className="font-medium text-foreground">{name ?? t("shell.dockProjectSelected")}</span>
       </span>
       <Button
         variant="ghost"
         size="icon"
-        className="size-5"
+        className="size-5 shrink-0"
         onClick={() => useUi.getState().selectProject(null)}
         aria-label={t("shell.dockClearFilter")}
       >
-        <X />
+        <X className="size-3" />
       </Button>
     </div>
   );

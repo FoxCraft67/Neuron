@@ -32,6 +32,7 @@ const shell = {
   newProjectCreate: "Créer le projet",
   newProjectAdd: "Ajouter le projet",
   newProjectOnDevice: "Nouveau projet sur cet appareil",
+  newChatOnDevice: "Nouveau chat sur cet appareil",
   browseUp: "Dossier parent",
   browseHome: "Dossier personnel",
   browseLabel: "Sous-dossiers",

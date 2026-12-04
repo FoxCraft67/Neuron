@@ -19,6 +19,7 @@ const home = {
   // SetupAgentsCard
   setupAgentsTitle: "Configure tes agents",
   setupAgentsDescription: "Installe et connecte les CLI que tu veux piloter dans Neuron.",
+  setupAgentsDismiss: "Masquer cette carte",
   // AgentTotals
   agentsShown: "Agents affichés",
   showAgent: "Afficher {agent}",
@@ -97,6 +98,7 @@ const home = {
   colTokens: "Tokens",
   colUpdated: "Mis à jour",
   // SectionCards
+  overviewTitle: "Activité",
   kpiInput: "Tokens entrée",
   kpiInputHint: "Prompts et contexte envoyés (hors cache)",
   kpiOutput: "Tokens sortie",

@@ -16,7 +16,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  Search,
   SearchX,
   Trash2,
 } from "lucide-react";
@@ -105,31 +104,42 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
         <SidebarSections />
       </SidebarContent>
 
-      <UpdateBadge />
+      <SidebarBottom />
 
       <SidebarResizer />
     </Sidebar>
   );
 }
 
-/** « Mise à jour disponible » at the bottom of the sidebar → Paramètres → Mises à jour. */
-function UpdateBadge() {
+/** Bottom-anchored footer: optional update badge + Settings. */
+function SidebarBottom() {
   const latest = useUpdate((s) => (s.info?.available ? s.info.latest : null));
-  if (latest === null) return null;
-  const label = t("shell.updateAvailable");
+  const isSettings = useUi((s) => s.view.kind === "settings");
   return (
     <SidebarFooter>
       <SidebarMenu>
+        {latest !== null && (
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              tooltip={t("settings.updatesAvailableTitle", { version: latest })}
+              onClick={() => useUi.getState().openSettings("updates")}
+              className="border pr-12 text-foreground"
+            >
+              <Download />
+              <span className="min-w-0 truncate">{t("shell.updateAvailable")}</span>
+            </SidebarMenuButton>
+            <SidebarMenuBadge className="font-mono text-muted-foreground">{latest}</SidebarMenuBadge>
+          </SidebarMenuItem>
+        )}
         <SidebarMenuItem>
           <SidebarMenuButton
-            tooltip={t("settings.updatesAvailableTitle", { version: latest })}
-            onClick={() => useUi.getState().openSettings("updates")}
-            className="border text-foreground"
+            tooltip={t("shell.navSettingsTooltip", { combo: `${MOD_LABEL}+,` })}
+            isActive={isSettings}
+            onClick={() => useUi.getState().openSettings()}
           >
-            <Download />
-            <span>{label}</span>
+            <Settings />
+            <span>{t("shell.navSettings")}</span>
           </SidebarMenuButton>
-          <SidebarMenuBadge className="font-mono text-muted-foreground">{latest}</SidebarMenuBadge>
         </SidebarMenuItem>
       </SidebarMenu>
     </SidebarFooter>
@@ -139,18 +149,17 @@ function UpdateBadge() {
 function MainNav() {
   const isHome = useUi((s) => s.view.kind === "home");
   const isMemory = useUi((s) => s.view.kind === "memory");
-  const isSettings = useUi((s) => s.view.kind === "settings");
-  const isDraft = useUi((s) => s.view.kind === "draft" && s.view.projectId === null);
+  const isDraft = useUi((s) => s.view.kind === "draft" && s.view.projectId === null && !s.view.device);
   return (
     <SidebarGroup>
-      <SidebarGroupContent className="flex flex-col gap-2">
+      <SidebarGroupContent className="flex flex-col gap-1.5">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
+              variant="outline"
               tooltip={t("shell.navNewChatTooltip", { combo: `${MOD_LABEL}+N` })}
               isActive={isDraft}
               onClick={() => useUi.getState().startChat(null)}
-              className="min-w-8 bg-primary text-primary-foreground duration-200 ease-linear hover:bg-primary/90 hover:text-primary-foreground active:bg-primary/90 active:text-primary-foreground data-[active=true]:bg-primary data-[active=true]:text-primary-foreground"
             >
               <CirclePlus />
               <span>{t("shell.navNewChat")}</span>
@@ -169,19 +178,6 @@ function MainNav() {
               <Brain />
               <span>{t("shell.navMemory")}</span>
             </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton tooltip={t("shell.navSettingsTooltip", { combo: `${MOD_LABEL}+,` })} isActive={isSettings} onClick={() => useUi.getState().openSettings()}>
-              <Settings />
-              <span>{t("shell.navSettings")}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton tooltip={t("shell.navSearchTooltip", { combo: `${MOD_LABEL}+K` })} onClick={() => useUi.getState().setPaletteOpen(true)}>
-              <Search />
-              <span>{t("common.search")}</span>
-            </SidebarMenuButton>
-            <SidebarMenuBadge className="text-muted-foreground">{MOD_LABEL}+K</SidebarMenuBadge>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarGroupContent>
@@ -723,6 +719,7 @@ const DeviceFolder = memo(function DeviceFolder({
   const storedOpen = useNav((s) => s.openDevices[host.nodeId]);
   const open = filtering || (storedOpen ?? host.connected);
   const [showAll, setShowAll] = useState(false);
+  const draftHere = useUi((s) => s.view.kind === "draft" && s.view.projectId === null && s.view.device === host.nodeId);
   const activeCount = useLive((s) => allChats.filter((c) => STATUS[s.threads[c.id]?.status ?? c.status].active).length);
   const visibleLoose = filtering || showAll ? looseChats : looseChats.slice(0, PAGE);
   const statusLabel = host.connected ? t("shell.deviceOnline") : t("shell.deviceOffline");
@@ -745,9 +742,14 @@ const DeviceFolder = memo(function DeviceFolder({
               className={`size-3.5! text-muted-foreground transition-transform duration-150 ${open ? "rotate-90" : ""}`}
             />
             <Monitor />
-            <span>{host.name}</span>
+            <span className="min-w-0 truncate">{host.name}</span>
             {activeCount > 0 ? (
-              <span className="ml-auto flex items-center gap-1 text-xs text-live tabular-nums animate-in fade-in-0 zoom-in-75 animation-duration-200">
+              <span
+                className={cn(
+                  "ml-auto flex items-center gap-1 text-xs text-live tabular-nums transition-opacity duration-150 animate-in fade-in-0 zoom-in-75 animation-duration-200",
+                  host.connected && "group-hover/menu-item:opacity-0",
+                )}
+              >
                 <span className="size-1.5 animate-pulse rounded-full bg-live" />
                 {activeCount}
               </span>
@@ -755,24 +757,50 @@ const DeviceFolder = memo(function DeviceFolder({
               <span
                 aria-label={statusLabel}
                 title={statusLabel}
-                className={`ml-auto size-1.5 shrink-0 rounded-full ${host.connected ? "bg-ok" : "bg-muted-foreground/40"}`}
+                className={cn(
+                  "ml-auto size-1.5 shrink-0 rounded-full transition-opacity duration-150",
+                  host.connected ? "bg-ok group-hover/menu-item:opacity-0" : "bg-muted-foreground/40",
+                )}
               />
             )}
           </SidebarMenuButton>
         </CollapsibleTrigger>
 
+        {host.connected && (
+          <SidebarMenuAction
+            showOnHover
+            title={t("shell.newChatOnDevice")}
+            onClick={() => useUi.getState().startChat(null, undefined, host.nodeId)}
+          >
+            <Plus />
+            <span className="sr-only">{t("shell.newChatOnDevice")}</span>
+          </SidebarMenuAction>
+        )}
+
         <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
           <SidebarMenuSub className="mr-0 pr-0">
             {!filtering && host.connected && (
-              <SidebarMenuSubItem>
-                <SidebarMenuSubButton
-                  onClick={() => useNewProject.getState().show(host.nodeId)}
-                  className="text-muted-foreground"
-                >
-                  <FolderPlus />
-                  <span>{t("shell.newProjectOnDevice")}</span>
-                </SidebarMenuSubButton>
-              </SidebarMenuSubItem>
+              <>
+                <SidebarMenuSubItem>
+                  <SidebarMenuSubButton
+                    isActive={draftHere}
+                    onClick={() => useUi.getState().startChat(null, undefined, host.nodeId)}
+                    className="text-muted-foreground"
+                  >
+                    <Plus />
+                    <span>{t("shell.newChatOnDevice")}</span>
+                  </SidebarMenuSubButton>
+                </SidebarMenuSubItem>
+                <SidebarMenuSubItem>
+                  <SidebarMenuSubButton
+                    onClick={() => useNewProject.getState().show(host.nodeId)}
+                    className="text-muted-foreground"
+                  >
+                    <FolderPlus />
+                    <span>{t("shell.newProjectOnDevice")}</span>
+                  </SidebarMenuSubButton>
+                </SidebarMenuSubItem>
+              </>
             )}
             {projects.map((p) => (
               <ProjectFolder key={p.id} project={p} chats={byProject.get(p.id) ?? EMPTY} nested filtering={filtering} />

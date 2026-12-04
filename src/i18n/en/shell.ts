@@ -33,6 +33,7 @@ const shell: Translation<typeof fr> = {
   newProjectCreate: "Create project",
   newProjectAdd: "Add project",
   newProjectOnDevice: "New project on this device",
+  newChatOnDevice: "New chat on this device",
   browseUp: "Parent folder",
   browseHome: "Home folder",
   browseLabel: "Sub-folders",

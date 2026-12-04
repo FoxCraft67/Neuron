@@ -122,7 +122,7 @@ export function AppShell() {
     view.kind === "thread"
       ? `thread-${view.id}`
       : view.kind === "draft"
-        ? `draft-${view.projectId ?? ""}`
+        ? `draft-${view.projectId ?? view.device ?? ""}`
         : view.kind === "project"
           ? `project-${view.id}`
           : view.kind;
@@ -137,32 +137,39 @@ export function AppShell() {
     <TooltipProvider delayDuration={300}>
       <SidebarProvider style={providerStyle} className="h-svh min-h-0 overflow-hidden">
         <AppSidebar variant="inset" collapsible="icon" />
-        <SidebarInset className="min-w-0 overflow-hidden md:peer-data-[variant=inset]:mr-0">
+        <SidebarInset className="min-w-0 overflow-hidden">
           <SiteHeader />
-          <ScrollRootContext.Provider value={scrollRoot}>
-            <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-              <div
-                key={viewKey}
-                className={cn(
-                  "flex min-h-full min-w-0 flex-col *:flex-1",
-                  view.kind === "thread" ? "view-fade" : "view-enter",
-                )}
-              >
-                <Suspense fallback={null}>
-                  {view.kind === "home" && <MissionControl />}
-                  {view.kind === "draft" && (
-                    <DraftChat key={`draft-${view.projectId ?? ""}`} projectId={view.projectId} agent={view.agent} />
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <ScrollRootContext.Provider value={scrollRoot}>
+              <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+                <div
+                  key={viewKey}
+                  className={cn(
+                    "flex min-h-full min-w-0 flex-col *:flex-1",
+                    view.kind === "thread" ? "view-fade" : "view-enter",
                   )}
-                  {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
-                  {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
-                  {view.kind === "memory" && <MemoryView />}
-                  {view.kind === "settings" && <SettingsView section={view.section} />}
-                </Suspense>
+                >
+                  <Suspense fallback={null}>
+                    {view.kind === "home" && <MissionControl />}
+                    {view.kind === "draft" && (
+                      <DraftChat
+                        key={`draft-${view.projectId ?? view.device ?? ""}`}
+                        projectId={view.projectId}
+                        agent={view.agent}
+                        device={view.device}
+                      />
+                    )}
+                    {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
+                    {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
+                    {view.kind === "memory" && <MemoryView />}
+                    {view.kind === "settings" && <SettingsView section={view.section} />}
+                  </Suspense>
+                </div>
               </div>
-            </div>
-          </ScrollRootContext.Provider>
+            </ScrollRootContext.Provider>
+            <LiveDock />
+          </div>
         </SidebarInset>
-        <LiveDock />
       </SidebarProvider>
       <CommandPalette />
       <ShortcutsDialog />
