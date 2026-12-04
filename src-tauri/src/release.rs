@@ -108,6 +108,88 @@ pub async fn check_mobile(current: &str) -> AppResult<MobileUpdateInfo> {
     Ok(parse_mobile_release(&release, current))
 }
 
+/// Where the phone app downloads APKs from: assets of Neuron's own GitHub releases only.
+pub const MOBILE_APK_PREFIX: &str = "https://github.com/Kwinzz/Neuron/releases/download/";
+
+/// Progress of the APK download (`mobile-update://progress`).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MobileUpdateProgress {
+    #[ts(type = "number")]
+    pub received: u64,
+    /// Size announced by GitHub, if any.
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
+/// What `install_update` did on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MobileInstallOutcome {
+    /// APK handed to Android: it installs silently (the app closes) or shows its "Update" dialog.
+    Started,
+    /// Neuron may not install apps yet: the user has to allow it once ("Install unknown apps").
+    NeedsPermission,
+}
+
+/// A direct `.apk` asset of Neuron's GitHub releases (no other host, no path tricks).
+pub fn is_trusted_apk_url(url: &str) -> bool {
+    url.strip_prefix(MOBILE_APK_PREFIX)
+        .is_some_and(|rest| rest.ends_with(".apk") && !rest.contains("..") && !rest.contains(['?', '#', '\\']))
+}
+
+/// Streams `url` into `dest` (through a `.part` file, renamed at the end) and reports the progress about every 1 %.
+pub async fn download_apk(
+    url: &str,
+    dest: &std::path::Path,
+    mut on_progress: impl FnMut(MobileUpdateProgress),
+) -> AppResult<()> {
+    use tokio::io::AsyncWriteExt;
+
+    if !is_trusted_apk_url(url) {
+        return Err(AppError::Invalid(crate::tr!(
+            "adresse de mise à jour refusée : {url}",
+            "update address refused: {url}"
+        )));
+    }
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let http = http_client(None)?;
+    let mut response = http.get(url).send().await.map_err(network_error)?.error_for_status().map_err(network_error)?;
+    let total = response.content_length().filter(|n| *n > 0);
+    let step = total.map_or(512 * 1024, |t| (t / 100).max(64 * 1024));
+
+    let part = dest.with_extension("apk.part");
+    let mut file = tokio::fs::File::create(&part).await?;
+    let mut received = 0u64;
+    let mut reported = 0u64;
+    on_progress(MobileUpdateProgress { received, total });
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        file.write_all(&chunk).await?;
+        received += chunk.len() as u64;
+        if received - reported >= step {
+            reported = received;
+            on_progress(MobileUpdateProgress { received, total });
+        }
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    if total.is_some_and(|t| t != received) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(AppError::Other(crate::tr!(
+            "téléchargement incomplet, réessayez",
+            "incomplete download, try again"
+        )));
+    }
+    on_progress(MobileUpdateProgress { received, total });
+    tokio::fs::rename(&part, dest).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +266,19 @@ mod tests {
 
         let older = parse_mobile_release(&release, "0.2.16");
         assert!(!older.available);
+    }
+
+    #[test]
+    fn trusted_apk_urls() {
+        assert!(is_trusted_apk_url(
+            "https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/Neuron_0.3.0_android.apk"
+        ));
+        assert!(!is_trusted_apk_url("https://github.com/someone/Neuron/releases/download/v0.3.0/Neuron.apk"));
+        assert!(!is_trusted_apk_url("http://github.com/Kwinzz/Neuron/releases/download/v0.3.0/Neuron.apk"));
+        assert!(!is_trusted_apk_url("https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/setup.exe"));
+        assert!(!is_trusted_apk_url("https://github.com/Kwinzz/Neuron/releases/download/../../x/a.apk"));
+        assert!(!is_trusted_apk_url("https://github.com/Kwinzz/Neuron/releases/download/v1/a.exe?x=.apk"));
+        assert!(!is_trusted_apk_url("https://evil.example/https://github.com/Kwinzz/Neuron/releases/download/a.apk"));
     }
 
     #[test]

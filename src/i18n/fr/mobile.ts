@@ -59,7 +59,18 @@ const mobile = {
   updates: "Mises à jour",
   updateCheck: "Rechercher une mise à jour",
   updateAvailable: "Neuron {version} est disponible",
-  updateDownload: "Télécharger",
+  updateInstall: "Mettre à jour",
+  updateRetry: "Réessayer",
+  updateInBrowser: "Télécharger dans le navigateur",
+  updateDownloading: "Téléchargement de la mise à jour…",
+  updateDownloadingPct: "Téléchargement… {pct} %",
+  updateInstalling:
+    "Android installe la mise à jour : Neuron va se fermer (une notification permet de le rouvrir), ou Android vous demande de confirmer.",
+  updateInstallFailed: "Mise à jour impossible",
+  updatePermissionTitle: "Autoriser Neuron à installer ses mises à jour",
+  updatePermissionHint:
+    "À faire une seule fois : activez « Autoriser cette source » pour Neuron, puis revenez ici, la mise à jour reprend toute seule.",
+  updatePermissionAllow: "Ouvrir le réglage",
   updateUpToDate: "Vous avez la dernière version",
   updateDownloadFailed: "Impossible d'ouvrir le téléchargement",
 } satisfies Record<string, Message>;

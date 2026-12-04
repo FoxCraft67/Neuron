@@ -1,0 +1,17 @@
+[package]
+name = "tauri-plugin-apk-installer"
+version = "0.1.0"
+description = "Neuron for phones: downloads are installed in place (Android PackageInstaller self-update)"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+# Tauri plugin convention: `links` = crate name (lets tauri-build add the Android library to the app project).
+links = "tauri-plugin-apk-installer"
+workspace = "../../../src-tauri"
+
+[dependencies]
+tauri = "2.12"
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7", features = ["build"] }

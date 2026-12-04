@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the phone app's manifest (gen/android is generated, not versioned). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Installing the APK downloaded by the app itself (Settings › "Install unknown apps", granted once). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <!-- Result of the PackageInstaller session (confirmation needed, success, failure). -->
+        <receiver
+            android:name="dev.neuron.apkinstaller.InstallStatusReceiver"
+            android:exported="false" />
+        <!-- After an update (from the app or elsewhere): "Neuron updated, tap to open". -->
+        <receiver
+            android:name="dev.neuron.apkinstaller.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -57,7 +57,18 @@ const mobile: Translation<typeof fr> = {
   updates: "Updates",
   updateCheck: "Check for updates",
   updateAvailable: "Neuron {version} is available",
-  updateDownload: "Download",
+  updateInstall: "Update",
+  updateRetry: "Try again",
+  updateInBrowser: "Download in the browser",
+  updateDownloading: "Downloading the update…",
+  updateDownloadingPct: "Downloading… {pct}%",
+  updateInstalling:
+    "Android is installing the update: Neuron will close (a notification lets you reopen it), or Android asks you to confirm.",
+  updateInstallFailed: "Couldn't update",
+  updatePermissionTitle: "Allow Neuron to install its updates",
+  updatePermissionHint:
+    "Only once: turn on “Allow from this source” for Neuron, then come back here, the update resumes by itself.",
+  updatePermissionAllow: "Open the setting",
   updateUpToDate: "You have the latest version",
   updateDownloadFailed: "Couldn't open the download",
 };

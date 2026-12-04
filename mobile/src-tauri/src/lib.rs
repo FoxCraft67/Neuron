@@ -24,7 +24,8 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_apk_installer::init());
     #[cfg(mobile)]
     {
         builder = builder.plugin(tauri_plugin_barcode_scanner::init());
@@ -64,6 +65,9 @@ pub fn run() {
             commands::running_threads,
             commands::reconnect,
             commands::check_update,
+            commands::install_update,
+            commands::can_install_updates,
+            commands::open_install_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neuron");

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { Download, Loader2, RefreshCw } from "lucide-react";
+import { Download, ExternalLink, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
@@ -16,6 +16,8 @@ export function SettingsScreen() {
   const updateInfo = useMobileUpdate((s) => s.info);
   const checkingUpdate = useMobileUpdate((s) => s.checking);
   const updateError = useMobileUpdate((s) => s.error);
+  const phase = useMobileUpdate((s) => s.phase);
+  const progress = useMobileUpdate((s) => s.progress);
   const [name, setName] = useState("");
   const [version, setVersion] = useState("");
 
@@ -92,6 +94,47 @@ export function SettingsScreen() {
                 : t("mobile.updateUpToDate")}
             </p>
           )}
+          {phase === "downloading" && (
+            <div className="flex flex-col gap-1.5" aria-live="polite">
+              <div
+                role="progressbar"
+                aria-label={t("mobile.updateDownloading")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progress === null ? undefined : Math.round(progress * 100)}
+                className="h-1.5 overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className="h-full origin-left rounded-full bg-primary transition-transform duration-150"
+                  style={{ transform: `scaleX(${progress ?? 0})` }}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {progress === null
+                  ? t("mobile.updateDownloading")
+                  : t("mobile.updateDownloadingPct", { pct: Math.round(progress * 100) })}
+              </p>
+            </div>
+          )}
+          {phase === "installing" && (
+            <p className="text-xs text-muted-foreground" aria-live="polite">
+              {t("mobile.updateInstalling")}
+            </p>
+          )}
+          {phase === "needsPermission" && (
+            <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+              <p className="text-sm">{t("mobile.updatePermissionTitle")}</p>
+              <p className="text-xs text-muted-foreground">{t("mobile.updatePermissionHint")}</p>
+              <Button
+                type="button"
+                className="h-11 self-start"
+                onClick={() => void useMobileUpdate.getState().allowInstall()}
+              >
+                <ShieldCheck className="size-4" aria-hidden />
+                <span>{t("mobile.updatePermissionAllow")}</span>
+              </Button>
+            </div>
+          )}
           {updateError && (
             <p role="alert" className="text-xs text-destructive">
               {updateError}
@@ -112,10 +155,30 @@ export function SettingsScreen() {
               )}
               <span>{t("mobile.updateCheck")}</span>
             </Button>
-            {updateInfo?.available && updateInfo.apkUrl && (
-              <Button type="button" className="h-11" onClick={() => void useMobileUpdate.getState().download()}>
-                <Download className="size-4" aria-hidden />
-                <span>{t("mobile.updateDownload")}</span>
+            {updateInfo?.available && updateInfo.apkUrl && phase !== "needsPermission" && (
+              <Button
+                type="button"
+                className="h-11"
+                disabled={phase === "downloading"}
+                onClick={() => void useMobileUpdate.getState().install()}
+              >
+                {phase === "downloading" ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden />
+                ) : (
+                  <Download className="size-4" aria-hidden />
+                )}
+                <span>{phase === "installing" ? t("mobile.updateRetry") : t("mobile.updateInstall")}</span>
+              </Button>
+            )}
+            {updateInfo?.available && updateInfo.apkUrl && (updateError || phase === "installing") && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-11"
+                onClick={() => void useMobileUpdate.getState().openInBrowser()}
+              >
+                <ExternalLink className="size-4" aria-hidden />
+                <span>{t("mobile.updateInBrowser")}</span>
               </Button>
             )}
           </div>

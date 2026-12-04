@@ -3,13 +3,17 @@
 
 use neuron_lib::attachments::{self, Attachment};
 use neuron_lib::client::MobileShared;
-use neuron_lib::error::AppResult;
-use neuron_lib::release::{self, MobileUpdateInfo};
+use neuron_lib::error::{AppError, AppResult};
+use neuron_lib::release::{self, MobileInstallOutcome, MobileUpdateInfo};
 use neuron_lib::remote::client_api::{self as client, RemoteDevices, RemoteStatus};
 use neuron_lib::remote::node::NearbyDevice;
 use neuron_lib::remote::protocol::DeviceKind;
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_apk_installer::ApkInstallerExt;
+
+/// Progress of the APK download ([`release::MobileUpdateProgress`]).
+const UPDATE_PROGRESS_EVENT: &str = "mobile-update://progress";
 
 #[tauri::command]
 pub async fn remote_status(state: State<'_, MobileShared>) -> AppResult<RemoteStatus> {
@@ -151,4 +155,55 @@ pub async fn reconnect(state: State<'_, MobileShared>) -> AppResult<()> {
 pub async fn check_update(app: AppHandle) -> AppResult<MobileUpdateInfo> {
     let current = app.package_info().version.to_string();
     release::check_mobile(&current).await
+}
+
+/// Downloads the APK of a newer release and hands it to Android (installed in place, no file to open by hand).
+/// Nothing is downloaded while Neuron may not install apps: the screen first asks for that permission.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, apk_url: String) -> AppResult<MobileInstallOutcome> {
+    if !release::is_trusted_apk_url(&apk_url) {
+        return Err(AppError::Invalid(neuron_lib::tr!(
+            "adresse de mise à jour refusée : {apk_url}",
+            "update address refused: {apk_url}"
+        )));
+    }
+    if !can_install_updates(app.clone()).await? {
+        return Ok(MobileInstallOutcome::NeedsPermission);
+    }
+    let apk = app
+        .path()
+        .app_cache_dir()?
+        .join("update")
+        .join("Neuron.apk");
+    let progress = app.clone();
+    release::download_apk(&apk_url, &apk, move |p| {
+        let _ = progress.emit(UPDATE_PROGRESS_EVENT, p);
+    })
+    .await?;
+    let installer = app.clone();
+    tokio::task::spawn_blocking(move || installer.apk_installer().install(&apk))
+        .await?
+        .map_err(|e| {
+            AppError::Other(neuron_lib::tr!(
+                "installation impossible : {e}",
+                "could not install: {e}"
+            ))
+        })?;
+    Ok(MobileInstallOutcome::Started)
+}
+
+/// Whether Android lets Neuron install its updates ("Install unknown apps"); always false off Android.
+#[tauri::command]
+pub async fn can_install_updates(app: AppHandle) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || app.apk_installer().can_install())
+        .await?
+        .map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// Opens Android's "Install unknown apps" switch for Neuron.
+#[tauri::command]
+pub async fn open_install_settings(app: AppHandle) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || app.apk_installer().open_settings())
+        .await?
+        .map_err(|e| AppError::Other(e.to_string()))
 }

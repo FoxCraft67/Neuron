@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="neuron_update_channel">Updates</string>
+    <string name="neuron_update_done_title">Neuron %1$s installed</string>
+    <string name="neuron_update_done_text">Tap to open Neuron.</string>
+    <string name="neuron_update_failed">The update could not be installed.</string>
+    <string name="neuron_update_confirm_failed">Could not show the update confirmation.</string>
+</resources>

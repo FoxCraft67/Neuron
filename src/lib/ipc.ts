@@ -54,7 +54,9 @@ import type { RemoteEventPayload } from "@/bindings/RemoteEventPayload";
 import type { RemoteStatus } from "@/bindings/RemoteStatus";
 import type { WorkspaceGrant } from "@/bindings/WorkspaceGrant";
 import type { WorkspaceScope } from "@/bindings/WorkspaceScope";
+import type { MobileInstallOutcome } from "@/bindings/MobileInstallOutcome";
 import type { MobileUpdateInfo } from "@/bindings/MobileUpdateInfo";
+import type { MobileUpdateProgress } from "@/bindings/MobileUpdateProgress";
 import type { UpdateInfo } from "@/bindings/UpdateInfo";
 import type { UpdateProgress } from "@/bindings/UpdateProgress";
 import type { UpdateResult } from "@/bindings/UpdateResult";
@@ -635,6 +637,14 @@ export const updates = {
   takeResult: () => invoke<UpdateResult | null>("take_update_result"),
   /** Phone app: latest GitHub release and its Android APK. */
   checkUpdate: () => invoke<MobileUpdateInfo>("check_update"),
+  /** Phone app: downloads the APK and hands it to Android (`needsPermission`: nothing downloaded, ask first). */
+  installMobile: (apkUrl: string) => invoke<MobileInstallOutcome>("install_update", { apkUrl }),
+  /** Phone app: whether Android lets Neuron install its updates ("Install unknown apps"). */
+  canInstallMobile: () => invoke<boolean>("can_install_updates"),
+  /** Phone app: opens Android's "Install unknown apps" switch for Neuron. */
+  openInstallSettings: () => invoke<void>("open_install_settings"),
+  onMobileProgress: (handler: (progress: MobileUpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<MobileUpdateProgress>("mobile-update://progress", (e) => handler(e.payload)),
 } as const;
 
 /** Webview engine, its known bugs, and the previous run's crash (see src-tauri/src/webkit.rs, diagnostics.rs). */
