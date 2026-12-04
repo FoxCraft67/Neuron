@@ -29,9 +29,9 @@ interface DevicesState {
   scanNearby: () => Promise<NearbyDevice[]>;
   setEnabled: (enabled: boolean) => Promise<RemoteStatus>;
   setInternet: (enabled: boolean) => Promise<RemoteStatus>;
-  setTools: (enabled: boolean, scope: WorkspaceScope) => Promise<RemoteStatus>;
+  setTools: (enabled: boolean, scope: WorkspaceScope, allowShell?: boolean | null) => Promise<RemoteStatus>;
   setDeviceName: (name: string) => Promise<RemoteStatus>;
-  startPairing: () => Promise<PairingCode>;
+  startPairing: (level?: AccessLevel | null) => Promise<PairingCode>;
   cancelPairing: () => Promise<void>;
   pair: (nodeId: string, code: string) => Promise<string>;
   pairInvite: (invite: string) => Promise<string>;
@@ -126,8 +126,8 @@ export const useDevices = create<DevicesState>((set, get) => ({
     return next;
   },
 
-  setTools: async (enabled, scope) => {
-    const next = await remote.setTools(enabled, scope);
+  setTools: async (enabled, scope, allowShell = null) => {
+    const next = await remote.setTools(enabled, scope, allowShell);
     await get().load();
     return next;
   },
@@ -138,8 +138,8 @@ export const useDevices = create<DevicesState>((set, get) => ({
     return next;
   },
 
-  startPairing: async () => {
-    const code = await remote.startPairing();
+  startPairing: async (level = null) => {
+    const code = await remote.startPairing(level);
     await get().load();
     return code;
   },

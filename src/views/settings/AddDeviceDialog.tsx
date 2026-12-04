@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ChevronRight, Laptop, Loader2 } from "lucide-react";
+import { ChevronRight, Globe, HelpCircle, Laptop, Loader2, Wifi } from "lucide-react";
 import type { NearbyDevice } from "@/bindings/NearbyDevice";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,12 +12,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { ipcErrorMessage, isTauri } from "@/lib/ipc";
 import { useDevices } from "@/stores/devices";
 import { toast } from "@/stores/toast";
 
 const SCAN_INTERVAL_MS = 2500;
+const SCAN_HELP_DELAY_MS = 5000;
 
 interface AddDeviceDialogProps {
   open: boolean;
@@ -29,11 +31,13 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
   const devices = useDevices((s) => s.devices);
   const internet = useDevices((s) => s.status?.settings.internet ?? false);
 
+  const [tab, setTab] = useState<"local" | "remote">("local");
   const [selected, setSelected] = useState<NearbyDevice | null>(null);
   const [codeInput, setCodeInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [showScanHelp, setShowScanHelp] = useState(false);
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const [inviteInput, setInviteInput] = useState("");
   const [inviteSubmitting, setInviteSubmitting] = useState(false);
@@ -42,10 +46,12 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
 
   useEffect(() => {
     if (!open) {
+      setTab("local");
       setSelected(null);
       setCodeInput("");
       setPairError(null);
       setScanError(null);
+      setShowScanHelp(false);
       setSubmitting(false);
       setInviteInput("");
       setInviteError(null);
@@ -69,9 +75,13 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
 
     scan();
     const timer = window.setInterval(scan, SCAN_INTERVAL_MS);
+    const helpTimer = window.setTimeout(() => {
+      if (!cancelled) setShowScanHelp(true);
+    }, SCAN_HELP_DELAY_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.clearTimeout(helpTimer);
     };
   }, [open]);
 
@@ -168,58 +178,90 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
               <DialogDescription>{t("settings.devicesAddDialogDescription")}</DialogDescription>
             </DialogHeader>
 
-            <div className="flex min-w-0 flex-col gap-3">
-              {available.length === 0 ? (
-                <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
-                  <span>{t("settings.devicesScanning")}</span>
-                </div>
-              ) : (
-                <ul className="flex min-w-0 flex-col gap-1.5">
-                  {available.map((device) => (
-                    <li key={device.nodeId}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelected(device);
-                          setCodeInput("");
-                          setPairError(null);
-                        }}
-                        className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2.5 text-left transition-colors duration-150 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Laptop
+            <Tabs
+              value={tab}
+              onValueChange={(v) => {
+                if (v === "local" || v === "remote") setTab(v);
+              }}
+              className="flex min-w-0 flex-col gap-3"
+            >
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="local" className="gap-1.5 text-xs">
+                  <Wifi className="size-3.5 shrink-0" aria-hidden />
+                  <span>{t("settings.devicesAddTabLocal")}</span>
+                </TabsTrigger>
+                <TabsTrigger value="remote" className="gap-1.5 text-xs">
+                  <Globe className="size-3.5 shrink-0" aria-hidden />
+                  <span>{t("settings.devicesAddTabRemote")}</span>
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="local" className="mt-0 flex min-w-0 flex-col gap-3">
+                {available.length === 0 ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                      <span>{t("settings.devicesScanning")}</span>
+                    </div>
+                    {showScanHelp && (
+                      <div className="flex items-start gap-2 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+                        <HelpCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="font-medium text-foreground">
+                            {t("settings.devicesScanHelpTitle")}
+                          </span>
+                          <span>{t("settings.devicesScanHelpBody")}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <ul className="flex min-w-0 flex-col gap-1.5">
+                    {available.map((device) => (
+                      <li key={device.nodeId}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelected(device);
+                            setCodeInput("");
+                            setPairError(null);
+                          }}
+                          className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2.5 text-left transition-colors duration-150 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Laptop
+                              className="size-4 shrink-0 text-muted-foreground"
+                              aria-hidden
+                            />
+                            <span className="flex min-w-0 flex-col">
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {device.name}
+                              </span>
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                {device.nodeId.slice(0, 8)}
+                              </span>
+                            </span>
+                          </span>
+                          <ChevronRight
                             className="size-4 shrink-0 text-muted-foreground"
                             aria-hidden
                           />
-                          <span className="flex min-w-0 flex-col">
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {device.name}
-                            </span>
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {device.nodeId.slice(0, 8)}
-                            </span>
-                          </span>
-                        </span>
-                        <ChevronRight
-                          className="size-4 shrink-0 text-muted-foreground"
-                          aria-hidden
-                        />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
-              {scanError !== null && (
-                <p role="alert" className="text-xs text-destructive">
-                  {scanError}
-                </p>
-              )}
+                {scanError !== null && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {scanError}
+                  </p>
+                )}
 
-              <p className="text-xs text-muted-foreground">{t("settings.devicesAddHint")}</p>
+                <p className="text-xs text-muted-foreground">{t("settings.devicesAddHint")}</p>
+              </TabsContent>
 
-              <div className="flex min-w-0 flex-col gap-2 border-t pt-3">
+              <TabsContent value="remote" className="mt-0 flex min-w-0 flex-col gap-2.5">
                 <Label htmlFor="device-invite">{t("settings.devicesInviteTitle")}</Label>
                 <p className="text-xs text-muted-foreground">
                   {t("settings.devicesInviteDescription")}
@@ -274,8 +316,8 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
                     {inviteError}
                   </p>
                 )}
-              </div>
-            </div>
+              </TabsContent>
+            </Tabs>
 
             <DialogFooter>
               <Button
@@ -298,21 +340,18 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
             </DialogHeader>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="device-pairing-code" className="sr-only">
-                {t("settings.devicesEnterCode", { name: selected.name })}
-              </Label>
+              <Label htmlFor="device-pair-code">{t("settings.devicesEnterCode", { name: selected.name })}</Label>
               <Input
                 ref={codeInputRef}
-                id="device-pairing-code"
+                id="device-pair-code"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                autoFocus
                 placeholder="123 456"
                 value={codeInput}
                 disabled={submitting}
                 aria-invalid={pairError !== null}
                 onChange={(e) => handleCodeChange(e.target.value)}
-                className="h-11 text-center font-mono text-xl tracking-[0.25em] tabular-nums"
+                className="text-center font-mono text-2xl tracking-[0.3em] tabular-nums"
               />
               {pairError !== null && (
                 <p role="alert" className="text-xs text-destructive">
@@ -322,12 +361,7 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
             </div>
 
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={submitting}
-                onClick={handleBack}
-              >
+              <Button type="button" variant="outline" disabled={submitting} onClick={handleBack}>
                 {t("common.back")}
               </Button>
               <Button type="submit" disabled={!canSubmit}>

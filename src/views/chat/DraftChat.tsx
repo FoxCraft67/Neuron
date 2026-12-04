@@ -52,14 +52,17 @@ export function DraftChat({
   // The phone runs nothing itself: without a choice, a chat outside a project goes to a connected computer.
   const phoneHost = IS_PHONE_APP ? (hosts.find((h) => h.connected) ?? hosts[0])?.nodeId ?? null : null;
   const [pickedAiDevice, setPickedAiDevice] = useState<string | null | undefined>(undefined);
+  const [splitDevices, setSplitDevices] = useState(false);
   const workspaceDevice = projectId ? projectDevice : (pickedWorkspaceDevice ?? phoneHost);
-  // By default AI runs on the same device as the workspace; the user may pick another paired device.
-  const aiDevice = pickedAiDevice === undefined ? workspaceDevice : pickedAiDevice;
+  // By default AI runs on the same device as the workspace; split mode lets the user pick a separate AI host.
+  const aiDevice = splitDevices && pickedAiDevice !== undefined ? pickedAiDevice : workspaceDevice;
   const isCrossDevice = aiDevice !== workspaceDevice;
+  const canSplitDevices = hosts.length > 0 && (!IS_PHONE_APP || hosts.length > 1);
 
   // Reset manual AI override when switching projects.
   useEffect(() => {
     setPickedAiDevice(undefined);
+    setSplitDevices(false);
   }, [projectId]);
 
   const deviceNameOf = useCallback(
@@ -179,27 +182,76 @@ export function DraftChat({
 
   const remoteName = deviceNameOf(workspaceDevice);
 
+  const toggleSplit = useCallback(() => {
+    setSplitDevices((prev) => {
+      if (prev) {
+        setPickedAiDevice(undefined);
+        return false;
+      }
+      setPickedAiDevice(workspaceDevice);
+      return true;
+    });
+  }, [workspaceDevice]);
+
   const toolbar = useMemo(
     () => (
       <>
         <ChatSettingsBar value={settings} onChange={onSettings} device={aiDevice} />
         {projectId ? (
-          <DevicePicker labelMode="ai" value={aiDevice} onChange={setPickedAiDevice} />
+          <>
+            {splitDevices && (
+              <DevicePicker labelMode="ai" value={aiDevice} onChange={setPickedAiDevice} />
+            )}
+            {canSplitDevices && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={toggleSplit}
+                className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+              >
+                <ArrowRightLeft className="size-3 shrink-0" aria-hidden />
+                <span>{t(splitDevices ? "chat.mergeAiFiles" : "chat.splitAiFiles")}</span>
+              </Button>
+            )}
+          </>
         ) : (
           <>
-            <DevicePicker
-              labelMode="ai"
-              value={aiDevice}
-              onChange={(next) => setPickedAiDevice(next)}
-            />
-            <DevicePicker
-              labelMode="workspace"
-              value={workspaceDevice}
-              onChange={(next) => {
-                setPickedWorkspaceDevice(next);
-                if (pickedAiDevice === undefined) return;
-              }}
-            />
+            {splitDevices ? (
+              <>
+                <DevicePicker
+                  labelMode="ai"
+                  value={aiDevice}
+                  onChange={(next) => setPickedAiDevice(next)}
+                />
+                <DevicePicker
+                  labelMode="workspace"
+                  value={workspaceDevice}
+                  onChange={(next) => setPickedWorkspaceDevice(next)}
+                />
+              </>
+            ) : (
+              <DevicePicker
+                labelMode="run"
+                value={workspaceDevice}
+                onChange={(next) => {
+                  setPickedWorkspaceDevice(next);
+                  setPickedAiDevice(undefined);
+                }}
+              />
+            )}
+            {canSplitDevices && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={toggleSplit}
+                className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+              >
+                <ArrowRightLeft className="size-3 shrink-0" aria-hidden />
+                <span>{t(splitDevices ? "chat.mergeAiFiles" : "chat.splitAiFiles")}</span>
+              </Button>
+            )}
             {workspaceDevice ? (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -236,7 +288,7 @@ export function DraftChat({
         )}
       </>
     ),
-    [aiDevice, browse, cwd, onSettings, pickedAiDevice, projectId, remoteName, settings, workspaceDevice],
+    [aiDevice, browse, canSplitDevices, cwd, onSettings, projectId, remoteName, settings, splitDevices, toggleSplit, workspaceDevice],
   );
 
   return (

@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { ipcErrorMessage, isTauri } from "@/lib/ipc";
 import { useDevices } from "@/stores/devices";
@@ -106,10 +107,25 @@ export function DeviceHostsCard({ onAddDevice }: DeviceHostsCardProps) {
                         </span>
                       )}
                       {host.connected && capabilities[host.nodeId]?.workspaceTools && (
-                        <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground">
-                          <Wrench className="size-3 shrink-0" aria-hidden />
-                          <span>{t("settings.devicesHostToolsReady")}</span>
-                        </Badge>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Badge
+                              variant="outline"
+                              tabIndex={0}
+                              className="h-5 cursor-default gap-1 px-1.5 text-[11px] font-normal text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            >
+                              <Wrench className="size-3 shrink-0" aria-hidden />
+                              <span>{t("settings.devicesHostToolsReady")}</span>
+                            </Badge>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t(
+                              capabilities[host.nodeId]?.workspaceShell
+                                ? "settings.devicesHostToolsTooltipShell"
+                                : "settings.devicesHostToolsTooltipFiles",
+                            )}
+                          </TooltipContent>
+                        </Tooltip>
                       )}
                     </div>
                   </div>

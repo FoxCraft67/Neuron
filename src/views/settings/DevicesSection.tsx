@@ -7,7 +7,6 @@ import { ipcErrorMessage, isTauri } from "@/lib/ipc";
 import { useDevices } from "@/stores/devices";
 import { AddDeviceDialog } from "./AddDeviceDialog";
 import { DeviceAccessCard } from "./DeviceAccessCard";
-import { DeviceClientsCard } from "./DeviceClientsCard";
 import { DeviceGrantsCard } from "./DeviceGrantsCard";
 import { DeviceHostsCard } from "./DeviceHostsCard";
 import { DevicePairingCard } from "./DevicePairingCard";
@@ -57,16 +56,13 @@ export function DevicesSection() {
     return <SettingsSkeleton />;
   }
 
-  const enabled = status?.settings.enabled ?? false;
-
   return (
     <>
       <div className="flex flex-col gap-4">
         <DeviceAccessCard />
-        {enabled && <DevicePairingCard />}
-        <DeviceClientsCard />
-        <DeviceGrantsCard />
         <DeviceHostsCard onAddDevice={() => setAddOpen(true)} />
+        <DevicePairingCard />
+        <DeviceGrantsCard />
       </div>
 
       <AddDeviceDialog open={addOpen} onOpenChange={setAddOpen} />

@@ -1,15 +1,8 @@
 import { useState } from "react";
-import { Laptop, ShieldCheck, Smartphone } from "lucide-react";
+import { Laptop, Smartphone } from "lucide-react";
 import type { AccessLevel } from "@/bindings/AccessLevel";
 import type { RemoteClient } from "@/bindings/RemoteClient";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -27,7 +20,7 @@ import { DeviceStatusBadge } from "./DeviceStatusBadge";
 
 const EMPTY_CLIENTS: readonly RemoteClient[] = [];
 
-const ACCESS_LEVELS: readonly {
+export const ACCESS_LEVELS: readonly {
   value: AccessLevel;
   label: MessageKey;
   description: MessageKey;
@@ -49,16 +42,17 @@ const ACCESS_LEVELS: readonly {
   },
 ];
 
-const LEVEL_LABEL: Record<AccessLevel, MessageKey> = {
+export const LEVEL_LABEL: Record<AccessLevel, MessageKey> = {
   read: "settings.devicesLevelRead",
   chat: "settings.devicesLevelChat",
   full: "settings.devicesLevelFull",
 };
 
-function isAccessLevel(value: string): value is AccessLevel {
+export function isAccessLevel(value: string): value is AccessLevel {
   return value === "read" || value === "chat" || value === "full";
 }
 
+/** Authorized devices controlling this computer (embedded in the « Share this device » block). */
 export function DeviceClientsCard() {
   const devices = useDevices((s) => s.devices);
   const clients = devices?.clients ?? EMPTY_CLIENTS;
@@ -101,88 +95,81 @@ export function DeviceClientsCard() {
 
   return (
     <>
-      <Card size="sm" className="min-w-0">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <ShieldCheck className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span>{t("settings.devicesClientsTitle")}</span>
-          </CardTitle>
-          <CardDescription className="text-xs">
-            {t("settings.devicesClientsDescription")}
-          </CardDescription>
-        </CardHeader>
+      <div className="flex min-w-0 flex-col gap-2.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h4 className="text-sm font-medium text-foreground">{t("settings.devicesClientsTitle")}</h4>
+          <p className="text-xs text-muted-foreground">{t("settings.devicesClientsDescription")}</p>
+        </div>
 
-        <CardContent>
-          {clients.length === 0 ? (
-            <CardEmpty icon={Laptop}>{t("settings.devicesClientsEmpty")}</CardEmpty>
-          ) : (
-            <ul className="flex min-w-0 flex-col gap-2.5">
-              {clients.map((client) => (
-                <li
-                  key={client.nodeId}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    {client.kind === "phone" ? (
-                      <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    ) : (
-                      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    )}
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-sm font-medium text-foreground">
-                        {client.name}
-                      </span>
-                      <DeviceStatusBadge connected={client.connected} lastSeen={client.lastSeen} />
-                    </div>
+        {clients.length === 0 ? (
+          <CardEmpty icon={Laptop}>{t("settings.devicesClientsEmpty")}</CardEmpty>
+        ) : (
+          <ul className="flex min-w-0 flex-col gap-2">
+            {clients.map((client) => (
+              <li
+                key={client.nodeId}
+                className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {client.kind === "phone" ? (
+                    <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  ) : (
+                    <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {client.name}
+                    </span>
+                    <DeviceStatusBadge connected={client.connected} lastSeen={client.lastSeen} />
                   </div>
+                </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Select
-                      value={client.level}
-                      disabled={!tauri || updatingId === client.nodeId}
-                      onValueChange={(value) => void handleLevelChange(client, value)}
-                    >
-                      <SelectTrigger
-                        size="sm"
-                        className="min-w-28"
-                        aria-label={t("settings.devicesLevelAria", { name: client.name })}
-                      >
-                        <SelectValue>{t(LEVEL_LABEL[client.level])}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent align="end" className="w-64">
-                        {ACCESS_LEVELS.map((option) => (
-                          <SelectItem key={option.value} value={option.value} className="py-1.5">
-                            <div className="flex flex-col text-left">
-                              <span className="font-medium">{t(option.label)}</span>
-                              <span className="text-xs text-muted-foreground">
-                                {t(option.description)}
-                              </span>
-                            </div>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
+                <div className="flex shrink-0 items-center gap-2">
+                  <Select
+                    value={client.level}
+                    disabled={!tauri || updatingId === client.nodeId}
+                    onValueChange={(value) => void handleLevelChange(client, value)}
+                  >
+                    <SelectTrigger
                       size="sm"
-                      disabled={!tauri}
-                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      onClick={() => {
-                        setRevokeError(null);
-                        setRevokeTarget(client);
-                      }}
+                      className="min-w-28"
+                      aria-label={t("settings.devicesLevelAria", { name: client.name })}
                     >
-                      {t("common.remove")}
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+                      <SelectValue>{t(LEVEL_LABEL[client.level])}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent align="end" className="w-64">
+                      {ACCESS_LEVELS.map((option) => (
+                        <SelectItem key={option.value} value={option.value} className="py-1.5">
+                          <div className="flex flex-col text-left">
+                            <span className="font-medium">{t(option.label)}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {t(option.description)}
+                            </span>
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!tauri}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => {
+                      setRevokeError(null);
+                      setRevokeTarget(client);
+                    }}
+                  >
+                    {t("common.remove")}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       <DeviceConfirmDialog
         open={revokeTarget !== null}

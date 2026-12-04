@@ -31,7 +31,7 @@ const mobile: Translation<typeof fr> = {
   forgetConfirm: "Stop controlling {name} from this phone?",
   addComputer: "Add a computer",
   addComputerHint:
-    "On the computer: Settings → Devices → Add a device (or `neuron remote pair` on a server), then scan the QR code.",
+    "On the computer: Settings → Devices → Share this device → Show code / QR code (or `neuron remote code` on a server), then scan the QR code.",
   scan: "Scan the QR code",
   scanUnavailable: "The scanner is only available on the phone: paste the invitation.",
   scanFailed: "Scan failed",

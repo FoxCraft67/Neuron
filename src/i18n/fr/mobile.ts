@@ -32,7 +32,7 @@ const mobile = {
   forgetConfirm: "Ne plus piloter {name} depuis ce téléphone ?",
   addComputer: "Ajouter un ordinateur",
   addComputerHint:
-    "Sur l'ordinateur : Paramètres → Appareils → Ajouter un appareil (ou `neuron remote pair` sur un serveur), puis scannez le QR code.",
+    "Sur l'ordinateur : Paramètres → Appareils → Partager cet appareil → Afficher un code / QR code (ou `neuron remote code` sur un serveur), puis scanne le QR code.",
   scan: "Scanner le QR code",
   scanUnavailable: "Le scanner n'est disponible que sur le téléphone : collez l'invitation.",
   scanFailed: "Scan impossible",
