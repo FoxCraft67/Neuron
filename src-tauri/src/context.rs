@@ -381,6 +381,7 @@ pub fn neuron_intro(
     project: Option<&Path>,
     remote_workspace: Option<&crate::db::threads::WorkspaceTarget>,
     inter_chat: crate::app_settings::InterChatMode,
+    allows_chats_send: bool,
 ) -> String {
     let mut md = crate::tr!(
         "# Neuron\n\
@@ -445,14 +446,13 @@ pub fn neuron_intro(
              (actions list, read, search): useful to pick up work done elsewhere. With `device` (action devices \
              for the list), it acts on the chats of a paired device (another PC, a server)."
         ));
-        if inter_chat == crate::app_settings::InterChatMode::Send {
+        if allows_chats_send {
             md.push_str(&crate::tr!(
-                " Avec `neuron_chats_send` (actions send, start, wait), tu peux envoyer un message à un autre chat, \
-                 en démarrer un et attendre sa réponse ; l'utilisateur approuve chaque envoi ; ne l'utilise que \
-                 quand l'utilisateur demande de déléguer ou que cela aide clairement.\n",
-                " With `neuron_chats_send` (actions send, start, wait), you can message another chat, start one \
-                 and wait for its answer; the user approves each send; use it only when the user asks for delegation \
-                 or it clearly helps.\n"
+                " Avec `neuron_chats_send` (actions send, start, wait, stop), tu peux envoyer un message à un autre chat, \
+                 en démarrer un, attendre sa réponse ou l'arrêter ; ne l'utilise que quand l'utilisateur demande de \
+                 déléguer ou que cela aide clairement.\n",
+                " With `neuron_chats_send` (actions send, start, wait, stop), you can message another chat, start one, \
+                 wait for its answer or stop it; use it only when the user asks for delegation or it clearly helps.\n"
             ));
         } else {
             md.push_str(&crate::tr!(" Lecture seule.\n", " Read only.\n"));
@@ -488,17 +488,18 @@ pub fn neuron_intro(
             "\n## Espace de travail distant (appareil cible : {device})\n\
              Ce chat utilise l'IA sur cet appareil pour travailler sur **un autre appareil** : **{device}** \
              ({os_note}), dans le dossier `{cwd}`.\n\
-             Utilise **exclusivement** les outils MCP `remote_read`, `remote_write`, `remote_edit`, `remote_search` \
-             et `remote_run` pour lire/modifier des fichiers et lancer des commandes sur **{device}**. N'utilise \
-             **jamais** d'outils locaux de fichiers ou de terminal : le dossier local de ce processus est vide.\n\
+             Utilise **exclusivement** les outils MCP `remote_read`, `remote_write`, `remote_edit`, `remote_search`, \
+             `remote_git` et `remote_run` pour lire/modifier des fichiers, consulter git et lancer des commandes sur \
+             **{device}**. N'utilise **jamais** d'outils locaux de fichiers ou de terminal : le dossier local de ce \
+             processus est vide.\n\
              Les chemins relatifs sont résolus depuis `{cwd}` sur **{device}**. Pour mettre à jour `{CONTEXT_REL}` \
              sur le projet distant, utilise `remote_read` / `remote_edit` / `remote_write`.\n",
             "\n## Remote workspace (target device: {device})\n\
              This chat uses the AI on this device to work on **another device**: **{device}** \
              ({os_note}), in folder `{cwd}`.\n\
-             Use **exclusively** the MCP tools `remote_read`, `remote_write`, `remote_edit`, `remote_search` \
-             and `remote_run` to read/edit files and run commands on **{device}**. **Never** use local file or \
-             shell tools: this process's local directory is an empty scratch folder.\n\
+             Use **exclusively** the MCP tools `remote_read`, `remote_write`, `remote_edit`, `remote_search`, \
+             `remote_git` and `remote_run` to read/edit files, inspect git and run commands on **{device}**. \
+             **Never** use local file or shell tools: this process's local directory is an empty scratch folder.\n\
              Relative paths resolve from `{cwd}` on **{device}**. To update `{CONTEXT_REL}` on the remote project, \
              use `remote_read` / `remote_edit` / `remote_write`.\n"
         ));
@@ -565,17 +566,23 @@ mod tests {
     #[test]
     fn neuron_intro_mentions_chats_per_mode() {
         use crate::app_settings::InterChatMode;
-        let read = neuron_intro(None, None, None, InterChatMode::Read);
+        let read = neuron_intro(None, None, None, InterChatMode::Read, false);
         assert!(read.contains("neuron_chats"));
         assert!(read.contains("Lecture seule"));
         assert!(!read.contains("neuron_chats_send"));
 
-        let send = neuron_intro(None, None, None, InterChatMode::Send);
+        // Send mode without agent permission (e.g. Codex/Antigravity when auto_send_cli is false).
+        let send_gated = neuron_intro(None, None, None, InterChatMode::Send, false);
+        assert!(send_gated.contains("neuron_chats"));
+        assert!(send_gated.contains("Lecture seule"));
+        assert!(!send_gated.contains("neuron_chats_send"));
+
+        let send = neuron_intro(None, None, None, InterChatMode::Send, true);
         assert!(send.contains("neuron_chats"));
         assert!(send.contains("neuron_chats_send"));
         assert!(!send.contains("Lecture seule"));
 
-        let off = neuron_intro(None, None, None, InterChatMode::Off);
+        let off = neuron_intro(None, None, None, InterChatMode::Off, false);
         assert!(!off.contains("neuron_chats"));
     }
 

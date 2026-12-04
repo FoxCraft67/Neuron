@@ -51,8 +51,12 @@ impl MemoryCategory {
         }
     }
 
+    pub fn try_from_db(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_db() == s)
+    }
+
     pub fn from_db(s: &str) -> Self {
-        Self::ALL.into_iter().find(|c| c.as_db() == s).unwrap_or(MemoryCategory::Other)
+        Self::try_from_db(s).unwrap_or(MemoryCategory::Other)
     }
 
     /// Heading used in `memory.md`.
@@ -263,10 +267,14 @@ pub fn export(conn: &Connection, path: &Path) -> AppResult<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // Write then rename: an editor or the other process never reads a half-written file.
-        let tmp = path.with_extension("md.tmp");
+        // Write to a process+UUID-unique temp file then rename so concurrent app/MCP exports never collide on Windows.
+        let tmp_name = format!("memory.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
+        let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
         std::fs::write(&tmp, &content)?;
-        std::fs::rename(&tmp, path)?;
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
     }
     settings::set(conn, FILE_HASH_KEY, &serde_json::Value::String(fnv1a(content.as_bytes())))?;
     Ok(())
@@ -333,11 +341,6 @@ pub fn context_section(items: &[Memory]) -> Option<(String, ContextSource)> {
             "\n[… truncated — use neuron_memory (action search) for the rest]\n"
         ));
     }
-    md.push_str(
-        "\nCette mémoire est aussi accessible via l'outil MCP `neuron_memory` \
-         (n'enregistre que des préférences durables, quand l'utilisateur le demande ou \
-         l'exprime clairement).\n",
-    );
     let source = ContextSource {
         kind: ContextSourceKind::Memory,
         label: crate::tr!("Mémoire globale", "Global memory"),

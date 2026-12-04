@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::{AppError, AppResult};
-use crate::remote::workspace::{SearchMode, WorkspaceOp};
+use crate::remote::workspace::{GitOp, SearchMode, WorkspaceOp};
 
 /// MCP server name seen by agents (tools appear as `mcp__neuron_remote__…` in Claude Code).
 pub const SERVER_NAME: &str = "neuron_remote";
@@ -20,11 +20,12 @@ pub const TOOL_READ: &str = "remote_read";
 pub const TOOL_WRITE: &str = "remote_write";
 pub const TOOL_EDIT: &str = "remote_edit";
 pub const TOOL_SEARCH: &str = "remote_search";
+pub const TOOL_GIT: &str = "remote_git";
 pub const TOOL_RUN: &str = "remote_run";
 
-pub const READ_ONLY_TOOLS: [&str; 2] = [TOOL_READ, TOOL_SEARCH];
+pub const READ_ONLY_TOOLS: [&str; 3] = [TOOL_READ, TOOL_SEARCH, TOOL_GIT];
 pub const EDIT_TOOLS: [&str; 2] = [TOOL_WRITE, TOOL_EDIT];
-pub const ALL_TOOLS: [&str; 5] = [TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_SEARCH, TOOL_RUN];
+pub const ALL_TOOLS: [&str; 6] = [TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_SEARCH, TOOL_GIT, TOOL_RUN];
 
 const FLAG: &str = "--mcp-remote";
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
@@ -68,18 +69,76 @@ pub fn entry_from_args() -> Option<i32> {
         .with_env_filter(tracing_subscriber::EnvFilter::new("warn,neuron_lib=info"))
         .try_init();
 
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+    let data_dir = PathBuf::from(data_dir);
+    // Match the app's language so error messages and server info use the user's locale.
+    let db_path = data_dir.join("neuron.db");
+    if db_path.is_file()
+        && let Ok(conn) = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        && let Ok(Some(lang)) = crate::app_settings::load(&conn).map(|s| s.language)
+    {
+        crate::i18n::set(lang);
+    }
+
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build() else {
         eprintln!("failed to start async runtime");
         return Some(1);
     };
-    let data_dir = PathBuf::from(data_dir);
-    match serve(&rt, &data_dir, &thread_id, std::io::stdin().lock(), std::io::stdout().lock()) {
+    match rt.block_on(serve_stdio_concurrent(data_dir, thread_id)) {
         Ok(()) => Some(0),
         Err(err) => {
             tracing::error!(%err, "mcp remote server failed");
             Some(1)
         }
     }
+}
+
+/// Concurrent stdio JSON-RPC loop: `tools/call` runs in parallel Tokio tasks with serialized stdout writes.
+async fn serve_stdio_concurrent(data_dir: PathBuf, thread_id: String) -> AppResult<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(resp) = rx.recv().await {
+            let mut bytes = serde_json::to_vec(&resp).unwrap_or_default();
+            bytes.push(b'\n');
+            if stdout.write_all(&bytes).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut tasks = tokio::task::JoinSet::new();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let message = match serde_json::from_str::<Value>(&line) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = tx.send(error_response(Value::Null, -32700, &format!("parse error: {err}")));
+                continue;
+            }
+        };
+        let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+        if method == "tools/call" {
+            let Some(id) = message.get("id").cloned() else { continue };
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let dir = data_dir.clone();
+            let tid = thread_id.clone();
+            let tx = tx.clone();
+            tasks.spawn(async move {
+                let result = call_tool_async(&dir, &tid, &params).await;
+                let _ = tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+            });
+        } else if let Some(resp) = handle_sync(&message) {
+            let _ = tx.send(resp);
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
 }
 
 /// Serve JSON-RPC 2.0 requests line-by-line until stdin closes.
@@ -115,7 +174,7 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-pub fn handle(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, message: &Value) -> Option<Value> {
+fn handle_sync(message: &Value) -> Option<Value> {
     let id = message.get("id").cloned()?;
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -129,14 +188,13 @@ pub fn handle(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, me
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "instructions": crate::i18n::pick(
-                "Outils de fichiers, recherche et terminal exécutés sur l'appareil cible de ce chat.",
-                "File, search and shell tools executed on this chat's target device.",
+                "Outils de fichiers, recherche, git et terminal exécutés sur l'appareil cible de ce chat.",
+                "File, search, git and shell tools executed on this chat's target device.",
             ),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => Ok(call_tool(rt, data_dir, thread_id, &params)),
-        _ => Err((-32601, format!("unknown method: {method}"))),
+        _ => Err((-32601, crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
     };
     Some(match result {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -144,76 +202,106 @@ pub fn handle(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, me
     })
 }
 
+pub fn handle(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, message: &Value) -> Option<Value> {
+    let id = message.get("id").cloned()?;
+    let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+    if method == "tools/call" {
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let result = rt.block_on(call_tool_async(data_dir, thread_id, &params));
+        return Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+    handle_sync(message)
+}
+
 pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_READ,
-            "description": "Read a UTF-8 file (with line numbers) or list a directory on the target device. Paths are relative to the workspace root unless absolute.",
+            "description": "Read a UTF-8 file (numbered lines), batch `paths`, or list a directory on the target device.",
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File or directory path (default '.')." },
-                    "offset": { "type": "integer", "description": "1-based starting line number (files only)." },
-                    "limit": { "type": "integer", "description": "Max lines to read (default 400, max 2000)." }
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Optional batch of paths (max 20)." },
+                    "offset": { "type": "integer", "description": "1-based starting line." },
+                    "limit": { "type": "integer", "description": "Max lines (default 400, max 2000)." }
                 },
-                "required": ["path"]
+                "required": []
             }
         },
         {
             "name": TOOL_WRITE,
-            "description": "Create or overwrite a text file on the target device (creates parent directories if needed).",
+            "description": "Create or overwrite a text file on the target device.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Target file path." },
-                    "content": { "type": "string", "description": "Complete file contents." }
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
                 },
                 "required": ["path", "content"]
             }
         },
         {
             "name": TOOL_EDIT,
-            "description": "Edit a text file on the target device by replacing an exact snippet `old_text` with `new_text`.",
+            "description": "Replace exact `old_text` with `new_text` in a file on the target device.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Target file path." },
-                    "old_text": { "type": "string", "description": "Exact existing text to replace." },
-                    "new_text": { "type": "string", "description": "Replacement text." },
-                    "replace_all": { "type": "boolean", "description": "Replace every occurrence (default false)." }
+                    "path": { "type": "string" },
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
+                    "replace_all": { "type": "boolean" }
                 },
                 "required": ["path", "old_text", "new_text"]
             }
         },
         {
             "name": TOOL_SEARCH,
-            "description": "Search files on the target device (respects .gitignore). mode='glob' matches paths (*, **, ?); mode='grep' searches text inside files.",
+            "description": "Search files on the target device (respects .gitignore). mode: glob or grep (optional regex, file_glob, include_hidden).",
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "mode": { "type": "string", "enum": ["glob", "grep"] },
-                    "pattern": { "type": "string", "description": "Glob pattern or text substring." },
-                    "path": { "type": "string", "description": "Optional subfolder (default '.')." },
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
                     "case_insensitive": { "type": "boolean" },
-                    "max_results": { "type": "integer", "description": "Max results (default 100, max 200)." }
+                    "regex": { "type": "boolean" },
+                    "include_hidden": { "type": "boolean" },
+                    "file_glob": { "type": "string" },
+                    "max_results": { "type": "integer" }
                 },
                 "required": ["mode", "pattern"]
             }
         },
         {
+            "name": TOOL_GIT,
+            "description": "Read-only git on the target device (works in Plan mode). op: status, diff (optional staged, path), log (optional limit, path), branch.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": { "type": "string", "enum": ["status", "diff", "log", "branch"] },
+                    "path": { "type": "string" },
+                    "staged": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["op"]
+            }
+        },
+        {
             "name": TOOL_RUN,
-            "description": "Run a shell command on the target device (PowerShell on Windows, sh on Unix) inside the workspace.",
+            "description": "Run a shell command on the target device (PowerShell on Windows, sh on Unix).",
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Shell command to execute." },
-                    "cwd": { "type": "string", "description": "Optional working subfolder (default '.')." },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 60, max 300)." }
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "timeout_secs": { "type": "integer" }
                 },
                 "required": ["command"]
             }
@@ -227,7 +315,7 @@ pub fn parse_tool_op(name: &str, args: &Value) -> AppResult<(WorkspaceOp, Durati
         args.get(key)
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| AppError::Invalid(format!("missing string argument: {key}")))
+            .ok_or_else(|| AppError::Invalid(crate::tr!("argument manquant : {key}", "missing string argument: {key}")))
     };
     let opt_str = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
     let opt_usize = |key: &str| args.get(key).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
@@ -235,14 +323,25 @@ pub fn parse_tool_op(name: &str, args: &Value) -> AppResult<(WorkspaceOp, Durati
     let opt_bool = |key: &str| args.get(key).and_then(Value::as_bool);
 
     match name {
-        TOOL_READ => Ok((
-            WorkspaceOp::Read {
-                path: opt_str("path").unwrap_or_else(|| ".".into()),
-                offset: opt_usize("offset"),
-                limit: opt_usize("limit"),
-            },
-            Duration::from_secs(90),
-        )),
+        TOOL_READ => {
+            let paths = args.get("paths").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+            Ok((
+                WorkspaceOp::Read {
+                    path: opt_str("path").unwrap_or_else(|| ".".into()),
+                    paths,
+                    offset: opt_usize("offset"),
+                    limit: opt_usize("limit"),
+                },
+                Duration::from_secs(90),
+            ))
+        }
         TOOL_WRITE => {
             Ok((WorkspaceOp::Write { path: req_str("path")?, content: req_str("content")? }, Duration::from_secs(90)))
         }
@@ -259,7 +358,12 @@ pub fn parse_tool_op(name: &str, args: &Value) -> AppResult<(WorkspaceOp, Durati
             let mode = match req_str("mode")?.as_str() {
                 "glob" => SearchMode::Glob,
                 "grep" => SearchMode::Grep,
-                other => return Err(AppError::Invalid(format!("invalid search mode: {other}"))),
+                other => {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "mode de recherche invalide : {other}",
+                        "invalid search mode: {other}"
+                    )));
+                }
             };
             Ok((
                 WorkspaceOp::Search {
@@ -268,20 +372,47 @@ pub fn parse_tool_op(name: &str, args: &Value) -> AppResult<(WorkspaceOp, Durati
                     path: opt_str("path"),
                     case_insensitive: opt_bool("case_insensitive"),
                     max_results: opt_usize("max_results"),
+                    regex: opt_bool("regex"),
+                    include_hidden: opt_bool("include_hidden"),
+                    file_glob: opt_str("file_glob"),
                 },
                 Duration::from_secs(90),
             ))
         }
+        TOOL_GIT => {
+            let git_op = match req_str("op")?.as_str() {
+                "status" => GitOp::Status,
+                "diff" => GitOp::Diff,
+                "log" => GitOp::Log,
+                "branch" => GitOp::Branch,
+                other => {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "opération git invalide : {other}",
+                        "invalid git op: {other}"
+                    )));
+                }
+            };
+            Ok((
+                WorkspaceOp::Git {
+                    git_op,
+                    path: opt_str("path"),
+                    staged: opt_bool("staged"),
+                    limit: opt_usize("limit"),
+                },
+                Duration::from_secs(45),
+            ))
+        }
         TOOL_RUN => {
             let timeout_secs = opt_u64("timeout_secs");
-            let wait = Duration::from_secs(timeout_secs.unwrap_or(60).clamp(1, 300) + 15);
+            // Stay above iroh's `timeout_secs + 15` so the remote timeout result propagates cleanly.
+            let wait = Duration::from_secs(timeout_secs.unwrap_or(60).clamp(1, 300) + 35);
             Ok((WorkspaceOp::Run { command: req_str("command")?, cwd: opt_str("cwd"), timeout_secs }, wait))
         }
-        other => Err(AppError::Invalid(format!("unknown tool: {other}"))),
+        other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
     }
 }
 
-fn call_tool(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, params: &Value) -> Value {
+async fn call_tool_async(data_dir: &Path, thread_id: &str, params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let (op, timeout) = match parse_tool_op(name, &args) {
@@ -290,7 +421,7 @@ fn call_tool(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, par
     };
     let payload = json!({ "threadId": thread_id, "op": op });
     let token = std::env::var(crate::control::MCP_TOKEN_ENV).ok().filter(|s| !s.is_empty());
-    match rt.block_on(crate::control::request_with_token(data_dir, "remote_workspace_op", payload, token, timeout)) {
+    match crate::control::request_with_token(data_dir, "remote_workspace_op", payload, token, timeout).await {
         Ok(val) => {
             let text = val.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
             let is_error = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
@@ -321,11 +452,21 @@ mod tests {
     #[test]
     fn parses_tool_operations() {
         let (op, _) = parse_tool_op(TOOL_READ, &json!({ "path": "src/main.rs", "offset": 5, "limit": 20 })).unwrap();
-        assert!(matches!(op, WorkspaceOp::Read { path, offset: Some(5), limit: Some(20) } if path == "src/main.rs"));
+        assert!(matches!(
+            op,
+            WorkspaceOp::Read { path, paths: None, offset: Some(5), limit: Some(20) } if path == "src/main.rs"
+        ));
+
+        let (op, _) = parse_tool_op(TOOL_READ, &json!({ "paths": ["a.rs", "b.rs"] })).unwrap();
+        assert!(matches!(op, WorkspaceOp::Read { paths: Some(p), .. } if p == ["a.rs", "b.rs"]));
+
+        let (op, _) = parse_tool_op(TOOL_GIT, &json!({ "op": "diff", "staged": true, "path": "src" })).unwrap();
+        assert!(matches!(op, WorkspaceOp::Git { git_op: GitOp::Diff, staged: Some(true), .. }));
+        assert!(parse_tool_op(TOOL_GIT, &json!({ "op": "push" })).is_err());
 
         let (op, wait) = parse_tool_op(TOOL_RUN, &json!({ "command": "cargo test", "timeout_secs": 120 })).unwrap();
         assert!(matches!(op, WorkspaceOp::Run { command, timeout_secs: Some(120), .. } if command == "cargo test"));
-        assert_eq!(wait, Duration::from_secs(135));
+        assert_eq!(wait, Duration::from_secs(155));
 
         assert!(parse_tool_op(TOOL_SEARCH, &json!({ "mode": "nope", "pattern": "x" })).is_err());
         assert!(parse_tool_op("unknown_tool", &json!({})).is_err());

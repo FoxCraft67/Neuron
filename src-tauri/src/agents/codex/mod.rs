@@ -33,6 +33,29 @@ impl Default for CodexAdapter {
     }
 }
 
+/// Encodes `s` as a valid TOML string: literal (`'…'`) when safe (keeps Windows backslashes readable),
+/// basic (`"…"`) with full escaping when `s` contains apostrophes or control characters.
+fn toml_str(s: &str) -> String {
+    if !s.contains('\'') && !s.chars().any(|c| (c as u32) < 0x20 || c == '\x7f') {
+        return format!("'{s}'");
+    }
+    let mut out = String::with_capacity(s.len() + 4);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Arguments for one turn.
 pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents::UserTurn) -> Vec<String> {
     let mut args: Vec<String> = ["exec", "--json", "--skip-git-repo-check"].iter().map(|s| s.to_string()).collect();
@@ -52,14 +75,12 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
     if let Some(effort) = spec.effort.as_deref().filter(|e| EFFORT_LEVELS.contains(e)) {
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
     }
-    let lit = |s: &str| format!("'{}'", s.replace('\'', ""));
     if let Some(mcp) = &spec.mcp {
         use crate::memory::mcp::SERVER_NAME;
-        // TOML literal strings ('…'): Windows paths keep their backslashes.
-        let list = mcp.args.iter().map(|a| lit(a)).collect::<Vec<_>>().join(",");
+        let list = mcp.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(",");
         args.extend([
             "-c".into(),
-            format!("mcp_servers.{SERVER_NAME}.command={}", lit(&mcp.command.display().to_string())),
+            format!("mcp_servers.{SERVER_NAME}.command={}", toml_str(&mcp.command.display().to_string())),
         ]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.args=[{list}]")]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.default_tools_approval_mode='approve'")]);
@@ -67,22 +88,23 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
         if let Some(tok) = spec.mcp_token.as_deref() {
             args.extend([
                 "-c".into(),
-                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, lit(tok)),
+                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, toml_str(tok)),
             ]);
         }
     }
     if let Some(remote_mcp) = &spec.remote_mcp {
         use crate::remote::mcp::{READ_ONLY_TOOLS, SERVER_NAME};
-        let list = remote_mcp.args.iter().map(|a| lit(a)).collect::<Vec<_>>().join(",");
+        let list = remote_mcp.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(",");
         args.extend([
             "-c".into(),
-            format!("mcp_servers.{SERVER_NAME}.command={}", lit(&remote_mcp.command.display().to_string())),
+            format!("mcp_servers.{SERVER_NAME}.command={}", toml_str(&remote_mcp.command.display().to_string())),
         ]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.args=[{list}]")]);
+        args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec=360")]);
         if let Some(tok) = spec.mcp_token.as_deref() {
             args.extend([
                 "-c".into(),
-                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, lit(tok)),
+                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, toml_str(tok)),
             ]);
         }
         // `codex exec` runs non-interactively with approval_policy=never: pre-approve remote workspace tools
@@ -305,6 +327,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: None,
             mcp_token: None,
+            project_dir: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -356,7 +379,9 @@ mod tests {
         assert!(remote_args.contains("--sandbox read-only"));
         assert!(!remote_args.contains("--dangerously-bypass-approvals-and-sandbox"));
         assert!(remote_args.contains("mcp_servers.neuron_remote.command="));
+        assert!(remote_args.contains("mcp_servers.neuron_remote.tool_timeout_sec=360"));
         assert!(remote_args.contains("mcp_servers.neuron_remote.default_tools_approval_mode='approve'"));
+        assert_eq!(toml_str(r"C:\Users\O'Connor\neuron.exe"), "\"C:\\\\Users\\\\O'Connor\\\\neuron.exe\"");
 
         let mut remote_plan = spec("plan");
         remote_plan.remote_mcp = remote.remote_mcp.clone();

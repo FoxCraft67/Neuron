@@ -8,22 +8,24 @@
 //! Without `--project` (Antigravity registers it once, globally), the project is the server's working directory
 //! when it holds a `.neuron/context.md`.
 
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{Memory, MemoryCategory, MemoryPaths, export, import_if_changed};
-use crate::agents::events::{AgentKind, ThreadStatus};
+use crate::agents::events::{AgentKind, PlanTaskStatus, SubagentStatus, ThreadStatus};
 use crate::agents::summary;
 use crate::app_settings::{InterChatMode, InterChatScope, InterChatSettings};
-use crate::db::{Db, chat, memories, projects, threads};
+use crate::db::{Db, chat, memories, projects, providers, subagents, threads, usage};
 use crate::error::{AppError, AppResult};
 use crate::interchat::{
-    ChatsSendReply, ChatsStartReply, ChatsWaitReply, DEFAULT_WAIT_TIMEOUT_SEC, MAX_WAIT_TIMEOUT_SEC,
+    ChatsSendReply, ChatsStartReply, ChatsStopReply, ChatsWaitMultiReply, ChatsWaitReply, DEFAULT_WAIT_TIMEOUT_SEC,
+    MAX_WAIT_MULTI_IDS, MAX_WAIT_TIMEOUT_SEC,
 };
 use crate::util::now_ms;
 
@@ -32,17 +34,20 @@ pub const SERVER_NAME: &str = "neuron";
 /// Every pre-approved tool for the agents Neuron launches. Grouped tools with an `action` rather than one per
 /// operation: their definitions sit in every request of every chat. `CHATS_SEND_TOOL` is deliberately excluded
 /// so Claude Code asks the user for approval before sending messages to another chat.
-pub const TOOL_NAMES: [&str; 3] = [MEMORY_TOOL, CONTEXT_TOOL, CHATS_TOOL];
+pub const TOOL_NAMES: [&str; 4] = [MEMORY_TOOL, CONTEXT_TOOL, CHATS_TOOL, WORKSPACE_TOOL];
 pub const MEMORY_TOOL: &str = "neuron_memory";
 pub const CONTEXT_TOOL: &str = "neuron_project_context";
 pub const CHATS_TOOL: &str = "neuron_chats";
 pub const CHATS_SEND_TOOL: &str = "neuron_chats_send";
+pub const WORKSPACE_TOOL: &str = "neuron_workspace";
 const FLAG: &str = "--mcp-memory";
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 /// Short ids shown to agents (UUID prefix, resolved back when unique).
 const SHORT_ID: usize = 8;
 const MAX_CONTEXT_BYTES: usize = 100 * 1024;
 const MAX_CHAT_READ_CHARS: usize = 8_000;
+const MAX_DIFF_CHARS: usize = 12_000;
+const MAX_TOOL_OUTPUT_CHARS: usize = 12_000;
 
 /// How an agent process launches the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,21 +115,102 @@ pub fn entry_from_args() -> Option<i32> {
         .with_env_filter(tracing_subscriber::EnvFilter::new("warn,neuron_lib=info"))
         .try_init();
     let project = value("--project")
+        .or_else(|| std::env::var(crate::agents::process::PROJECT_DIR_ENV).ok())
+        .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok().filter(|d| d.join(crate::context::CONTEXT_REL).is_file()));
-    let server = Server {
+    let thread = value("--thread")
+        .or_else(|| std::env::var(crate::agents::process::THREAD_ID_ENV).ok())
+        .filter(|s| !s.trim().is_empty());
+    let mut server = Server {
         paths: MemoryPaths { db_path: PathBuf::from(db), file_path: PathBuf::from(file) },
         agent: value("--agent").unwrap_or_else(|| "agent".into()),
         project,
-        thread: value("--thread").filter(|s| !s.is_empty()),
+        thread,
     };
-    match serve(&server, std::io::stdin().lock(), std::io::stdout().lock()) {
+    let db = match Db::open(&server.paths.db_path) {
+        Ok(db) => db,
+        Err(err) => {
+            tracing::error!(%err, "mcp memory server failed to open db");
+            return Some(1);
+        }
+    };
+    if let Ok(Some(lang)) = db.blocking(|c| crate::app_settings::load(c)).map(|s| s.language) {
+        crate::i18n::set(lang);
+    }
+    // Global MCP servers (Antigravity) may start without `--project` or `.neuron/context.md`: resolve cwd against
+    // registered projects in SQLite so `neuron_project_context` and `InterChatScope::Project` still bind cleanly.
+    if server.project.is_none()
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        let cwd_check = cwd.clone();
+        if db.blocking(move |c| projects::id_by_path(c, &cwd_check)).ok().flatten().is_some() {
+            server.project = Some(cwd);
+        }
+    }
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build() else {
+        eprintln!("failed to start async runtime");
+        return Some(1);
+    };
+    match rt.block_on(serve_stdio_concurrent(db, Arc::new(server))) {
         Ok(()) => Some(0),
         Err(err) => {
             tracing::error!(%err, "mcp memory server failed");
             Some(1)
         }
     }
+}
+
+/// Concurrent stdio JSON-RPC loop: `tools/call` runs in parallel blocking tasks so a long `wait` never blocks
+/// `neuron_memory` or `neuron_chats`; stdout writes are serialized through an unbounded `mpsc` channel.
+async fn serve_stdio_concurrent(db: Db, server: Arc<Server>) -> AppResult<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(resp) = rx.recv().await {
+            let mut bytes = serde_json::to_vec(&resp).unwrap_or_default();
+            bytes.push(b'\n');
+            if stdout.write_all(&bytes).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut tasks = tokio::task::JoinSet::new();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let message = match serde_json::from_str::<Value>(&line) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = tx.send(error_response(Value::Null, -32700, &format!("parse error: {err}")));
+                continue;
+            }
+        };
+        let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+        if method == "tools/call" {
+            let Some(id) = message.get("id").cloned() else { continue };
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let db = db.clone();
+            let srv = Arc::clone(&server);
+            let tx = tx.clone();
+            tasks.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || call_tool(&db, &srv, &params))
+                    .await
+                    .unwrap_or_else(|e| text_result(crate::tr!("Erreur : {e}", "Error: {e}"), true));
+                let _ = tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": res }));
+            });
+        } else if let Some(response) = handle(&db, &server, &message) {
+            let _ = tx.send(response);
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
 }
 
 /// Serve requests until stdin closes.
@@ -189,7 +275,7 @@ pub fn handle(db: &Db, server: &Server, message: &Value) -> Option<Value> {
 }
 
 /// Whether `neuron_chats_send` is exposed to `agent` under `inter_chat` settings.
-fn allows_chats_send(inter_chat: &InterChatSettings, agent: &str) -> bool {
+pub(crate) fn allows_chats_send(inter_chat: &InterChatSettings, agent: &str) -> bool {
     inter_chat.mode == InterChatMode::Send && (agent == AgentKind::ClaudeCode.as_str() || inter_chat.auto_send_cli)
 }
 
@@ -197,18 +283,16 @@ fn allows_chats_send(inter_chat: &InterChatSettings, agent: &str) -> bool {
 /// and `neuron_chats_send` when sending is allowed for this agent.
 pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: bool) -> Value {
     let categories: Vec<&str> = MemoryCategory::ALL.iter().map(|c| c.as_db()).collect();
+    let statuses: Vec<&str> = ThreadStatus::ALL.iter().map(|s| s.as_str()).collect();
     let mut tools = vec![json!({
         "name": MEMORY_TOOL,
         "description": crate::i18n::pick(
-            "Mémoire globale de l'utilisateur, partagée par tous ses agents. action : read (tout, ou une category), \
-             search (query), save (category + content : une info courte et autonome, seulement si l'utilisateur le \
-             demande ou exprime une préférence/règle durable ; jamais de secret), update (id + content et/ou \
-             category), delete (id). Les souvenirs sont listés avec leur [id].",
-            "The user's global memory, shared by all their agents. action: read (all, or one category), search \
-             (query), save (category + content: one short self-contained fact, only when the user asks or states a \
-             lasting preference/rule; never secrets), update (id + content and/or category), delete (id). Memories \
-             are listed with their [id].",
+            "Mémoire globale partagée. action : read (category?), search (query, limit?), save (category + content, \
+             préférence/règle durable uniquement, jamais de secret), update (id + content?/category?), delete (id).",
+            "Shared global memory. action: read (category?), search (query, limit?), save (category + content, \
+             lasting preference/rule only, never secrets), update (id + content?/category?), delete (id).",
         ),
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -217,6 +301,7 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
                 "query": { "type": "string" },
                 "content": { "type": "string" },
                 "id": { "type": "string" },
+                "limit": { "type": "integer" },
             },
             "required": ["action"],
         },
@@ -225,16 +310,20 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
         tools.push(json!({
             "name": CONTEXT_TOOL,
             "description": crate::i18n::pick(
-                "Fichier .neuron/context.md du projet, injecté dans chaque nouveau chat. action : read, ou write \
-                 (content = fichier Markdown COMPLET ; lis-le d'abord, garde ce qui reste vrai, reste concis).",
-                "The project's .neuron/context.md, injected into every new chat. action: read, or write (content = \
-                 the COMPLETE Markdown file; read it first, keep what is still true, stay concise).",
+                "Fichier .neuron/context.md du projet. action : read, write (content complet), patch (old_text + \
+                 new_text, replace_all?), append (content).",
+                "Project .neuron/context.md file. action: read, write (full content), patch (old_text + new_text, \
+                 replace_all?), append (content).",
             ),
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["read", "write"] },
+                    "action": { "type": "string", "enum": ["read", "write", "patch", "append"] },
                     "content": { "type": "string" },
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
+                    "replace_all": { "type": "boolean" },
                 },
                 "required": ["action"],
             },
@@ -244,26 +333,26 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
         tools.push(json!({
             "name": CHATS_TOOL,
             "description": crate::i18n::pick(
-                "Liste, lit et cherche dans les autres chats Neuron de l'utilisateur (tous agents, tous projets) \
-                 pour réutiliser leur travail ; lecture seule. action : list (filtres optionnels project, agent, \
-                 status, query, limit), read (id requis, turns optionnel), search (query requis, limit optionnel), \
-                 devices (appareils appairés). device (optionnel, nom d'un appareil appairé) : agit sur les chats de \
-                 cet appareil.",
-                "Lists, reads and searches the user's other Neuron chats (all agents, all projects) to reuse their \
-                 work; read only. action: list (optional filters project, agent, status, query, limit), read (id \
-                 required, optional turns), search (query required, optional limit), devices (paired devices). \
-                 device (optional, name of a paired device): acts on that device's chats.",
+                "Consulte les autres chats Neuron (lecture seule). action : list (project?, agent?, status?, query?, \
+                 limit?), read (id, turns?), search (query, limit?), diffs (id, path?), plan (id), subagents (id), \
+                 tool_output (id, toolId), devices. Optionnel : device (appareil appairé).",
+                "Inspects other Neuron chats (read-only). action: list (project?, agent?, status?, query?, limit?), \
+                 read (id, turns?), search (query, limit?), diffs (id, path?), plan (id), subagents (id), \
+                 tool_output (id, toolId), devices. Optional: device (paired device).",
             ),
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "read", "search", "devices"] },
+                    "action": { "type": "string", "enum": ["list", "read", "search", "diffs", "plan", "subagents", "tool_output", "devices"] },
                     "device": { "type": "string" },
                     "query": { "type": "string" },
                     "id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "toolId": { "type": "string" },
                     "project": { "type": "string" },
                     "agent": { "type": "string", "enum": ["claude_code", "antigravity", "codex", "generic"] },
-                    "status": { "type": "string" },
+                    "status": { "type": "string", "enum": statuses },
                     "turns": { "type": "integer" },
                     "limit": { "type": "integer" },
                 },
@@ -275,35 +364,56 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
         tools.push(json!({
             "name": CHATS_SEND_TOOL,
             "description": crate::i18n::pick(
-                "Envoie un message à un autre chat Neuron, en démarre un nouveau ou attend sa réponse. \
-                 action : send (id + text : envoie un message et rend la main aussitôt), \
-                 start (agent + prompt, optionnels project, title, model : crée un chat et lance le prompt), \
-                 wait (id, optionnel timeoutSec par défaut 120, max 600 : attend la fin du tour et renvoie statut, résumé et dernière réponse). \
-                 device (optionnel, nom d'un appareil appairé, voir neuron_chats action devices) : chat de cet appareil.",
-                "Sends a message to another Neuron chat, starts a new one or waits for its answer. \
-                 action: send (id + text: posts a message and returns right away), \
-                 start (agent + prompt, optional project, title, model: creates a chat and sends the prompt), \
-                 wait (id, optional timeoutSec default 120, max 600: blocks until the turn ends and returns status, summary and last answer). \
-                 device (optional, name of a paired device, see neuron_chats action devices): a chat of that device.",
+                "Pilote d'autres chats Neuron. action : send (id + text), start (agent + prompt, project?, title?, \
+                 model?, permissionMode?, effort?), stop (id), wait (id ou ids + mode any|all, timeoutSec?). \
+                 Optionnel : device (appareil appairé).",
+                "Drives other Neuron chats. action: send (id + text), start (agent + prompt, project?, title?, \
+                 model?, permissionMode?, effort?), stop (id), wait (id or ids + mode any|all, timeoutSec?). \
+                 Optional: device (paired device).",
             ),
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["send", "start", "wait"] },
+                    "action": { "type": "string", "enum": ["send", "start", "stop", "wait"] },
                     "device": { "type": "string" },
                     "id": { "type": "string" },
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "mode": { "type": "string", "enum": ["any", "all"] },
                     "text": { "type": "string" },
                     "agent": { "type": "string", "enum": ["claude_code", "antigravity", "codex", "generic"] },
                     "prompt": { "type": "string" },
                     "project": { "type": "string" },
                     "title": { "type": "string" },
                     "model": { "type": "string" },
+                    "permissionMode": { "type": "string", "enum": ["plan", "manual", "acceptEdits"] },
+                    "effort": { "type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
                     "timeoutSec": { "type": "integer" },
                 },
                 "required": ["action"],
             },
         }));
     }
+    tools.push(json!({
+        "name": WORKSPACE_TOOL,
+        "description": crate::i18n::pick(
+            "Vue d'ensemble Neuron (lecture seule). action : projects, active (chats en cours), usage (range? \
+             day|week|month, thread?), overview (project? : git + fichiers récents).",
+            "Neuron workspace overview (read-only). action: projects, active (running chats), usage (range? \
+             day|week|month, thread?), overview (project?: git + recent files).",
+        ),
+        "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["projects", "active", "usage", "overview"] },
+                "project": { "type": "string" },
+                "range": { "type": "string", "enum": ["day", "week", "month"] },
+                "thread": { "type": "string" },
+            },
+            "required": ["action"],
+        },
+    }));
     Value::Array(tools)
 }
 
@@ -318,13 +428,24 @@ fn operation(name: &str, args: &Value) -> Option<&'static str> {
         (MEMORY_TOOL, "delete") | ("neuron_memory_delete", _) => "delete",
         (CONTEXT_TOOL, "read") | ("neuron_project_context_read", _) => "context_read",
         (CONTEXT_TOOL, "write" | "update") | ("neuron_project_context_update", _) => "context_write",
+        (CONTEXT_TOOL, "patch") => "context_patch",
+        (CONTEXT_TOOL, "append") => "context_append",
         (CHATS_TOOL, "list") => "chats_list",
         (CHATS_TOOL, "read") => "chats_read",
         (CHATS_TOOL, "search") => "chats_search",
+        (CHATS_TOOL, "diffs") => "chats_diffs",
+        (CHATS_TOOL, "plan") => "chats_plan",
+        (CHATS_TOOL, "subagents") => "chats_subagents",
+        (CHATS_TOOL, "tool_output") => "chats_tool_output",
         (CHATS_TOOL, "devices") => "chats_devices",
         (CHATS_SEND_TOOL, "send") => "chats_send",
         (CHATS_SEND_TOOL, "start") => "chats_start",
+        (CHATS_SEND_TOOL, "stop") => "chats_stop",
         (CHATS_SEND_TOOL, "wait") => "chats_wait",
+        (WORKSPACE_TOOL, "projects") => "workspace_projects",
+        (WORKSPACE_TOOL, "active") => "workspace_active",
+        (WORKSPACE_TOOL, "usage") => "workspace_usage",
+        (WORKSPACE_TOOL, "overview") => "workspace_overview",
         _ => return None,
     })
 }
@@ -368,6 +489,24 @@ fn render_with_ids(items: &[Memory]) -> String {
     out.trim_end().to_string()
 }
 
+fn err_result(err: AppError) -> Value {
+    text_result(crate::tr!("Erreur : {err}", "Error: {err}"), true)
+}
+
+fn parse_category_arg(args: &Value) -> AppResult<Option<MemoryCategory>> {
+    let Some(raw) = args.get("category").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    MemoryCategory::try_from_db(raw).map(Some).ok_or_else(|| {
+        let valid: Vec<&str> = MemoryCategory::ALL.iter().map(|c| c.as_db()).collect();
+        AppError::Invalid(crate::tr!(
+            "catégorie invalide : « {raw} » (valides : {})",
+            "invalid category: “{raw}” (valid: {})",
+            valid.join(", ")
+        ))
+    })
+}
+
 fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -384,31 +523,37 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     if op.starts_with("context_") {
         return match project_tool(server.project.as_deref(), op, &args) {
             Ok(text) => text_result(text, false),
-            Err(err) => text_result(format!("Erreur : {err}"), true),
+            Err(err) => err_result(err),
+        };
+    }
+    if op.starts_with("workspace_") {
+        return match workspace_tool(db, server, op, &args) {
+            Ok(text) => text_result(text, false),
+            Err(err) => err_result(err),
         };
     }
     if op == "chats_devices" {
         return match chats_devices(db) {
             Ok(text) => text_result(text, false),
-            Err(err) => text_result(format!("Erreur : {err}"), true),
+            Err(err) => err_result(err),
         };
     }
     if op.starts_with("chats_") && args.get("device").and_then(Value::as_str).is_some_and(|d| !d.trim().is_empty()) {
         return match remote_chats_tool(db, server, op, &args) {
             Ok(text) => text_result(text, false),
-            Err(err) => text_result(format!("Erreur : {err}"), true),
+            Err(err) => err_result(err),
         };
     }
-    if matches!(op, "chats_send" | "chats_start" | "chats_wait") {
+    if matches!(op, "chats_send" | "chats_start" | "chats_stop" | "chats_wait") {
         return match chats_send_tool(db, server, op, &args) {
             Ok(text) => text_result(text, false),
-            Err(err) => text_result(format!("Erreur : {err}"), true),
+            Err(err) => err_result(err),
         };
     }
     if op.starts_with("chats_") {
         return match chats_tool(db, server, op, &args) {
             Ok(text) => text_result(text, false),
-            Err(err) => text_result(format!("Erreur : {err}"), true),
+            Err(err) => err_result(err),
         };
     }
     let file = server.paths.file_path.clone();
@@ -418,9 +563,10 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
         import_if_changed(c, &file, now_ms())?;
         match op {
             "read" => {
+                let wanted = parse_category_arg(&args)?;
                 let all = memories::list(c)?;
-                let filtered: Vec<_> = match args.get("category").and_then(Value::as_str) {
-                    Some(cat) => all.into_iter().filter(|m| m.category.as_db() == cat).collect(),
+                let filtered: Vec<_> = match wanted {
+                    Some(cat) => all.into_iter().filter(|m| m.category == cat).collect(),
                     None => all,
                 };
                 if filtered.is_empty() {
@@ -430,7 +576,7 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
             }
             "search" => {
                 let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10);
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10).clamp(1, 50);
                 let hits = memories::search(c, query, usize::try_from(limit).unwrap_or(10))?;
                 if hits.is_empty() {
                     return Ok(crate::tr!(
@@ -452,11 +598,7 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
                     .join("\n"))
             }
             "save" => {
-                let category = args
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .map(MemoryCategory::from_db)
-                    .unwrap_or(MemoryCategory::Other);
+                let category = parse_category_arg(&args)?.unwrap_or(MemoryCategory::Other);
                 let content = args.get("content").and_then(Value::as_str).unwrap_or_default();
                 // `content` is no longer required by the schema (one tool for every action).
                 if content.trim().is_empty() {
@@ -480,11 +622,7 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
             "update" => {
                 let id = resolve_id(c, args.get("id").and_then(Value::as_str).unwrap_or_default())?;
                 let current = memories::get(c, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))?;
-                let category = args
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .map(MemoryCategory::from_db)
-                    .unwrap_or(current.category);
+                let category = parse_category_arg(&args)?.unwrap_or(current.category);
                 let content = args.get("content").and_then(Value::as_str).unwrap_or(&current.content).to_string();
                 let saved = memories::update(c, &id, category, &content, now_ms())?;
                 export(c, &file)?;
@@ -508,7 +646,7 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     });
     match outcome {
         Ok(text) => text_result(text, false),
-        Err(err) => text_result(format!("Erreur : {err}"), true),
+        Err(err) => err_result(err),
     }
 }
 
@@ -549,6 +687,342 @@ fn project_tool(project: Option<&Path>, name: &str, args: &Value) -> AppResult<S
                 crate::context::CONTEXT_REL,
                 content.lines().count()
             ))
+        }
+        "context_patch" => {
+            let old_text = args.get("old_text").and_then(Value::as_str).unwrap_or_default();
+            let new_text = args
+                .get("new_text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Invalid(crate::tr!("new_text manquant", "missing new_text")))?;
+            if old_text.is_empty() {
+                return Err(AppError::Invalid(crate::tr!("old_text manquant", "missing old_text")));
+            }
+            let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+            let before = crate::context::read_context(root)?.ok_or_else(|| {
+                AppError::NotFound(crate::tr!(
+                    "le fichier .neuron/context.md n'existe pas encore",
+                    ".neuron/context.md does not exist yet"
+                ))
+            })?;
+            let count = before.matches(old_text).count();
+            if count == 0 {
+                return Err(AppError::Invalid(crate::tr!(
+                    "old_text introuvable dans .neuron/context.md",
+                    "old_text not found in .neuron/context.md"
+                )));
+            }
+            if count > 1 && !replace_all {
+                return Err(AppError::Invalid(crate::tr!(
+                    "{count} occurrences trouvées : fournis plus de contexte ou passe replace_all: true",
+                    "{count} matches found: provide more context or set replace_all: true"
+                )));
+            }
+            let after =
+                if replace_all { before.replace(old_text, new_text) } else { before.replacen(old_text, new_text, 1) };
+            if after.len() > MAX_CONTEXT_BYTES {
+                return Err(AppError::Invalid(crate::tr!(
+                    "contenu résultant trop long (100 Ko max)",
+                    "resulting content too long (100 KB max)"
+                )));
+            }
+            crate::context::write_context(root, &after)?;
+            let n = if replace_all { count } else { 1 };
+            Ok(crate::tr!(
+                "{} patché ({n} remplacement(s), {} lignes).",
+                "{} patched ({n} replacement(s), {} lines).",
+                crate::context::CONTEXT_REL,
+                after.lines().count()
+            ))
+        }
+        "context_append" => {
+            let addition = args.get("content").and_then(Value::as_str).unwrap_or_default();
+            if addition.trim().is_empty() {
+                return Err(AppError::Invalid(crate::tr!(
+                    "contenu vide : rien à ajouter",
+                    "empty content: nothing to append"
+                )));
+            }
+            let existing = crate::context::read_context(root)?.unwrap_or_default();
+            let mut next = existing;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            if !next.is_empty() && !next.ends_with("\n\n") && !addition.starts_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(addition);
+            if !next.ends_with('\n') {
+                next.push('\n');
+            }
+            if next.len() > MAX_CONTEXT_BYTES {
+                return Err(AppError::Invalid(crate::tr!(
+                    "contenu résultant trop long (100 Ko max)",
+                    "resulting content too long (100 KB max)"
+                )));
+            }
+            crate::context::write_context(root, &next)?;
+            Ok(crate::tr!(
+                "{} complété ({} lignes au total).",
+                "{} appended ({} lines total).",
+                crate::context::CONTEXT_REL,
+                next.lines().count()
+            ))
+        }
+        other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
+    }
+}
+
+/// Pure-Rust civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+/// Current local timezone offset from UTC in seconds, queried once per call.
+fn local_tz_offset_secs(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT CAST(strftime('%s', 'now', 'localtime') AS INTEGER) - CAST(strftime('%s', 'now') AS INTEGER)",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Formats Unix ms into `YYYY-MM-DD HH:MM` in pure Rust using `tz_offset_secs`.
+fn format_timestamp_ms(ms: i64, tz_offset_secs: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let local_secs = (ms / 1000).saturating_add(tz_offset_secs);
+    let days = local_secs.div_euclid(86_400);
+    let secs_of_day = local_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}")
+}
+
+fn format_tokens_short(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<String> {
+    match op {
+        "workspace_projects" => db.blocking(|c| {
+            let list = projects::list(c)?;
+            if list.is_empty() {
+                return Ok(crate::tr!("Aucun projet enregistré.", "No registered projects."));
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    let active = if p.active_count > 0 {
+                        crate::tr!(", {} actif(s)", ", {} active", p.active_count)
+                    } else {
+                        String::new()
+                    };
+                    format!("- [{}] {} — {} ({} chat(s){})", short(&p.id), p.name, p.path, p.thread_count, active)
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }),
+        "workspace_active" => db.blocking(|c| {
+            let active = threads::list_active(c)?;
+            if active.is_empty() {
+                return Ok(crate::tr!("Aucun chat actif en ce moment.", "No active chats right now."));
+            }
+            let tz = local_tz_offset_secs(c);
+            let lines: Vec<String> = active
+                .iter()
+                .map(|t| {
+                    let mut meta = vec![agent_label(t.agent).to_string()];
+                    if let Some(proj) = &t.project_name {
+                        meta.push(crate::tr!("projet {proj}", "project {proj}"));
+                    }
+                    meta.push(status_label(t.status).to_string());
+                    let dt = format_timestamp_ms(t.updated_at, tz);
+                    if !dt.is_empty() {
+                        meta.push(dt);
+                    }
+                    format!("[{}] {} — {}", short(&t.id), display_title(&t.title), meta.join(" · "))
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }),
+        "workspace_usage" => {
+            let args = args.clone();
+            db.blocking(move |c| {
+                if let Some(raw_tid) =
+                    args.get("thread").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let tid = resolve_thread_id(c, raw_tid, &ChatScope::All)?;
+                    let t = threads::get(c, &tid)?.ok_or_else(|| {
+                        AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
+                    })?;
+                    let mut out = vec![format!(
+                        "[{}] {} — {} · {}",
+                        short(&t.id),
+                        display_title(&t.title),
+                        agent_label(t.agent),
+                        t.model.as_deref().unwrap_or("-")
+                    )];
+                    out.push(crate::tr!(
+                        "Tokens : {} · Coût : ${:.4}",
+                        "Tokens: {} · Cost: ${:.4}",
+                        format_tokens_short(t.tokens),
+                        t.cost_usd
+                    ));
+                    if let Some(ctx) = t.context_tokens {
+                        let win =
+                            t.context_window.map(|w| format!(" / {}", format_tokens_short(w))).unwrap_or_default();
+                        out.push(crate::tr!("Contexte : {}{win}", "Context: {}{win}", format_tokens_short(ctx)));
+                    }
+                    return Ok(out.join("\n"));
+                }
+
+                let range = match args.get("range").and_then(Value::as_str).map(str::trim).unwrap_or("week") {
+                    "day" => usage::UsageRange::Day,
+                    "week" => usage::UsageRange::Week,
+                    "month" => usage::UsageRange::Month,
+                    other => {
+                        return Err(AppError::Invalid(crate::tr!(
+                            "période invalide : « {other} » (day, week, month)",
+                            "invalid range: “{other}” (day, week, month)"
+                        )));
+                    }
+                };
+                let now = now_ms();
+                let rep = usage::report(c, range, now)?;
+                let mut out = Vec::new();
+                let total_tok = rep.totals.input + rep.totals.output;
+                out.push(crate::tr!(
+                    "Consommation ({:?}) : {} tokens (in {}, out {}, cache {}), ${:.4}, {} tours",
+                    "Usage ({:?}): {} tokens (in {}, out {}, cache {}), ${:.4}, {} turns",
+                    range,
+                    format_tokens_short(total_tok),
+                    format_tokens_short(rep.totals.input),
+                    format_tokens_short(rep.totals.output),
+                    format_tokens_short(rep.totals.cache_read),
+                    rep.totals.cost_usd,
+                    rep.totals.turns
+                ));
+                if !rep.by_agent.is_empty() {
+                    out.push(crate::tr!("\nPar agent :", "\nBy agent:"));
+                    for a in &rep.by_agent {
+                        out.push(format!(
+                            "- {} : {} tokens · ${:.4} · {} tours",
+                            agent_label(a.agent),
+                            format_tokens_short(a.sums.input + a.sums.output),
+                            a.sums.cost_usd,
+                            a.sums.turns
+                        ));
+                    }
+                }
+                if !rep.by_project.is_empty() {
+                    out.push(crate::tr!("\nTop projets :", "\nTop projects:"));
+                    for p in rep.by_project.iter().take(5) {
+                        out.push(format!(
+                            "- {} : {} tokens · ${:.4}",
+                            p.name,
+                            format_tokens_short(p.sums.input + p.sums.output),
+                            p.sums.cost_usd
+                        ));
+                    }
+                }
+                let quotas = providers::list_with_usage(c, now)?;
+                let live_lines: Vec<String> = quotas
+                    .iter()
+                    .filter_map(|q| {
+                        let live = q.live.as_ref()?;
+                        let pct = (live.utilization * 100.0).round() as i64;
+                        Some(format!("- {} ({}) : {}%", q.provider.label, q.provider.window_kind.as_str(), pct))
+                    })
+                    .collect();
+                if !live_lines.is_empty() {
+                    out.push(crate::tr!("\nQuotas live :", "\nLive quotas:"));
+                    out.extend(live_lines);
+                }
+                Ok(out.join("\n"))
+            })
+        }
+        "workspace_overview" => {
+            let raw_proj = args.get("project").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let (name, root) = if let Some(needle) = raw_proj {
+                let needle_owned = needle.to_string();
+                db.blocking(move |c| {
+                    let pid = resolve_project_filter(c, &needle_owned)?.ok_or_else(|| {
+                        AppError::NotFound(crate::tr!(
+                            "projet introuvable : {needle_owned}",
+                            "project not found: {needle_owned}"
+                        ))
+                    })?;
+                    let proj = projects::get(c, &pid)?.ok_or_else(|| {
+                        AppError::NotFound(crate::tr!(
+                            "projet introuvable : {needle_owned}",
+                            "project not found: {needle_owned}"
+                        ))
+                    })?;
+                    Ok((proj.name, PathBuf::from(proj.path)))
+                })?
+            } else if let Some(dir) = server.project.as_ref() {
+                let n = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+                (n, dir.clone())
+            } else {
+                return Err(AppError::Invalid(crate::tr!(
+                    "argument project requis hors d'un projet",
+                    "project argument required outside a project"
+                )));
+            };
+            if !root.is_dir() {
+                return Err(AppError::NotFound(crate::tr!(
+                    "dossier introuvable : {}",
+                    "folder not found: {}",
+                    root.display()
+                )));
+            }
+            let mut out = vec![format!("{name} — {}", root.display())];
+            if let Some(git) = crate::context::git_snapshot(&root) {
+                if let Some(branch) = git.branch {
+                    out.push(crate::tr!("Branche : {branch}", "Branch: {branch}"));
+                }
+                if git.changed.is_empty() {
+                    out.push(crate::tr!("Git : arbre propre", "Git: clean working tree"));
+                } else {
+                    out.push(crate::tr!("Modifications ({}) :", "Uncommitted changes ({}):", git.changed.len()));
+                    for line in git.changed.iter().take(20) {
+                        out.push(format!("  {line}"));
+                    }
+                }
+                if !git.recent_commits.is_empty() {
+                    out.push(crate::tr!("Derniers commits :", "Recent commits:"));
+                    for line in &git.recent_commits {
+                        out.push(format!("  {line}"));
+                    }
+                }
+            }
+            let recent = crate::context::recent_files(&root);
+            if !recent.is_empty() {
+                out.push(crate::tr!("Fichiers récents :", "Recent files:"));
+                for f in &recent {
+                    out.push(format!("  {}", f.path));
+                }
+            }
+            Ok(out.join("\n"))
         }
         other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
     }
@@ -617,16 +1091,6 @@ pub(crate) fn display_title(title: &str) -> &str {
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn format_timestamp(conn: &Connection, ms: i64) -> String {
-    let secs = ms / 1000;
-    conn.query_row("SELECT strftime('%Y-%m-%d %H:%M', ?1, 'unixepoch', 'localtime')", [secs], |r| {
-        r.get::<_, Option<String>>(0)
-    })
-    .ok()
-    .flatten()
-    .unwrap_or_default()
 }
 
 fn cap_tail(text: &str, max_chars: usize) -> String {
@@ -709,6 +1173,10 @@ fn chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<Str
             "chats_list" => chats_list(c, &scope, calling_thread.as_deref(), &args),
             "chats_read" => chats_read(c, &scope, calling_thread.as_deref(), &args),
             "chats_search" => chats_search(c, &scope, &args),
+            "chats_diffs" => chats_diffs(c, &scope, &args),
+            "chats_plan" => chats_plan(c, &scope, &args),
+            "chats_subagents" => chats_subagents(c, &scope, &args),
+            "chats_tool_output" => chats_tool_output(c, &scope, &args),
             other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
         }
     })
@@ -721,25 +1189,32 @@ pub(crate) fn chats_list(
     args: &Value,
 ) -> AppResult<String> {
     let empty_msg = || Ok(crate::tr!("Aucun chat trouvé.", "No chats found."));
-    let mut filter = threads::ThreadFilter {
-        limit: args.get("limit").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(20).min(50),
-        title_query: args.get("query").and_then(Value::as_str).map(str::to_string),
-        ..Default::default()
-    };
-
-    if let Some(raw_agent) = args.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        let parsed = AgentKind::ALL.into_iter().find(|k| k.as_str() == raw_agent).ok_or_else(|| {
-            AppError::Invalid(crate::tr!("agent inconnu : {raw_agent}", "unknown agent: {raw_agent}"))
-        })?;
-        filter.agent = Some(parsed);
-    }
-    if let Some(raw_status) = args.get("status").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        let parsed = ThreadStatus::ALL.into_iter().find(|s| s.as_str() == raw_status).ok_or_else(|| {
-            AppError::Invalid(crate::tr!("statut inconnu : {raw_status}", "unknown status: {raw_status}"))
-        })?;
-        filter.status = Some(parsed);
+    let limit = args.get("limit").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(20).min(50);
+    if limit == 0 {
+        return empty_msg();
     }
 
+    let agent_filter =
+        if let Some(raw_agent) = args.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let parsed = AgentKind::ALL.into_iter().find(|k| k.as_str() == raw_agent).ok_or_else(|| {
+                AppError::Invalid(crate::tr!("agent inconnu : {raw_agent}", "unknown agent: {raw_agent}"))
+            })?;
+            Some(parsed)
+        } else {
+            None
+        };
+    let status_filter =
+        if let Some(raw_status) = args.get("status").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let parsed = ThreadStatus::ALL.into_iter().find(|s| s.as_str() == raw_status).ok_or_else(|| {
+                AppError::Invalid(crate::tr!("statut inconnu : {raw_status}", "unknown status: {raw_status}"))
+            })?;
+            Some(parsed)
+        } else {
+            None
+        };
+
+    let mut project_id: Option<String> = None;
+    let mut only_without_project = false;
     if let Some(raw_proj) = args.get("project").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
         let Some(pid) = resolve_project_filter(conn, raw_proj)? else {
             return empty_msg();
@@ -747,20 +1222,88 @@ pub(crate) fn chats_list(
         if !scope.allows(Some(&pid)) {
             return empty_msg();
         }
-        filter.project_id = Some(pid);
+        project_id = Some(pid);
     } else {
         match scope {
             ChatScope::All => {}
-            ChatScope::Project(pid) => filter.project_id = Some(pid.clone()),
-            ChatScope::WithoutProject => filter.only_without_project = true,
+            ChatScope::Project(pid) => project_id = Some(pid.clone()),
+            ChatScope::WithoutProject => only_without_project = true,
             ChatScope::Empty => return empty_msg(),
         }
     }
 
-    let items = threads::list_filtered(conn, &filter)?;
+    let needle =
+        args.get("query").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+
+    // Single lightweight query: no `token_usage` table aggregation and no per-row N+1 queries.
+    let mut sql = String::from(
+        "SELECT t.id, p.name, t.agent, t.title, t.status, t.updated_at,
+                (SELECT m.content FROM messages m
+                  WHERE m.thread_id = t.id AND m.role = 'assistant' AND TRIM(m.content) != ''
+                  ORDER BY m.seq DESC LIMIT 1)
+         FROM threads t
+         LEFT JOIN projects p ON p.id = t.project_id
+         WHERE t.deleted_at IS NULL AND t.archived_at IS NULL",
+    );
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if only_without_project {
+        sql.push_str(" AND t.project_id IS NULL");
+    } else if let Some(pid) = project_id {
+        params.push(rusqlite::types::Value::Text(pid));
+        sql.push_str(&format!(" AND t.project_id = ?{}", params.len()));
+    }
+    if let Some(agent) = agent_filter {
+        params.push(rusqlite::types::Value::Text(agent.as_str().to_string()));
+        sql.push_str(&format!(" AND t.agent = ?{}", params.len()));
+    }
+    if let Some(status) = status_filter {
+        params.push(rusqlite::types::Value::Text(status.as_str().to_string()));
+        sql.push_str(&format!(" AND t.status = ?{}", params.len()));
+    }
+    if let Some(ref q) = needle
+        && q.is_ascii()
+    {
+        let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        params.push(rusqlite::types::Value::Text(format!("%{escaped}%")));
+        sql.push_str(&format!(" AND LOWER(t.title) LIKE ?{} ESCAPE '\\'", params.len()));
+    }
+    sql.push_str(" ORDER BY t.updated_at DESC");
+    if needle.as_ref().is_none_or(|q| q.is_ascii()) {
+        params.push(rusqlite::types::Value::Integer(i64::from(limit)));
+        sql.push_str(&format!(" LIMIT ?{}", params.len()));
+    }
+
+    struct RowItem {
+        id: String,
+        project_name: Option<String>,
+        agent: AgentKind,
+        title: String,
+        status: ThreadStatus,
+        updated_at: i64,
+        last_assistant: Option<String>,
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let mut items: Vec<RowItem> = stmt
+        .query_map(rusqlite::params_from_iter(params), |r| {
+            Ok(RowItem {
+                id: r.get(0)?,
+                project_name: r.get(1)?,
+                agent: r.get(2)?,
+                title: r.get(3)?,
+                status: r.get(4)?,
+                updated_at: r.get(5)?,
+                last_assistant: r.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    if let Some(q) = needle.filter(|s| !s.is_ascii()) {
+        items.retain(|t| t.title.to_lowercase().contains(&q));
+        items.truncate(limit as usize);
+    }
     if items.is_empty() {
         return empty_msg();
     }
+    let tz = local_tz_offset_secs(conn);
     let mut lines = Vec::with_capacity(items.len());
     for t in &items {
         let this_chat =
@@ -770,13 +1313,13 @@ pub(crate) fn chats_list(
             meta.push(crate::tr!("projet {proj}", "project {proj}"));
         }
         meta.push(status_label(t.status).to_string());
-        let date = format_timestamp(conn, t.updated_at);
+        let date = format_timestamp_ms(t.updated_at, tz);
         if !date.is_empty() {
             meta.push(date);
         }
-        let summary_suffix = match threads::last_assistant_text(conn, &t.id)? {
+        let summary_suffix = match t.last_assistant.as_deref() {
             Some(text) => {
-                let (_, sum) = summary::turn_summary(&text);
+                let (_, sum) = summary::turn_summary(text);
                 if sum.is_empty() { String::new() } else { crate::tr!(" — résumé : {sum}", " — summary: {sum}") }
             }
             None => String::new(),
@@ -816,8 +1359,8 @@ pub(crate) fn chats_read(
     if let Some(cwd) = thread.cwd.as_deref().filter(|s| !s.is_empty()) {
         meta.push(cwd.to_string());
     }
-    let mut blocks =
-        vec![format!("[{}] {}{} — {}", short(&thread.id), display_title(&thread.title), this_chat, meta.join(" · "))];
+    let header =
+        format!("[{}] {}{} — {}", short(&thread.id), display_title(&thread.title), this_chat, meta.join(" · "));
 
     let items = chat::history(conn, &id)?;
     let user_positions: Vec<usize> = items
@@ -827,10 +1370,11 @@ pub(crate) fn chats_read(
         .collect();
     let start = if user_positions.len() > turns { user_positions[user_positions.len() - turns] } else { 0 };
 
+    let mut blocks = Vec::new();
     let mut has_body = false;
     for item in &items[start..] {
         match item {
-            chat::ChatItem::User { text, attachments, .. } => {
+            chat::ChatItem::User { text, attachments, from, .. } => {
                 has_body = true;
                 let mut body = text.trim().to_string();
                 if !attachments.is_empty() {
@@ -843,7 +1387,25 @@ pub(crate) fn chats_read(
                         body.push_str(&note);
                     }
                 }
-                blocks.push(crate::tr!("\nUtilisateur : {body}", "\nUser: {body}"));
+                if let Some(origin) = from {
+                    let src = match origin.from_device.as_deref() {
+                        Some(dev) if !origin.from_thread_id.is_empty() => {
+                            format!("{dev} · [{}] {}", short(&origin.from_thread_id), display_title(&origin.from_title))
+                        }
+                        Some(dev) => format!("{dev} · {}", display_title(&origin.from_title)),
+                        None if !origin.from_thread_id.is_empty() => {
+                            format!("[{}] {}", short(&origin.from_thread_id), display_title(&origin.from_title))
+                        }
+                        None => display_title(&origin.from_title).to_string(),
+                    };
+                    let ag = agent_label(origin.from_agent);
+                    blocks.push(crate::tr!(
+                        "\nUtilisateur (depuis {src}, {ag}) : {body}",
+                        "\nUser (from {src}, {ag}): {body}"
+                    ));
+                } else {
+                    blocks.push(crate::tr!("\nUtilisateur : {body}", "\nUser: {body}"));
+                }
             }
             chat::ChatItem::Text { text, .. } => {
                 let clean = summary::strip_marker(text);
@@ -853,7 +1415,7 @@ pub(crate) fn chats_read(
                     blocks.push(crate::tr!("Assistant : {clean}", "Assistant: {clean}"));
                 }
             }
-            chat::ChatItem::Tool { name, activity, status, .. } => {
+            chat::ChatItem::Tool { id: tool_id, name, activity, status, .. } => {
                 has_body = true;
                 let detail = activity.as_deref().map(one_line).filter(|a| !a.is_empty() && a != name);
                 let state = match status {
@@ -861,9 +1423,10 @@ pub(crate) fn chats_read(
                     chat::ToolStatus::Denied => crate::i18n::pick(" (refusé)", " (denied)"),
                     _ => "",
                 };
+                let tid = short(tool_id);
                 match detail {
-                    Some(d) => blocks.push(format!("• {name}: {d}{state}")),
-                    None => blocks.push(format!("• {name}{state}")),
+                    Some(d) => blocks.push(format!("• {name}: {d}{state} [{tid}]")),
+                    None => blocks.push(format!("• {name}{state} [{tid}]")),
                 }
             }
             chat::ChatItem::Error { message, .. } => {
@@ -889,7 +1452,10 @@ pub(crate) fn chats_read(
     if !has_body {
         blocks.push(crate::tr!("(aucun message)", "(no messages)"));
     }
-    Ok(cap_tail(&blocks.join("\n"), MAX_CHAT_READ_CHARS))
+    // Preserve the metadata header even when a long conversation is tail-capped.
+    let body_budget = MAX_CHAT_READ_CHARS.saturating_sub(header.chars().count() + 1).max(256);
+    let body = cap_tail(&blocks.join("\n"), body_budget);
+    Ok(format!("{header}\n{body}"))
 }
 
 pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
@@ -904,6 +1470,7 @@ pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -
     }
 
     let mut lines = Vec::new();
+    let mut seen_threads: HashSet<String> = HashSet::new();
 
     // Chats whose title matches (within scope).
     let mut title_filter = threads::ThreadFilter {
@@ -912,14 +1479,21 @@ pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -
         limit: limit as u32,
         ..Default::default()
     };
-    match scope {
-        ChatScope::All => {}
-        ChatScope::Project(pid) => title_filter.project_id = Some(pid.clone()),
-        ChatScope::WithoutProject => title_filter.only_without_project = true,
-        ChatScope::Empty => {}
-    }
+    let sql_project_scope = match scope {
+        ChatScope::All => None,
+        ChatScope::Project(pid) => {
+            title_filter.project_id = Some(pid.clone());
+            Some(Some(pid.as_str()))
+        }
+        ChatScope::WithoutProject => {
+            title_filter.only_without_project = true;
+            Some(None)
+        }
+        ChatScope::Empty => return Ok(crate::tr!("Aucun résultat pour « {query} ».", "No results for “{query}”.")),
+    };
     for t in threads::list_filtered(conn, &title_filter)? {
         let kind = crate::i18n::pick("titre", "title");
+        seen_threads.insert(t.id.clone());
         lines.push(format!(
             "[{}] {} ({kind}) — {} · {}",
             short(&t.id),
@@ -929,9 +1503,13 @@ pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -
         ));
     }
 
-    // Full-text message hits (within scope).
-    let msg_hits = chat::search_messages(conn, query, 100)?;
-    for h in msg_hits.into_iter().filter(|h| scope.allows(h.project_id.as_deref())).take(limit) {
+    // Full-text message hits (project scope pushed directly into SQL before LIMIT; deduplicated per thread).
+    let msg_hits = chat::search_messages_scoped(conn, query, sql_project_scope, (limit * 3).min(100) as u32)?;
+    let mut added_msg = 0usize;
+    for h in msg_hits {
+        if !seen_threads.insert(h.thread_id.clone()) {
+            continue;
+        }
         let snippet = one_line(&h.snippet).replace('\u{2}', "«").replace('\u{3}', "»");
         let role = if h.role == "user" {
             crate::i18n::pick("utilisateur", "user")
@@ -939,6 +1517,10 @@ pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -
             crate::i18n::pick("assistant", "assistant")
         };
         lines.push(format!("[{}] {} ({role}) : {}", short(&h.thread_id), display_title(&h.thread_title), snippet));
+        added_msg += 1;
+        if added_msg >= limit {
+            break;
+        }
     }
 
     if lines.is_empty() {
@@ -947,11 +1529,180 @@ pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -
     Ok(lines.join("\n"))
 }
 
+pub(crate) fn chats_diffs(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
+    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = resolve_thread_id(conn, raw_id, scope)?;
+    let path_filter = args.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let mut stmt = conn.prepare_cached(
+        "SELECT changes_json FROM tool_calls
+          WHERE thread_id = ?1 AND changes_json IS NOT NULL
+          ORDER BY seq ASC",
+    )?;
+    let raw_rows: Vec<String> = stmt.query_map([&id], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+    let mut sections = Vec::new();
+    let mut total_chars = 0usize;
+    let mut truncated = false;
+    for raw in raw_rows {
+        let Ok(changes) = serde_json::from_str::<Vec<crate::agents::file_changes::FileChange>>(&raw) else {
+            continue;
+        };
+        for ch in changes {
+            if let Some(needle) = path_filter {
+                let norm_path = ch.path.replace('\\', "/");
+                let norm_needle = needle.replace('\\', "/");
+                if !norm_path.contains(&norm_needle) {
+                    continue;
+                }
+            }
+            let block =
+                format!("### {} ({}, +{} -{}) \n{}", ch.path, ch.kind, ch.added, ch.removed, ch.diff.trim_end());
+            let len = block.chars().count();
+            if total_chars + len > MAX_DIFF_CHARS {
+                truncated = true;
+                break;
+            }
+            total_chars += len + 2;
+            sections.push(block);
+        }
+        if truncated {
+            break;
+        }
+    }
+    if sections.is_empty() {
+        return Ok(crate::tr!("Aucun diff enregistré pour ce chat.", "No diffs recorded for this chat."));
+    }
+    let mut out = sections.join("\n\n");
+    if truncated {
+        out.push_str(&crate::tr!(
+            "\n\n[… diffs tronqués — passe path pour filtrer un fichier]",
+            "\n\n[… diffs truncated — pass path to filter a file]"
+        ));
+    }
+    Ok(out)
+}
+
+pub(crate) fn chats_plan(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
+    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = resolve_thread_id(conn, raw_id, scope)?;
+    let tasks = threads::get_task_plan(conn, &id)?;
+    if tasks.is_empty() {
+        return Ok(crate::tr!("Aucun plan enregistré pour ce chat.", "No task plan recorded for this chat."));
+    }
+    let lines: Vec<String> = tasks
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| {
+            let mark = match t.status {
+                PlanTaskStatus::Completed => "[x]",
+                PlanTaskStatus::InProgress => "[~]",
+                PlanTaskStatus::Pending => "[ ]",
+                PlanTaskStatus::Cancelled => "[-]",
+            };
+            let active = t
+                .active_label
+                .as_deref()
+                .filter(|s| !s.is_empty() && t.status == PlanTaskStatus::InProgress)
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            format!("{}. {mark} {}{active}", idx + 1, t.title)
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+pub(crate) fn chats_subagents(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
+    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = resolve_thread_id(conn, raw_id, scope)?;
+    let nodes = subagents::list_for_thread(conn, &id)?;
+    if nodes.is_empty() {
+        return Ok(crate::tr!("Aucun sous-agent enregistré pour ce chat.", "No sub-agents recorded for this chat."));
+    }
+    let lines: Vec<String> = nodes
+        .iter()
+        .map(|n| {
+            let st = match n.status {
+                SubagentStatus::Running => crate::i18n::pick("en cours", "running"),
+                SubagentStatus::Completed => crate::i18n::pick("terminé", "completed"),
+                SubagentStatus::Failed => crate::i18n::pick("erreur", "failed"),
+            };
+            let mut meta = vec![st.to_string()];
+            if let Some(ag) = n.agent.as_deref().filter(|s| !s.is_empty()) {
+                meta.push(ag.to_string());
+            }
+            if let Some(m) = n.model.as_deref().filter(|s| !s.is_empty()) {
+                meta.push(m.to_string());
+            }
+            if let Some(tok) = n.tokens {
+                meta.push(format!("{} tok", format_tokens_short(tok as i64)));
+            }
+            if let Some(uses) = n.tool_uses {
+                meta.push(crate::tr!("{uses} outils", "{uses} tools"));
+            }
+            if let Some(parent) = n.parent_node_id.as_deref() {
+                meta.push(format!("parent {}", short(parent)));
+            }
+            format!("- [{}] {} — {}", short(&n.id), n.role, meta.join(" · "))
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+pub(crate) fn chats_tool_output(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
+    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = resolve_thread_id(conn, raw_id, scope)?;
+    let raw_tool = args
+        .get("toolId")
+        .or_else(|| args.get("tool_id"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_matches(['[', ']']))
+        .unwrap_or_default();
+    if raw_tool.is_empty() {
+        return Err(AppError::Invalid(crate::tr!("toolId manquant", "missing toolId")));
+    }
+    let mut stmt =
+        conn.prepare_cached("SELECT id, name, status, output FROM tool_calls WHERE thread_id = ?1 ORDER BY seq ASC")?;
+    let rows: Vec<(String, String, String, Option<String>)> =
+        stmt.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    let mut matches = Vec::new();
+    for row in rows {
+        if row.0 == raw_tool {
+            matches = vec![row];
+            break;
+        }
+        if row.0.starts_with(raw_tool) {
+            matches.push(row);
+        }
+    }
+    let (tool_id, name, status, output) = match matches.as_slice() {
+        [one] => one.clone(),
+        [] => {
+            return Err(AppError::NotFound(crate::tr!(
+                "aucun appel d'outil avec l'identifiant {raw_tool}",
+                "no tool call with id {raw_tool}"
+            )));
+        }
+        _ => {
+            return Err(AppError::Invalid(crate::tr!(
+                "identifiant d'outil ambigu : {raw_tool}",
+                "ambiguous tool id: {raw_tool}"
+            )));
+        }
+    };
+    let header = format!("[{}] {name} ({status})", short(&tool_id));
+    let body = output
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| cap_tail(s, MAX_TOOL_OUTPUT_CHARS))
+        .unwrap_or_else(|| crate::tr!("(aucune sortie enregistrée)", "(no output recorded)"));
+    Ok(format!("{header}\n{body}"))
+}
+
 fn control_rt() -> AppResult<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-    match RT
-        .get_or_init(|| tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()))
-    {
+    match RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())
+    }) {
         Ok(rt) => Ok(rt),
         Err(err) => Err(AppError::Other(err.clone())),
     }
@@ -1062,6 +1813,10 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
                     };
                     let title = args.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
                     let model = args.get("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    let permission_mode = crate::interchat::validate_start_permission_mode(
+                        args.get("permissionMode").or_else(|| args.get("permission_mode")).and_then(Value::as_str),
+                    )?;
+                    let effort = crate::interchat::validate_start_effort(args.get("effort").and_then(Value::as_str))?;
                     Ok((
                         "chats_start",
                         json!({
@@ -1072,24 +1827,67 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
                             "projectId": project_id,
                             "title": title,
                             "model": model,
+                            "permissionMode": permission_mode,
+                            "effort": effort,
+                        }),
+                        Duration::from_secs(60),
+                    ))
+                }
+                "chats_stop" => {
+                    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let id = resolve_thread_id(c, raw_id, &scope)?;
+                    Ok((
+                        "chats_stop",
+                        json!({
+                            "callerThreadId": calling_thread,
+                            "threadId": id,
                         }),
                         Duration::from_secs(60),
                     ))
                 }
                 "chats_wait" => {
-                    let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
-                    let id = resolve_thread_id(c, raw_id, &scope)?;
                     let timeout_sec = args
                         .get("timeoutSec")
                         .or_else(|| args.get("timeout_sec"))
                         .and_then(Value::as_u64)
                         .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
                         .clamp(1, MAX_WAIT_TIMEOUT_SEC);
-                    Ok((
-                        "chats_wait",
-                        json!({ "threadId": id, "timeoutSec": timeout_sec }),
-                        Duration::from_secs(timeout_sec + 30),
-                    ))
+                    if let Some(arr) = args.get("ids").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                        if arr.len() > MAX_WAIT_MULTI_IDS {
+                            return Err(AppError::Invalid(crate::tr!(
+                                "trop de chats attendus simultanément (max {MAX_WAIT_MULTI_IDS})",
+                                "too many chats awaited together (max {MAX_WAIT_MULTI_IDS})"
+                            )));
+                        }
+                        let mut resolved = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let raw = item.as_str().unwrap_or_default();
+                            resolved.push(resolve_thread_id(c, raw, &scope)?);
+                        }
+                        let mode = args.get("mode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                        Ok((
+                            "chats_wait_multi",
+                            json!({
+                                "callerThreadId": calling_thread,
+                                "threadIds": resolved,
+                                "mode": mode,
+                                "timeoutSec": timeout_sec,
+                            }),
+                            Duration::from_secs(timeout_sec + 30),
+                        ))
+                    } else {
+                        let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+                        let id = resolve_thread_id(c, raw_id, &scope)?;
+                        Ok((
+                            "chats_wait",
+                            json!({
+                                "callerThreadId": calling_thread,
+                                "threadId": id,
+                                "timeoutSec": timeout_sec,
+                            }),
+                            Duration::from_secs(timeout_sec + 30),
+                        ))
+                    }
                 }
                 other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
             }
@@ -1098,6 +1896,35 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
 
     let response = relay_control(data_dir, method, payload, timeout)?;
     format_send_reply(method, response, None)
+}
+
+fn format_wait_one(reply: &ChatsWaitReply, on_device: &str) -> String {
+    let sid = short(&reply.thread_id);
+    let title = format!("{}{on_device}", display_title(&reply.title));
+    let state = if reply.timed_out {
+        let current = status_label(reply.status);
+        crate::tr!("toujours en cours ({current})", "still running ({current})")
+    } else if reply.awaiting_approval {
+        crate::tr!(
+            "en attente de l'approbation de l'utilisateur dans ce chat",
+            "waiting for the user's approval in that chat"
+        )
+    } else {
+        status_label(reply.status).to_string()
+    };
+    let mut out = vec![format!("[{sid}] {title} — {state}")];
+    if let Some(sum) = reply.summary.as_deref().filter(|s| !s.is_empty()) {
+        out.push(crate::tr!("Résumé : {sum}", "Summary: {sum}"));
+    }
+    if let Some(err) = reply.error.as_deref().filter(|s| !s.is_empty()) {
+        out.push(crate::tr!("Erreur : {err}", "Error: {err}"));
+    }
+    if let Some(ans) = reply.answer.as_deref().filter(|s| !s.is_empty()) {
+        out.push(crate::tr!("\nRéponse :\n{ans}", "\nAnswer:\n{ans}"));
+    } else if reply.summary.is_none() && reply.error.is_none() {
+        out.push(crate::tr!("(aucune réponse pour l'instant)", "(no answer yet)"));
+    }
+    out.join("\n")
 }
 
 /// Text answer of `neuron_chats_send`; `device`: the chat is on that paired device.
@@ -1128,31 +1955,27 @@ fn format_send_reply(method: &str, response: Value, device: Option<&str>) -> App
                  Use neuron_chats_send (action: \"wait\"{device_arg}, id: \"{sid}\") to wait for its answer."
             ))
         }
+        "chats_stop" => {
+            let reply: ChatsStopReply = serde_json::from_value(response)?;
+            let sid = short(&reply.thread_id);
+            let title = display_title(&reply.title);
+            if reply.was_running {
+                Ok(crate::tr!("Chat arrêté : [{sid}] {title}{on_device}.", "Chat stopped: [{sid}] {title}{on_device}."))
+            } else {
+                Ok(crate::tr!(
+                    "Chat [{sid}] {title}{on_device} n'était pas en cours d'exécution.",
+                    "Chat [{sid}] {title}{on_device} was not running."
+                ))
+            }
+        }
         "chats_wait" => {
             let reply: ChatsWaitReply = serde_json::from_value(response)?;
-            let sid = short(&reply.thread_id);
-            let title = format!("{}{on_device}", display_title(&reply.title));
-            let state = if reply.timed_out {
-                let current = status_label(reply.status);
-                crate::tr!("toujours en cours ({current})", "still running ({current})")
-            } else if reply.awaiting_approval {
-                crate::tr!(
-                    "en attente de l'approbation de l'utilisateur dans ce chat",
-                    "waiting for the user's approval in that chat"
-                )
-            } else {
-                status_label(reply.status).to_string()
-            };
-            let mut out = vec![format!("[{sid}] {title} — {state}")];
-            if let Some(sum) = reply.summary.as_deref().filter(|s| !s.is_empty()) {
-                out.push(crate::tr!("Résumé : {sum}", "Summary: {sum}"));
-            }
-            if let Some(ans) = reply.answer.as_deref().filter(|s| !s.is_empty()) {
-                out.push(crate::tr!("\nRéponse :\n{ans}", "\nAnswer:\n{ans}"));
-            } else if reply.summary.is_none() {
-                out.push(crate::tr!("(aucune réponse pour l'instant)", "(no answer yet)"));
-            }
-            Ok(out.join("\n"))
+            Ok(format_wait_one(&reply, &on_device))
+        }
+        "chats_wait_multi" => {
+            let reply: ChatsWaitMultiReply = serde_json::from_value(response)?;
+            let sections: Vec<String> = reply.results.iter().map(|r| format_wait_one(r, &on_device)).collect();
+            Ok(sections.join("\n\n---\n\n"))
         }
         other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
     }
@@ -1176,9 +1999,10 @@ fn chats_devices(db: &Db) -> AppResult<String> {
                 "No paired device: this computer controls no other device (Neuron › Settings › Devices)."
             ));
         }
+        let tz = local_tz_offset_secs(c);
         let mut lines = Vec::with_capacity(hosts.len() + 1);
         for h in &hosts {
-            let seen = h.last_seen.map(|ms| format_timestamp(c, ms)).filter(|d| !d.is_empty());
+            let seen = h.last_seen.map(|ms| format_timestamp_ms(ms, tz)).filter(|d| !d.is_empty());
             let id = h.node_id.get(..10).unwrap_or(&h.node_id);
             match seen {
                 Some(date) => lines.push(crate::tr!("- {} [{id}] — vu le {date}", "- {} [{id}] — seen {date}", h.name)),
@@ -1186,8 +2010,8 @@ fn chats_devices(db: &Db) -> AppResult<String> {
             }
         }
         lines.push(crate::tr!(
-            "\nPasse device: \"<nom>\" à neuron_chats (list, read, search) ou neuron_chats_send pour agir sur ses chats.",
-            "\nPass device: \"<name>\" to neuron_chats (list, read, search) or neuron_chats_send to act on its chats."
+            "\nPasse device: \"<nom>\" à neuron_chats (list, read, search, diffs, plan, subagents, tool_output) ou neuron_chats_send pour agir sur ses chats.",
+            "\nPass device: \"<name>\" to neuron_chats (list, read, search, diffs, plan, subagents, tool_output) or neuron_chats_send to act on its chats."
         ));
         Ok(lines.join("\n"))
     })
@@ -1202,8 +2026,11 @@ fn remote_chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppRes
         .parent()
         .ok_or_else(|| AppError::Other(crate::tr!("dossier de données introuvable", "data directory not found")))?;
     let device = args.get("device").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
-    let remote_op = op.trim_start_matches("chats_").to_string();
-    let sending = matches!(remote_op.as_str(), "send" | "start" | "wait");
+    let mut remote_op = op.trim_start_matches("chats_").to_string();
+    if remote_op == "wait" && args.get("ids").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        remote_op = "wait_multi".into();
+    }
+    let sending = matches!(remote_op.as_str(), "send" | "start" | "stop" | "wait" | "wait_multi");
     let agent_name = server.agent.clone();
     db.blocking(move |c| {
         let settings = crate::app_settings::load(c)?;
@@ -1227,7 +2054,7 @@ fn remote_chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppRes
         map.remove("action");
         map.remove("device");
     }
-    let timeout = if remote_op == "wait" {
+    let timeout = if matches!(remote_op.as_str(), "wait" | "wait_multi") {
         let secs = args
             .get("timeoutSec")
             .or_else(|| args.get("timeout_sec"))
@@ -1250,7 +2077,7 @@ fn remote_chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppRes
     let device_name = response.get("device").and_then(Value::as_str).unwrap_or(&device).to_string();
     let reply = response.get("reply").cloned().unwrap_or(Value::Null);
     match remote_op.as_str() {
-        "list" | "read" | "search" => {
+        "list" | "read" | "search" | "diffs" | "plan" | "subagents" | "tool_output" => {
             let text = reply.get("text").and_then(Value::as_str).unwrap_or_default();
             Ok(crate::tr!("Appareil {device_name} :\n{text}", "Device {device_name}:\n{text}"))
         }
@@ -1311,8 +2138,8 @@ mod tests {
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(
             replies[1]["result"]["tools"].as_array().unwrap().len(),
-            2,
-            "memory + chats tools outside a project (default mode Read)"
+            3,
+            "memory + chats + workspace tools outside a project (default mode Read)"
         );
         assert_eq!(replies[2]["result"]["isError"], false);
         assert!(text(&replies[3]).contains("Ne jamais pousser"));
@@ -1371,7 +2198,7 @@ mod tests {
                 call(4, "neuron_project_context", json!({"action":"write","content": "  "})),
             ],
         );
-        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 4);
         assert!(text(&replies[1]).contains("proj"));
         assert_eq!(replies[2]["result"]["isError"], false);
         assert_eq!(replies[3]["result"]["isError"], true, "empty content refused");
@@ -1749,6 +2576,224 @@ mod tests {
         assert_eq!(run(&s, &[call(4, CHATS_TOOL, json!({"action": "devices"}))])[0]["result"]["isError"], true);
 
         drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn memory_strict_category_and_project_context_patch_append() {
+        let dir = std::env::temp_dir().join(format!("neuron-mcp-b2-{}", uuid::Uuid::new_v4().simple()));
+        let project = dir.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        crate::context::ensure_context_file(&project, "proj").unwrap();
+        let s = server(&dir, Some(project.clone()));
+
+        let replies = run(
+            &s,
+            &[
+                call(1, MEMORY_TOOL, json!({"action":"save","category":"invalid_cat","content":"x"})),
+                call(2, MEMORY_TOOL, json!({"action":"read","category":"typo"})),
+                call(3, CONTEXT_TOOL, json!({"action":"write","content":"# proj\n\nAlpha\n"})),
+                call(4, CONTEXT_TOOL, json!({"action":"patch","old_text":"Alpha","new_text":"Beta"})),
+                call(5, CONTEXT_TOOL, json!({"action":"patch","old_text":"Missing","new_text":"X"})),
+                call(6, CONTEXT_TOOL, json!({"action":"append","content":"## Notes\n- OK"})),
+                call(7, CONTEXT_TOOL, json!({"action":"read"})),
+            ],
+        );
+        assert_eq!(replies[0]["result"]["isError"], true, "invalid category on save rejected");
+        assert_eq!(replies[1]["result"]["isError"], true, "invalid category on read rejected");
+        assert_eq!(replies[2]["result"]["isError"], false);
+        assert_eq!(replies[3]["result"]["isError"], false);
+        assert_eq!(replies[4]["result"]["isError"], true, "missing old_text rejected");
+        assert_eq!(replies[5]["result"]["isError"], false);
+        let final_ctx = text(&replies[6]);
+        assert!(final_ctx.contains("Beta") && !final_ctx.contains("Alpha"));
+        assert!(final_ctx.contains("## Notes\n- OK"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chats_diffs_plan_subagents_tool_output_header_and_workspace_tool() {
+        let dir = std::env::temp_dir().join(format!("neuron-mcp-ws-{}", uuid::Uuid::new_v4().simple()));
+        let proj = dir.join("myproj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("README.md"), "# hi\n").unwrap();
+
+        let paths = MemoryPaths { db_path: dir.join("neuron.db"), file_path: dir.join("memory.md") };
+        let db = Db::open(&paths.db_path).unwrap();
+        let proj_str = proj.display().to_string();
+        db.blocking(|c| {
+            let pid = projects::create(c, "MyProj", &proj_str, 1)?;
+            c.execute(
+                "INSERT INTO threads (id, project_id, agent, model, title, status, created_at, updated_at, cwd)
+                 VALUES ('11112222-0000-0000-0000-000000000001', ?1, 'claude_code', 'claude-opus-5', 'Deep Audit', 'running', 1000, 1733144700000, ?2)",
+                rusqlite::params![pid, proj_str],
+            )?;
+            let origin = chat::InterChatOrigin {
+                from_thread_id: "99998888-0000-0000-0000-000000000009".into(),
+                from_title: "Lead".into(),
+                from_agent: AgentKind::Codex,
+                depth: 1,
+                from_device: Some("Laptop".into()),
+            };
+            chat::insert_message(
+                c,
+                "u1",
+                "11112222-0000-0000-0000-000000000001",
+                "user",
+                "Lance les tests",
+                Some(&json!({"interChat": origin})),
+                10,
+            )?;
+            // Huge assistant body so `cap_tail` triggers and we verify the header survives.
+            let huge = format!("{}FINAL_TAIL_TOKEN", "z".repeat(10_000));
+            chat::insert_message(c, "a1", "11112222-0000-0000-0000-000000000001", "assistant", &huge, None, 11)?;
+            chat::insert_tool_call(
+                c,
+                "tool-9999-abc",
+                "11112222-0000-0000-0000-000000000001",
+                "Edit",
+                &json!({"file_path": "src/lib.rs"}),
+                12,
+            )?;
+            let ch = crate::agents::file_changes::FileChange {
+                path: "src/lib.rs".into(),
+                kind: "update".into(),
+                added: 1,
+                removed: 1,
+                diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
+                truncated: false,
+                content: None,
+            };
+            chat::finish_tool_call(
+                c,
+                "tool-9999-abc",
+                "FULL_TOOL_OUTPUT_LINE",
+                chat::ToolStatus::Ok,
+                &[ch],
+                13,
+            )?;
+            threads::set_task_plan(
+                c,
+                "11112222-0000-0000-0000-000000000001",
+                &[
+                    crate::agents::events::PlanTask {
+                        id: "1".into(),
+                        title: "Audit".into(),
+                        active_label: None,
+                        status: PlanTaskStatus::Completed,
+                        started_at: Some(1),
+                        ended_at: Some(2),
+                    },
+                    crate::agents::events::PlanTask {
+                        id: "2".into(),
+                        title: "Patch".into(),
+                        active_label: Some("Patching".into()),
+                        status: PlanTaskStatus::InProgress,
+                        started_at: Some(3),
+                        ended_at: None,
+                    },
+                ],
+            )?;
+            subagents::upsert(
+                c,
+                &subagents::SubagentUpsert {
+                    thread_id: "11112222-0000-0000-0000-000000000001".into(),
+                    node_id: "sub-1".into(),
+                    parent_node_id: None,
+                    source: crate::agents::events::SubagentSource::Task,
+                    agent: Some("claude".into()),
+                    model: Some("claude-haiku-4-5".into()),
+                    role: Some("Code Researcher".into()),
+                    subagent_type: Some("Explore".into()),
+                    status: SubagentStatus::Completed,
+                    prompt: None,
+                    output: None,
+                    command: None,
+                    tool_uses: Some(4),
+                    tokens: Some(2_500),
+                    last_tool: None,
+                    message_count: Some(1),
+                    started_at: 1,
+                    ended_at: Some(2),
+                    updated_at: 2,
+                },
+            )?;
+            c.execute(
+                "INSERT INTO token_usage (thread_id, project_id, agent, model, input_tokens, output_tokens, cost_usd, ts)
+                 VALUES ('11112222-0000-0000-0000-000000000001', ?1, 'claude_code', 'claude-opus-5', 1000, 500, 0.05, ?2)",
+                rusqlite::params![pid, now_ms()],
+            )?;
+            // Second short chat to assert InterChatOrigin rendering in `chats_read`.
+            c.execute(
+                "INSERT INTO threads (id, project_id, agent, title, status, created_at, updated_at, cwd)
+                 VALUES ('22223333-0000-0000-0000-000000000002', ?1, 'claude_code', 'Origin Check', 'done', 1000, 1733144700001, ?2)",
+                rusqlite::params![pid, proj_str],
+            )?;
+            chat::insert_message(
+                c,
+                "u-orig",
+                "22223333-0000-0000-0000-000000000002",
+                "user",
+                "Ping distant",
+                Some(&json!({"interChat": origin})),
+                14,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        let s = Server { paths, agent: "claude_code".into(), project: Some(proj.clone()), thread: None };
+        let replies = run(
+            &s,
+            &[
+                call(1, CHATS_TOOL, json!({"action":"read","id":"11112222"})),
+                call(2, CHATS_TOOL, json!({"action":"diffs","id":"11112222","path":"lib.rs"})),
+                call(3, CHATS_TOOL, json!({"action":"plan","id":"11112222"})),
+                call(4, CHATS_TOOL, json!({"action":"subagents","id":"11112222"})),
+                call(5, CHATS_TOOL, json!({"action":"tool_output","id":"11112222","toolId":"tool-999"})),
+                call(6, WORKSPACE_TOOL, json!({"action":"projects"})),
+                call(7, WORKSPACE_TOOL, json!({"action":"active"})),
+                call(8, WORKSPACE_TOOL, json!({"action":"usage","range":"week"})),
+                call(9, WORKSPACE_TOOL, json!({"action":"usage","thread":"11112222"})),
+                call(10, WORKSPACE_TOOL, json!({"action":"overview","project":"MyProj"})),
+                call(11, CHATS_TOOL, json!({"action":"read","id":"22223333"})),
+            ],
+        );
+        // Header preserved even though body exceeded MAX_CHAT_READ_CHARS.
+        let read = text(&replies[0]);
+        assert!(read.starts_with("[11112222] Deep Audit"), "header lost: {read}");
+        assert!(read.contains("FINAL_TAIL_TOKEN"));
+        assert!(read.contains("[tool-999]"), "tool short id shown: {read}");
+
+        let diffs = text(&replies[1]);
+        assert!(diffs.contains("src/lib.rs") && diffs.contains("+new"), "{diffs}");
+
+        let plan = text(&replies[2]);
+        assert!(plan.contains("[x] Audit") && plan.contains("[~] Patch (Patching)"), "{plan}");
+
+        let subs = text(&replies[3]);
+        assert!(
+            subs.contains("Code Researcher") && subs.contains("claude-haiku-4-5") && subs.contains("2.5k tok"),
+            "{subs}"
+        );
+
+        let tout = text(&replies[4]);
+        assert!(tout.contains("FULL_TOOL_OUTPUT_LINE"), "{tout}");
+
+        assert!(text(&replies[5]).contains("MyProj"), "{}", text(&replies[5]));
+        assert!(text(&replies[6]).contains("[11112222] Deep Audit"), "{}", text(&replies[6]));
+        assert!(text(&replies[7]).contains("1.5k"), "{}", text(&replies[7]));
+        assert!(
+            text(&replies[8]).contains("claude-opus-5") && text(&replies[8]).contains("1.5k"),
+            "{}",
+            text(&replies[8])
+        );
+        assert!(text(&replies[9]).contains("README.md"), "{}", text(&replies[9]));
+        let orig_read = text(&replies[10]);
+        assert!(orig_read.contains("Laptop · [99998888] Lead, Codex"), "origin missing: {orig_read}");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

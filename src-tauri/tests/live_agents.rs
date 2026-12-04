@@ -25,6 +25,7 @@ fn spec(model: &str, effort: Option<&str>) -> SessionSpec {
         claude_default_tools: Vec::new(),
         remote_mcp: None,
         mcp_token: None,
+        project_dir: None,
         attachments_dir: None,
         generic: None,
     }

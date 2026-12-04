@@ -58,8 +58,10 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
         | "remote_capabilities" => Read,
         // Another device's agent acting on this device's chats (`neuron_chats` / `neuron_chats_send`).
         "interchat" => match str_at("/op") {
-            Some("list" | "read" | "search" | "wait") => Read,
-            Some("send" | "start") => Chat,
+            Some(
+                "list" | "read" | "search" | "diffs" | "plan" | "subagents" | "tool_output" | "wait" | "wait_multi",
+            ) => Read,
+            Some("send" | "start" | "stop") => Chat,
             _ => return None,
         },
         "workspace_context" => {
@@ -393,12 +395,13 @@ mod tests {
         assert_eq!(required_level("delete_thread", &json!({})), Some(Full));
         assert_eq!(required_level("move_thread", &json!({"threadId": "t", "projectId": "p"})), Some(Full));
         assert_eq!(required_level("rename_project", &json!({"projectId": "p", "name": "New"})), Some(Full));
-        // Inter-chat from another device: reading / waiting = Read, posting a message or starting a chat = Chat.
-        for op in ["list", "read", "search", "wait"] {
+        // Inter-chat from another device: reading / waiting = Read, posting / starting / stopping = Chat.
+        for op in ["list", "read", "search", "diffs", "plan", "subagents", "tool_output", "wait", "wait_multi"] {
             assert_eq!(required_level("interchat", &json!({"op": op})), Some(Read), "{op}");
         }
         assert_eq!(required_level("interchat", &json!({"op": "send"})), Some(Chat));
         assert_eq!(required_level("interchat", &json!({"op": "start"})), Some(Chat));
+        assert_eq!(required_level("interchat", &json!({"op": "stop"})), Some(Chat));
         assert_eq!(required_level("interchat", &json!({"op": "delete"})), None);
         assert_eq!(required_level("interchat", &json!({})), None);
         // Deny by default, and local-only commands are never reachable.

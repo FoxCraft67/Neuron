@@ -485,6 +485,19 @@ fn fts_query(text: &str) -> Option<String> {
 /// Full-text search across user & assistant messages, excluding soft-deleted threads.
 /// Ordered by FTS5 rank (`bm25`) then recency (`created_at DESC`), capped at 100 hits.
 pub fn search_messages(conn: &Connection, query: &str, limit: u32) -> AppResult<Vec<MessageHit>> {
+    search_messages_scoped(conn, query, None, limit)
+}
+
+/// Scoped full-text search pushing the project filter into SQL before `LIMIT`.
+/// - `project_scope == None`: all projects
+/// - `project_scope == Some(Some(pid))`: only threads with `project_id = pid`
+/// - `project_scope == Some(None)`: only threads with `project_id IS NULL`
+pub fn search_messages_scoped(
+    conn: &Connection,
+    query: &str,
+    project_scope: Option<Option<&str>>,
+    limit: u32,
+) -> AppResult<Vec<MessageHit>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -492,20 +505,7 @@ pub fn search_messages(conn: &Connection, query: &str, limit: u32) -> AppResult<
         return Ok(Vec::new());
     };
     let limit = i64::from(limit.min(100));
-    let mut stmt = conn.prepare_cached(
-        "SELECT t.id, t.title, t.project_id, t.agent, m.id, m.role,
-                snippet(messages_fts, 0, char(2), char(3), '…', 24),
-                m.created_at
-         FROM messages_fts
-         JOIN messages m ON m.rowid = messages_fts.rowid
-         JOIN threads t ON t.id = m.thread_id
-         WHERE messages_fts MATCH ?1
-           AND m.role IN ('user', 'assistant')
-           AND t.deleted_at IS NULL
-         ORDER BY bm25(messages_fts), m.created_at DESC
-         LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![fts, limit], |r| {
+    let map_row = |r: &rusqlite::Row<'_>| {
         Ok(MessageHit {
             thread_id: r.get(0)?,
             thread_title: r.get(1)?,
@@ -516,8 +516,62 @@ pub fn search_messages(conn: &Connection, query: &str, limit: u32) -> AppResult<
             snippet: r.get(6)?,
             ts: r.get(7)?,
         })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    };
+    match project_scope {
+        None => {
+            let mut stmt = conn.prepare_cached(
+                "SELECT t.id, t.title, t.project_id, t.agent, m.id, m.role,
+                        snippet(messages_fts, 0, char(2), char(3), '…', 24),
+                        m.created_at
+                 FROM messages_fts
+                 JOIN messages m ON m.rowid = messages_fts.rowid
+                 JOIN threads t ON t.id = m.thread_id
+                 WHERE messages_fts MATCH ?1
+                   AND m.role IN ('user', 'assistant')
+                   AND t.deleted_at IS NULL
+                 ORDER BY bm25(messages_fts), m.created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![fts, limit], map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+        Some(Some(pid)) => {
+            let mut stmt = conn.prepare_cached(
+                "SELECT t.id, t.title, t.project_id, t.agent, m.id, m.role,
+                        snippet(messages_fts, 0, char(2), char(3), '…', 24),
+                        m.created_at
+                 FROM messages_fts
+                 JOIN messages m ON m.rowid = messages_fts.rowid
+                 JOIN threads t ON t.id = m.thread_id
+                 WHERE messages_fts MATCH ?1
+                   AND m.role IN ('user', 'assistant')
+                   AND t.deleted_at IS NULL
+                   AND t.project_id = ?2
+                 ORDER BY bm25(messages_fts), m.created_at DESC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![fts, pid, limit], map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+        Some(None) => {
+            let mut stmt = conn.prepare_cached(
+                "SELECT t.id, t.title, t.project_id, t.agent, m.id, m.role,
+                        snippet(messages_fts, 0, char(2), char(3), '…', 24),
+                        m.created_at
+                 FROM messages_fts
+                 JOIN messages m ON m.rowid = messages_fts.rowid
+                 JOIN threads t ON t.id = m.thread_id
+                 WHERE messages_fts MATCH ?1
+                   AND m.role IN ('user', 'assistant')
+                   AND t.deleted_at IS NULL
+                   AND t.project_id IS NULL
+                 ORDER BY bm25(messages_fts), m.created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![fts, limit], map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -53,6 +53,8 @@ pub struct SessionSpec {
     pub remote_mcp: Option<crate::remote::mcp::RemoteMcpLaunch>,
     /// Scoped per-session control channel token passed via `NEURON_MCP_TOKEN` to MCP servers only.
     pub mcp_token: Option<String>,
+    /// Root folder of the chat's Neuron project (None outside a project or in remote workspace scratch mode).
+    pub project_dir: Option<PathBuf>,
     /// Neuron's attachments folder (`<data_dir>/attachments`), pre-approved read-only for CLIs that open
     /// attached files with their own file tool (Antigravity).
     pub attachments_dir: Option<PathBuf>,

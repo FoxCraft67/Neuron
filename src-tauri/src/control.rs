@@ -243,11 +243,37 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value, token: Option<&s
             json(crate::interchat::chats_start(state, input).await?)
         }
         "chats_wait" => {
-            if auth.verify_mcp(token).is_none() && !auth.verify_admin(token) {
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
                 return Err(unauthorized());
             }
-            let input: crate::interchat::ChatsWaitInput = serde_json::from_value(args)?;
+            let mut input: crate::interchat::ChatsWaitInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
             json(crate::interchat::chats_wait(state, input).await?)
+        }
+        "chats_wait_multi" => {
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            let mut input: crate::interchat::ChatsWaitMultiInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
+            json(crate::interchat::chats_wait_multi(state, input).await?)
+        }
+        "chats_stop" => {
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            let mut input: crate::interchat::ChatsStopInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
+            json(crate::interchat::chats_stop(state, input).await?)
         }
         "chats_remote" => {
             let mcp_scope = auth.verify_mcp(token);
@@ -744,10 +770,12 @@ mod tests {
             assert!(request(&dir, "remote_set_level", json!({})).await.is_err());
 
             // Inter-chat control methods are whitelisted (and refused when mode != Send, not "unknown method").
-            for method in ["chats_send", "chats_start", "chats_wait"] {
+            for method in ["chats_send", "chats_start", "chats_stop", "chats_wait", "chats_wait_multi"] {
                 let args = match method {
                     "chats_send" => json!({ "threadId": "t1", "text": "hello" }),
                     "chats_start" => json!({ "agent": "claude_code", "prompt": "hello" }),
+                    "chats_stop" => json!({ "threadId": "t1" }),
+                    "chats_wait_multi" => json!({ "threadIds": ["t1"], "timeoutSec": 1 }),
                     _ => json!({ "threadId": "t1", "timeoutSec": 1 }),
                 };
                 let err = request(&dir, method, args).await.unwrap_err().to_string();

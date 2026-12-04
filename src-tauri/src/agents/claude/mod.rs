@@ -275,6 +275,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: None,
             mcp_token: None,
+            project_dir: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),

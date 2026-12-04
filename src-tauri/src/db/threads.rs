@@ -624,6 +624,37 @@ pub fn last_assistant_text(conn: &Connection, thread_id: &str) -> AppResult<Opti
     Ok(stmt.query_row([thread_id], |r| r.get(0)).optional()?)
 }
 
+/// Most recent non-empty assistant message strictly after the thread's latest user message (or any assistant message
+/// if the thread has no user messages yet). Prevents `wait` from returning a stale answer from an earlier turn.
+pub fn last_assistant_after_last_user(conn: &Connection, thread_id: &str) -> AppResult<Option<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.content FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+         WHERE m.thread_id = ?1
+           AND t.deleted_at IS NULL
+           AND m.role = 'assistant'
+           AND TRIM(m.content) != ''
+           AND m.seq > COALESCE((SELECT MAX(seq) FROM messages WHERE thread_id = ?1 AND role = 'user'), 0)
+         ORDER BY m.seq DESC LIMIT 1",
+    )?;
+    Ok(stmt.query_row([thread_id], |r| r.get(0)).optional()?)
+}
+
+/// Most recent non-empty error message strictly after the thread's latest user message, if any.
+pub fn last_error_after_last_user(conn: &Connection, thread_id: &str) -> AppResult<Option<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.content FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+         WHERE m.thread_id = ?1
+           AND t.deleted_at IS NULL
+           AND m.role = 'error'
+           AND TRIM(m.content) != ''
+           AND m.seq > COALESCE((SELECT MAX(seq) FROM messages WHERE thread_id = ?1 AND role = 'user'), 0)
+         ORDER BY m.seq DESC LIMIT 1",
+    )?;
+    Ok(stmt.query_row([thread_id], |r| r.get(0)).optional()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

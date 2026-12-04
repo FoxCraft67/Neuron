@@ -329,13 +329,15 @@ impl AgentRegistry {
         if runtime.agent == AgentKind::Generic {
             return None;
         }
-        let inter_chat = db.call(|c| crate::app_settings::load(c)).await.map(|s| s.inter_chat.mode).unwrap_or_default();
+        let inter_chat = db.call(|c| crate::app_settings::load(c)).await.map(|s| s.inter_chat).unwrap_or_default();
+        let allows_send = crate::memory::mcp::allows_chats_send(&inter_chat, runtime.agent.as_str());
         let memory_file = self.mcp.as_ref().map(|(_, paths)| paths.file_path.as_path());
         Some(crate::context::neuron_intro(
             memory_file,
             project_root(runtime),
             runtime.workspace.as_ref().map(|w| &w.target),
-            inter_chat,
+            inter_chat.mode,
+            allows_send,
         ))
     }
 
@@ -671,6 +673,9 @@ impl AgentRegistry {
             inter_chat_auto_send,
             remote_mcp,
             mcp_token: mcp_token.clone(),
+            project_dir: (runtime.workspace.is_none())
+                .then(|| project_root(runtime).map(std::path::Path::to_path_buf))
+                .flatten(),
             attachments_dir: Some(crate::attachments::root(&state.paths.data_dir)),
             generic,
             claude_default_tools,

@@ -10,8 +10,10 @@
 //! - `read_only` (chat in `plan` mode) blocks `Write`, `Edit` and `Run` on the target device itself.
 //! - `Run` attaches a drop guard that kills the full process tree on timeout or iroh stream cancellation.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,9 @@ use crate::util::now_ms;
 /// Max file size accepted by `Write` (1 MiB) and `Read` without slicing.
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_STREAM_COUNT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_READ_OUTPUT_BYTES: usize = 128 * 1024;
+const MAX_BATCH_READ_FILES: usize = 20;
 const MAX_DIR_ENTRIES: usize = 500;
 const MAX_SEARCH_WALK: usize = 25_000;
 const MAX_SEARCH_RESULTS: usize = 200;
@@ -40,6 +44,7 @@ const MAX_CMD_STREAM_BYTES: usize = 128 * 1024;
 const MAX_CMD_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 60;
 const MAX_RUN_TIMEOUT_SECS: u64 = 300;
+const GIT_OP_TIMEOUT_SECS: u64 = 15;
 const MAX_MARKDOWN_CONTENT_BYTES: usize = 200 * 1024;
 
 /// Capabilities advertised by a Neuron device over `remote_capabilities`.
@@ -68,12 +73,23 @@ pub enum SearchMode {
     Grep,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitOp {
+    Status,
+    Diff,
+    Log,
+    Branch,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum WorkspaceOp {
     Read {
         #[serde(default)]
         path: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
         offset: Option<usize>,
         limit: Option<usize>,
     },
@@ -93,6 +109,21 @@ pub enum WorkspaceOp {
         path: Option<String>,
         case_insensitive: Option<bool>,
         max_results: Option<usize>,
+        #[serde(default)]
+        regex: Option<bool>,
+        #[serde(default)]
+        include_hidden: Option<bool>,
+        #[serde(default)]
+        file_glob: Option<String>,
+    },
+    Git {
+        git_op: GitOp,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        staged: Option<bool>,
+        #[serde(default)]
+        limit: Option<usize>,
     },
     Run {
         command: String,
@@ -213,35 +244,103 @@ fn is_markdown(path: &Path) -> bool {
 
 const MAX_GLOB_PATTERN_CHARS: usize = 512;
 
-/// Simple glob matcher supporting `*`, `?` and `**` (case-insensitive on Windows), using two 1D DP rows.
+#[derive(Debug, Clone, Copy)]
+enum GlobTok {
+    /// `**/` — zero or more directory segments (so `src/**/*.rs` also matches `src/main.rs`).
+    DoubleStarSlash,
+    /// `**` — any sequence of characters including `/`.
+    DoubleStar,
+    /// `*` — any sequence of characters except `/`.
+    Star,
+    /// `?` — any single character except `/`.
+    AnyChar,
+    Literal(char),
+}
+
+fn tokenize_glob(pattern: &str) -> Option<Vec<GlobTok>> {
+    let chars: Vec<char> = pattern.replace('\\', "/").chars().collect();
+    if chars.len() > MAX_GLOB_PATTERN_CHARS {
+        return None;
+    }
+    let mut toks = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            while i < chars.len() && chars[i] == '*' {
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == '/' {
+                i += 1;
+                if !matches!(toks.last(), Some(GlobTok::DoubleStarSlash)) {
+                    toks.push(GlobTok::DoubleStarSlash);
+                }
+            } else if !matches!(toks.last(), Some(GlobTok::DoubleStar)) {
+                toks.push(GlobTok::DoubleStar);
+            }
+        } else {
+            match chars[i] {
+                '*' => {
+                    if !matches!(toks.last(), Some(GlobTok::Star)) {
+                        toks.push(GlobTok::Star);
+                    }
+                }
+                '?' => toks.push(GlobTok::AnyChar),
+                c => toks.push(GlobTok::Literal(c)),
+            }
+            i += 1;
+        }
+    }
+    Some(toks)
+}
+
+/// Simple glob matcher supporting `*`, `?`, `**` and `**/` (including root-level `src/**/*.rs`), using two 1D DP rows.
 fn glob_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
     let (p, t) = if case_insensitive {
         (pattern.to_ascii_lowercase(), text.to_ascii_lowercase())
     } else {
         (pattern.to_string(), text.to_string())
     };
-    let p: Vec<char> = p.replace('\\', "/").chars().collect();
-    if p.len() > MAX_GLOB_PATTERN_CHARS {
+    let Some(toks) = tokenize_glob(&p) else {
         return false;
-    }
+    };
     let t: Vec<char> = t.replace('\\', "/").chars().collect();
-    let (m, n) = (p.len(), t.len());
+    let n = t.len();
     let mut prev = vec![false; n + 1];
     let mut curr = vec![false; n + 1];
     prev[0] = true;
-    for i in 1..=m {
+    for tok in toks {
         curr.fill(false);
-        if p[i - 1] == '*' {
-            curr[0] = prev[0];
-        }
-        let is_double = p[i - 1] == '*' && ((i >= 2 && p[i - 2] == '*') || (i < m && p[i] == '*'));
-        for j in 1..=n {
-            curr[j] = match p[i - 1] {
-                '*' if is_double => prev[j] || curr[j - 1],
-                '*' => prev[j] || (t[j - 1] != '/' && curr[j - 1]),
-                '?' => t[j - 1] != '/' && prev[j - 1],
-                c => c == t[j - 1] && prev[j - 1],
-            };
+        match tok {
+            GlobTok::DoubleStarSlash => {
+                curr[0] = prev[0];
+                let mut seen_prev = prev[0];
+                for j in 1..=n {
+                    curr[j] = prev[j] || (t[j - 1] == '/' && seen_prev);
+                    seen_prev |= prev[j];
+                }
+            }
+            GlobTok::DoubleStar => {
+                curr[0] = prev[0];
+                for j in 1..=n {
+                    curr[j] = prev[j] || curr[j - 1];
+                }
+            }
+            GlobTok::Star => {
+                curr[0] = prev[0];
+                for j in 1..=n {
+                    curr[j] = prev[j] || (t[j - 1] != '/' && curr[j - 1]);
+                }
+            }
+            GlobTok::AnyChar => {
+                for j in 1..=n {
+                    curr[j] = t[j - 1] != '/' && prev[j - 1];
+                }
+            }
+            GlobTok::Literal(c) => {
+                for j in 1..=n {
+                    curr[j] = c == t[j - 1] && prev[j - 1];
+                }
+            }
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -285,13 +384,13 @@ impl Drop for KillOnDrop {
     }
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
+async fn read_capped_into<R: tokio::io::AsyncRead + Unpin>(mut reader: R, dest: Arc<Mutex<Vec<u8>>>, limit: usize) {
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                let mut buf = dest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if buf.len() < limit {
                     let take = n.min(limit - buf.len());
                     buf.extend_from_slice(&chunk[..take]);
@@ -299,16 +398,16 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usiz
             }
         }
     }
-    buf
 }
 
-fn exec_read(
+fn read_single_target(
     root: &Path,
     scope: WorkspaceScope,
     path: &str,
     offset: Option<usize>,
     limit: Option<usize>,
-) -> AppResult<WorkspaceOpResult> {
+    output_budget: usize,
+) -> AppResult<String> {
     let target = resolve_confined(root, path, scope, false)?;
     if target.is_dir() {
         let mut dirs = Vec::new();
@@ -330,42 +429,140 @@ fn exec_read(
         if total > MAX_DIR_ENTRIES {
             lines.push(format!("[… {} more entries]", total - MAX_DIR_ENTRIES));
         }
-        return Ok(WorkspaceOpResult {
-            text: if lines.is_empty() { "(empty directory)".into() } else { lines.join("\n") },
-            is_error: false,
-            change: None,
-        });
+        return Ok(if lines.is_empty() { "(empty directory)".into() } else { lines.join("\n") });
     }
 
     let meta = std::fs::metadata(&target)?;
-    if meta.len() > MAX_READ_FILE_BYTES {
+    let sliced = offset.is_some() || limit.is_some();
+    if !sliced && meta.len() > MAX_READ_FILE_BYTES {
         return Err(AppError::Invalid(crate::tr!(
-            "fichier trop volumineux ({} octets, max {} Mo)",
-            "file too large ({} bytes, max {} MB)",
+            "fichier trop volumineux ({} octets, max {} Mo sans offset/limit — passe offset et limit pour lire par tranches)",
+            "file too large ({} bytes, max {} MB without offset/limit — pass offset and limit to read slices)",
             meta.len(),
             MAX_READ_FILE_BYTES / (1024 * 1024)
         )));
     }
-    let bytes = std::fs::read(&target)?;
-    let content = String::from_utf8(bytes).map_err(|_| {
-        AppError::Invalid(crate::tr!("fichier binaire non lisible en UTF-8", "binary file (not UTF-8)"))
-    })?;
-    let all_lines: Vec<&str> = content.lines().collect();
-    let total = all_lines.len();
-    let start = offset.unwrap_or(1).saturating_sub(1).min(total);
-    let count = limit.unwrap_or(400).clamp(1, 2000);
-    let end = (start + count).min(total);
+
+    let start_line = offset.unwrap_or(1).max(1);
+    let max_lines = limit.unwrap_or(400).clamp(1, 2000);
+    let file = std::fs::File::open(&target)?;
+    let mut reader = BufReader::new(file);
+    let mut raw_line = Vec::new();
     let mut out = String::new();
-    for (idx, line) in all_lines[start..end].iter().enumerate() {
-        let formatted = format!("{}: {line}\n", start + idx + 1);
-        if out.len() + formatted.len() > MAX_READ_OUTPUT_BYTES {
-            out.push_str("[… output truncated]\n");
+    let mut line_no = 0usize;
+    let mut first_shown = 0usize;
+    let mut last_shown = 0usize;
+    let mut truncated_bytes = false;
+    let mut more_lines = false;
+    let count_total = meta.len() <= MAX_STREAM_COUNT_BYTES;
+
+    loop {
+        raw_line.clear();
+        let n = reader.read_until(b'\n', &mut raw_line)?;
+        if n == 0 {
             break;
         }
+        line_no += 1;
+        if line_no < start_line {
+            if line_no == 1 && raw_line.contains(&0) {
+                return Err(AppError::Invalid(crate::tr!(
+                    "fichier binaire non lisible en UTF-8",
+                    "binary file (not UTF-8)"
+                )));
+            }
+            continue;
+        }
+        if last_shown - first_shown.saturating_sub(1) >= max_lines && first_shown > 0 || truncated_bytes {
+            more_lines = true;
+            if !count_total {
+                break;
+            }
+            continue;
+        }
+        if raw_line.contains(&0) {
+            return Err(AppError::Invalid(crate::tr!(
+                "fichier binaire non lisible en UTF-8",
+                "binary file (not UTF-8)"
+            )));
+        }
+        let line_str = std::str::from_utf8(&raw_line).map_err(|_| {
+            AppError::Invalid(crate::tr!("fichier binaire non lisible en UTF-8", "binary file (not UTF-8)"))
+        })?;
+        let trimmed = line_str.trim_end_matches(['\r', '\n']);
+        let formatted = format!("{line_no}: {trimmed}\n");
+        if out.len() + formatted.len() > output_budget {
+            truncated_bytes = true;
+            more_lines = true;
+            if !count_total {
+                break;
+            }
+            continue;
+        }
+        if first_shown == 0 {
+            first_shown = line_no;
+        }
+        last_shown = line_no;
         out.push_str(&formatted);
     }
-    if end < total {
-        out.push_str(&format!("[showing lines {}-{} of {}]", start + 1, end, total));
+
+    if truncated_bytes {
+        out.push_str("[… output truncated]\n");
+    }
+    if more_lines && first_shown > 0 {
+        if count_total {
+            out.push_str(&format!("[showing lines {first_shown}-{last_shown} of {line_no}]"));
+        } else {
+            out.push_str(&format!("[showing lines {first_shown}-{last_shown}, more lines follow]"));
+        }
+    }
+    Ok(out)
+}
+
+fn exec_read(
+    root: &Path,
+    scope: WorkspaceScope,
+    path: &str,
+    paths: Option<&[String]>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> AppResult<WorkspaceOpResult> {
+    let Some(batch) = paths.filter(|list| !list.is_empty()) else {
+        let text = read_single_target(root, scope, path, offset, limit, MAX_READ_OUTPUT_BYTES)?;
+        return Ok(WorkspaceOpResult { text, is_error: false, change: None });
+    };
+    if batch.len() > MAX_BATCH_READ_FILES {
+        return Err(AppError::Invalid(crate::tr!(
+            "trop de fichiers demandés (max {MAX_BATCH_READ_FILES})",
+            "too many files requested (max {MAX_BATCH_READ_FILES})"
+        )));
+    }
+    let mut out = String::new();
+    let mut remaining = MAX_READ_OUTPUT_BYTES;
+    for (idx, p) in batch.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let header = format!("=== {p} ===\n");
+        if remaining <= header.len() + 64 {
+            out.push_str("[… batch output truncated]\n");
+            break;
+        }
+        out.push_str(&header);
+        remaining = remaining.saturating_sub(header.len());
+        match read_single_target(root, scope, p, offset, limit, remaining) {
+            Ok(body) => {
+                remaining = remaining.saturating_sub(body.len());
+                out.push_str(&body);
+                if !body.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Err(err) => {
+                let msg = format!("[error: {err}]\n");
+                remaining = remaining.saturating_sub(msg.len());
+                out.push_str(&msg);
+            }
+        }
     }
     Ok(WorkspaceOpResult { text: out, is_error: false, change: None })
 }
@@ -452,23 +649,55 @@ fn exec_edit(
     })
 }
 
-fn exec_search(
-    root: &Path,
-    scope: WorkspaceScope,
+struct SearchOptions<'a> {
     mode: SearchMode,
-    pattern: &str,
-    subpath: Option<&str>,
+    pattern: &'a str,
+    subpath: Option<&'a str>,
     case_insensitive: bool,
     max_results: Option<usize>,
-) -> AppResult<WorkspaceOpResult> {
-    if pattern.trim().is_empty() {
+    use_regex: bool,
+    include_hidden: bool,
+    file_glob: Option<&'a str>,
+}
+
+fn exec_search(root: &Path, scope: WorkspaceScope, opts: SearchOptions<'_>) -> AppResult<WorkspaceOpResult> {
+    if opts.pattern.trim().is_empty() {
         return Err(AppError::Invalid(crate::tr!("motif de recherche vide", "empty search pattern")));
     }
+    if opts.mode == SearchMode::Glob && opts.pattern.chars().count() > MAX_GLOB_PATTERN_CHARS {
+        return Err(AppError::Invalid(crate::tr!(
+            "motif glob trop long (max {MAX_GLOB_PATTERN_CHARS} caractères)",
+            "glob pattern too long (max {MAX_GLOB_PATTERN_CHARS} chars)"
+        )));
+    }
+    let compiled_re = if opts.mode == SearchMode::Grep && opts.use_regex {
+        Some(
+            regex::RegexBuilder::new(opts.pattern)
+                .case_insensitive(opts.case_insensitive)
+                .size_limit(256 * 1024)
+                .build()
+                .map_err(|e| {
+                    AppError::Invalid(crate::tr!("expression régulière invalide : {e}", "invalid regex: {e}"))
+                })?,
+        )
+    } else {
+        None
+    };
+    let file_glob = opts.file_glob.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(fg) = file_glob {
+        if fg.chars().count() > MAX_GLOB_PATTERN_CHARS {
+            return Err(AppError::Invalid(crate::tr!(
+                "file_glob trop long (max {MAX_GLOB_PATTERN_CHARS} caractères)",
+                "file_glob too long (max {MAX_GLOB_PATTERN_CHARS} chars)"
+            )));
+        }
+    }
+
     let root_canon = std::fs::canonicalize(root)?;
-    let base = resolve_confined(root, subpath.unwrap_or("."), scope, false)?;
-    let limit = max_results.unwrap_or(100).clamp(1, MAX_SEARCH_RESULTS);
+    let base = resolve_confined(root, opts.subpath.unwrap_or("."), scope, false)?;
+    let limit = opts.max_results.unwrap_or(100).clamp(1, MAX_SEARCH_RESULTS);
     let walker = ignore::WalkBuilder::new(&base)
-        .hidden(true)
+        .hidden(!opts.include_hidden)
         .git_ignore(true)
         .git_global(false)
         .filter_entry(|e| e.file_name() != ".git")
@@ -476,8 +705,8 @@ fn exec_search(
 
     let mut out = String::new();
     let mut found = 0usize;
-    let needle_lower = case_insensitive.then(|| pattern.to_ascii_lowercase());
-    let effective_ci = case_insensitive || (mode == SearchMode::Glob && cfg!(windows));
+    let needle_lower = (!opts.use_regex && opts.case_insensitive).then(|| opts.pattern.to_ascii_lowercase());
+    let effective_ci = opts.case_insensitive || cfg!(windows);
 
     for entry in walker.flatten().take(MAX_SEARCH_WALK) {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -485,13 +714,11 @@ fn exec_search(
         }
         let path = entry.path();
         let rel = display_rel(path, &root_canon);
-        match mode {
+        let file_name = path.file_name().and_then(|n| n.to_str());
+        match opts.mode {
             SearchMode::Glob => {
-                let matched = glob_match(pattern, &rel, effective_ci)
-                    || path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|name| glob_match(pattern, name, effective_ci));
+                let matched = glob_match(opts.pattern, &rel, effective_ci)
+                    || file_name.is_some_and(|name| glob_match(opts.pattern, name, effective_ci));
                 if matched {
                     out.push_str(&rel);
                     out.push('\n');
@@ -499,15 +726,25 @@ fn exec_search(
                 }
             }
             SearchMode::Grep => {
+                if let Some(fg) = file_glob {
+                    let ok = glob_match(fg, &rel, effective_ci)
+                        || file_name.is_some_and(|name| glob_match(fg, name, effective_ci));
+                    if !ok {
+                        continue;
+                    }
+                }
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.len() > MAX_WRITE_BYTES as u64 {
                     continue;
                 }
                 let Ok(content) = std::fs::read_to_string(path) else { continue };
                 for (idx, line) in content.lines().enumerate() {
-                    let hit = match &needle_lower {
-                        Some(lower) => line.to_ascii_lowercase().contains(lower),
-                        None => line.contains(pattern),
+                    let hit = if let Some(re) = compiled_re.as_ref() {
+                        re.is_match(line)
+                    } else if let Some(lower) = needle_lower.as_ref() {
+                        line.to_ascii_lowercase().contains(lower)
+                    } else {
+                        line.contains(opts.pattern)
                     };
                     if hit {
                         let snippet: String = line.chars().take(240).collect();
@@ -529,6 +766,123 @@ fn exec_search(
         out = "No matches found.".into();
     }
     Ok(WorkspaceOpResult { text: out, is_error: false, change: None })
+}
+
+async fn exec_git(
+    root: &Path,
+    scope: WorkspaceScope,
+    git_op: GitOp,
+    subpath: Option<&str>,
+    staged: bool,
+    limit: Option<usize>,
+) -> AppResult<WorkspaceOpResult> {
+    let root_canon = std::fs::canonicalize(root).map_err(|_| {
+        AppError::NotFound(crate::tr!(
+            "dossier de travail introuvable : {}",
+            "working folder not found: {}",
+            root.display()
+        ))
+    })?;
+    let confined_rel = match subpath.map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
+        Some(raw) => {
+            let resolved = resolve_confined(root, raw, scope, false)?;
+            Some(display_rel(&resolved, &root_canon))
+        }
+        None => None,
+    };
+    let mut args: Vec<String> = match git_op {
+        GitOp::Status => vec!["status".into(), "--short".into(), "--branch".into()],
+        GitOp::Diff => {
+            let mut a = vec!["diff".into()];
+            if staged {
+                a.push("--staged".into());
+            }
+            a
+        }
+        GitOp::Log => {
+            let n = limit.unwrap_or(20).clamp(1, 50);
+            vec!["log".into(), "--oneline".into(), "-n".into(), n.to_string()]
+        }
+        GitOp::Branch => vec!["branch".into(), "--list".into(), "--verbose".into()],
+    };
+    if let Some(rel) = confined_rel {
+        if matches!(git_op, GitOp::Diff | GitOp::Log | GitOp::Status) {
+            args.push("--".into());
+            args.push(rel);
+        }
+    }
+
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(&args).current_dir(&root_canon).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    if let Some(path) = crate::env_path::path() {
+        cmd.env("PATH", path);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| AppError::Other(format!("git spawn failed: {e}")))?;
+    let mut guard = KillOnDrop { pid: child.id() };
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let out_task =
+        child.stdout.take().map(|r| tokio::spawn(read_capped_into(r, Arc::clone(&out_buf), MAX_CMD_STREAM_BYTES)));
+    let err_task =
+        child.stderr.take().map(|r| tokio::spawn(read_capped_into(r, Arc::clone(&err_buf), MAX_CMD_STREAM_BYTES)));
+
+    let timeout = Duration::from_secs(GIT_OP_TIMEOUT_SECS);
+    let wait_res = tokio::time::timeout(timeout, async {
+        let status = child.wait().await;
+        if let Some(t) = out_task {
+            let _ = t.await;
+        }
+        if let Some(t) = err_task {
+            let _ = t.await;
+        }
+        status
+    })
+    .await;
+
+    match wait_res {
+        Ok(status) => {
+            guard.disarm();
+            let status = status.map_err(|e| AppError::Other(format!("git wait failed: {e}")))?;
+            let out_str = String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                .into_owned();
+            let err_str = String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                .into_owned();
+            let mut combined = String::new();
+            if !out_str.is_empty() {
+                combined.push_str(&out_str);
+            }
+            if !err_str.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str("[stderr]\n");
+                combined.push_str(&err_str);
+            }
+            let text = if combined.trim().is_empty() {
+                "(no output)".into()
+            } else {
+                truncate_head_tail(combined.trim_end(), MAX_CMD_OUTPUT_BYTES)
+            };
+            Ok(WorkspaceOpResult { text, is_error: !status.success(), change: None })
+        }
+        Err(_) => {
+            drop(guard);
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            Ok(WorkspaceOpResult {
+                text: format!("git timed out after {} s", timeout.as_secs()),
+                is_error: true,
+                change: None,
+            })
+        }
+    }
 }
 
 async fn exec_run(
@@ -573,36 +927,56 @@ async fn exec_run(
 
     let mut child = cmd.spawn().map_err(|e| AppError::Other(format!("spawn failed: {e}")))?;
     let mut guard = KillOnDrop { pid: child.id() };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let mut out_task =
+        child.stdout.take().map(|r| tokio::spawn(read_capped_into(r, Arc::clone(&out_buf), MAX_CMD_STREAM_BYTES)));
+    let mut err_task =
+        child.stderr.take().map(|r| tokio::spawn(read_capped_into(r, Arc::clone(&err_buf), MAX_CMD_STREAM_BYTES)));
 
     let wait_all = async {
-        let out_fut = async {
-            match stdout {
-                Some(r) => read_capped(r, MAX_CMD_STREAM_BYTES).await,
-                None => Vec::new(),
-            }
-        };
-        let err_fut = async {
-            match stderr {
-                Some(r) => read_capped(r, MAX_CMD_STREAM_BYTES).await,
-                None => Vec::new(),
-            }
-        };
-        let (out_bytes, err_bytes, status) = tokio::join!(out_fut, err_fut, child.wait());
-        (out_bytes, err_bytes, status)
+        let status = child.wait().await;
+        if let Some(t) = out_task.take() {
+            let _ = t.await;
+        }
+        if let Some(t) = err_task.take() {
+            let _ = t.await;
+        }
+        status
     };
 
-    let (out_bytes, err_bytes, status) = match tokio::time::timeout(timeout, wait_all).await {
+    let status = match tokio::time::timeout(timeout, wait_all).await {
         Ok(res) => {
             guard.disarm();
             res
         }
         Err(_) => {
             drop(guard);
-            let _ = child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            if let Some(t) = out_task.take() {
+                let _ = tokio::time::timeout(Duration::from_millis(500), t).await;
+            }
+            if let Some(t) = err_task.take() {
+                let _ = tokio::time::timeout(Duration::from_millis(500), t).await;
+            }
+            let out_str = String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                .into_owned();
+            let err_str = String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                .into_owned();
+            let mut combined = format!("Command timed out after {} s", timeout.as_secs());
+            if !out_str.is_empty() {
+                combined.push('\n');
+                combined.push_str(&out_str);
+            }
+            if !err_str.is_empty() {
+                if !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str("[stderr]\n");
+                combined.push_str(&err_str);
+            }
             return Ok(WorkspaceOpResult {
-                text: format!("Command timed out after {} s", timeout.as_secs()),
+                text: truncate_head_tail(combined.trim_end(), MAX_CMD_OUTPUT_BYTES),
                 is_error: true,
                 change: None,
             });
@@ -611,8 +985,10 @@ async fn exec_run(
 
     let status = status.map_err(|e| AppError::Other(format!("wait failed: {e}")))?;
     let code = status.code().unwrap_or(-1);
-    let out_str = String::from_utf8_lossy(&out_bytes);
-    let err_str = String::from_utf8_lossy(&err_bytes);
+    let out_str =
+        String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_owned();
+    let err_str =
+        String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_owned();
     let mut combined = format!("exit code: {code}\n");
     if !out_str.is_empty() {
         combined.push_str(&out_str);
@@ -653,8 +1029,8 @@ pub async fn execute(
     }
     let root = root_cwd.to_path_buf();
     match op {
-        WorkspaceOp::Read { path, offset, limit } => {
-            tokio::task::spawn_blocking(move || exec_read(&root, scope, &path, offset, limit)).await?
+        WorkspaceOp::Read { path, paths, offset, limit } => {
+            tokio::task::spawn_blocking(move || exec_read(&root, scope, &path, paths.as_deref(), offset, limit)).await?
         }
         WorkspaceOp::Write { path, content } => {
             tokio::task::spawn_blocking(move || exec_write(&root, scope, &path, &content)).await?
@@ -665,19 +1041,36 @@ pub async fn execute(
             })
             .await?
         }
-        WorkspaceOp::Search { mode, pattern, path, case_insensitive, max_results } => {
+        WorkspaceOp::Search {
+            mode,
+            pattern,
+            path,
+            case_insensitive,
+            max_results,
+            regex,
+            include_hidden,
+            file_glob,
+        } => {
             tokio::task::spawn_blocking(move || {
                 exec_search(
                     &root,
                     scope,
-                    mode,
-                    &pattern,
-                    path.as_deref(),
-                    case_insensitive.unwrap_or(false),
-                    max_results,
+                    SearchOptions {
+                        mode,
+                        pattern: &pattern,
+                        subpath: path.as_deref(),
+                        case_insensitive: case_insensitive.unwrap_or(false),
+                        max_results,
+                        use_regex: regex.unwrap_or(false),
+                        include_hidden: include_hidden.unwrap_or(false),
+                        file_glob: file_glob.as_deref(),
+                    },
                 )
             })
             .await?
+        }
+        WorkspaceOp::Git { git_op, path, staged, limit } => {
+            exec_git(&root, scope, git_op, path.as_deref(), staged.unwrap_or(false), limit).await
         }
         WorkspaceOp::Run { command, cwd, timeout_secs } => {
             exec_run(&root, scope, &command, cwd.as_deref(), timeout_secs).await
@@ -889,13 +1282,36 @@ mod tests {
             WorkspaceScope::ProjectOnly,
             true,
             false,
-            WorkspaceOp::Read { path: "src/hello.rs".into(), offset: Some(1), limit: Some(10) },
+            WorkspaceOp::Read { path: "src/hello.rs".into(), paths: None, offset: Some(1), limit: Some(10) },
         )
         .await
         .unwrap();
         assert!(read.text.contains("2:     println!(\"bonjour\");"));
 
-        // Search (glob + grep).
+        // Batch read reads multiple files with inline error reporting for missing ones.
+        let batch = execute(
+            &root,
+            WorkspaceScope::ProjectOnly,
+            true,
+            false,
+            WorkspaceOp::Read {
+                path: String::new(),
+                paths: Some(vec!["src/hello.rs".into(), "missing.rs".into()]),
+                offset: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(batch.text.contains("=== src/hello.rs ==="));
+        assert!(batch.text.contains("=== missing.rs ===") && batch.text.contains("[error:"));
+
+        // Search (glob including root-level `src/**/*.rs` + grep with regex & file_glob).
+        assert!(glob_match("src/**/*.rs", "src/main.rs", false));
+        assert!(glob_match("src/**/*.rs", "src/a/b/main.rs", false));
+        assert!(!glob_match("src/**/main.rs", "src/not_main.rs", false));
+        assert!(glob_match("**/*.rs", "main.rs", false));
+
         let glob = execute(
             &root,
             WorkspaceScope::ProjectOnly,
@@ -903,10 +1319,13 @@ mod tests {
             false,
             WorkspaceOp::Search {
                 mode: SearchMode::Glob,
-                pattern: "**/*.rs".into(),
+                pattern: "src/**/*.rs".into(),
                 path: None,
                 case_insensitive: None,
                 max_results: None,
+                regex: None,
+                include_hidden: None,
+                file_glob: None,
             },
         )
         .await
@@ -920,15 +1339,32 @@ mod tests {
             false,
             WorkspaceOp::Search {
                 mode: SearchMode::Grep,
-                pattern: "bonjour".into(),
+                pattern: "bon(jour|soir)".into(),
                 path: None,
                 case_insensitive: None,
                 max_results: None,
+                regex: Some(true),
+                include_hidden: None,
+                file_glob: Some("*.rs".into()),
             },
         )
         .await
         .unwrap();
         assert!(grep.text.contains("src/hello.rs:2:"));
+
+        // Read-only git works even in plan mode and with shell disabled (tested on the repo root).
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let git_res = execute(
+            repo_root,
+            WorkspaceScope::ProjectOnly,
+            true,
+            false,
+            WorkspaceOp::Git { git_op: GitOp::Status, path: None, staged: None, limit: None },
+        )
+        .await
+        .unwrap();
+        assert!(!git_res.is_error, "{}", git_res.text);
+        assert!(git_res.text.contains("##"));
 
         // Read-only (plan mode) refuses mutations and shell.
         for op in [

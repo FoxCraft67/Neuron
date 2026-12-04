@@ -14,6 +14,10 @@ use crate::agents::{AdapterEvent, SessionCommand, SessionHandle, kill_process_tr
 use crate::error::{AppError, AppResult};
 
 const STDERR_TAIL_BYTES: usize = 4096;
+/// Environment variable carrying the current Neuron thread id to child processes (fallback for global MCP servers).
+pub const THREAD_ID_ENV: &str = "NEURON_THREAD_ID";
+/// Environment variable carrying the current Neuron project root folder (fallback for global MCP servers).
+pub const PROJECT_DIR_ENV: &str = "NEURON_PROJECT_DIR";
 
 /// Build a command that never opens a console window on Windows.
 pub fn command(binary: &str, args: &[String], cwd: &Path) -> Command {
@@ -109,8 +113,11 @@ where
         )));
     }
     let mut cmd = command(binary, args, cwd);
+    // Always expose the chat id (and force-override any `NEURON_*` keys from `extra_env` so a stale outer
+    // environment can never shadow the per-session token, thread id, or project root).
+    cmd.env(THREAD_ID_ENV, &thread_id);
     for (key, value) in extra_env {
-        if std::env::var_os(key).is_none() {
+        if key.starts_with("NEURON_") || std::env::var_os(key).is_none() {
             cmd.env(key, value);
         }
     }

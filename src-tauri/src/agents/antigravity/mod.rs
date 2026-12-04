@@ -29,8 +29,8 @@ const REMOTE_SERVER_KEY: &str = "remote";
 const REMOTE_RULES_MD: &str = "# Remote Workspace Mode\n\n\
 This chat operates on a **remote device** through the `neuron_remote` MCP server.\n\
 Your local working directory is an isolated empty scratch folder on the AI host.\n\n\
-- ALWAYS use the `neuron_remote` MCP tools (`remote_read`, `remote_write`, `remote_edit`, `remote_search`, `remote_run`) \
-to inspect files, search code, edit files, and run commands on the target device.\n\
+- ALWAYS use the `neuron_remote` MCP tools (`remote_read`, `remote_write`, `remote_edit`, `remote_search`, `remote_git`, `remote_run`) \
+to inspect files, search code, inspect git, edit files, and run commands on the target device.\n\
 - NEVER use local shell or file-editing tools (`run_command`, `write_file`, `edit_file`, `replace_file_content`, \
 `multi_replace_file_content`, `list_dir`, `find_by_name`, `grep_search`) for project work.\n\
 - Only use `read_file` when Antigravity needs to read a lazy MCP tool schema file under `.gemini/antigravity-cli/mcp/neuron_remote/`.\n";
@@ -195,11 +195,15 @@ impl AgentAdapter for AntigravityAdapter {
         }
         let mut extra_env: Vec<(&str, &str)> = Vec::new();
         // `agy` spawns the globally registered `neuron` memory/chats MCP server as a child process: pass the
-        // scoped per-session token so `neuron_chats_send` / remote `neuron_chats` authenticate on the control channel.
+        // scoped per-session token and project root so `neuron_project_context` / `neuron_chats_send` work reliably.
         if spec.mcp.is_some()
             && let Some(tok) = spec.mcp_token.as_deref()
         {
             extra_env.push((crate::control::MCP_TOKEN_ENV, tok));
+        }
+        let project_dir_str = spec.project_dir.as_ref().map(|p| p.display().to_string());
+        if let Some(dir) = project_dir_str.as_deref() {
+            extra_env.push((crate::agents::process::PROJECT_DIR_ENV, dir));
         }
         let mut parser = AntigravityParser::new(uuid::Uuid::new_v4().simple().to_string());
         spawn_stream_session(
@@ -233,6 +237,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: None,
             mcp_token: None,
+            project_dir: None,
             attachments_dir: Some(PathBuf::from(r"C:\Users\alice\AppData\Roaming\dev.neuron.app\attachments")),
             generic: None,
             claude_default_tools: Vec::new(),
@@ -269,6 +274,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: Some(remote.clone()),
             mcp_token: Some("tok-42".into()),
+            project_dir: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -315,6 +321,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: None,
             mcp_token: None,
+            project_dir: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -352,6 +359,7 @@ mod tests {
             inter_chat_auto_send: false,
             remote_mcp: None,
             mcp_token: None,
+            project_dir: None,
             attachments_dir: Some(PathBuf::from("/att")),
             generic: None,
             claude_default_tools: Vec::new(),

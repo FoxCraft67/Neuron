@@ -38,6 +38,8 @@ pub const DEFAULT_WAIT_TIMEOUT_SEC: u64 = 120;
 pub const MAX_WAIT_TIMEOUT_SEC: u64 = 600;
 /// Maximum characters returned for the target's last assistant answer (keeping the end).
 pub const MAX_WAIT_ANSWER_CHARS: usize = 6_000;
+/// Maximum number of chats awaited together in `wait` multi-id mode.
+pub const MAX_WAIT_MULTI_IDS: usize = 10;
 
 /// Per-caller turn counter: `caller_thread_id -> (latest_user_message_id, sends_this_turn)`.
 fn quota_map() -> &'static Mutex<HashMap<String, (String, u32)>> {
@@ -146,6 +148,10 @@ pub struct ChatsStartInput {
     pub title: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, alias = "permission_mode")]
+    pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,9 +164,27 @@ pub struct ChatsStartReply {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChatsWaitInput {
-    pub thread_id: String,
+pub struct ChatsStopInput {
     #[serde(default)]
+    pub caller_thread_id: Option<String>,
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsStopReply {
+    pub thread_id: String,
+    pub title: String,
+    pub was_running: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsWaitInput {
+    #[serde(default)]
+    pub caller_thread_id: Option<String>,
+    pub thread_id: String,
+    #[serde(default, alias = "timeout_sec")]
     pub timeout_sec: Option<u64>,
 }
 
@@ -174,6 +198,88 @@ pub struct ChatsWaitReply {
     pub awaiting_approval: bool,
     pub summary: Option<String>,
     pub answer: Option<String>,
+    /// Most recent error message after the last user turn when the chat errored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsWaitMultiInput {
+    #[serde(default)]
+    pub caller_thread_id: Option<String>,
+    pub thread_ids: Vec<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default, alias = "timeout_sec")]
+    pub timeout_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsWaitMultiReply {
+    pub mode: String,
+    pub timed_out: bool,
+    pub results: Vec<ChatsWaitReply>,
+}
+
+/// Validates `permissionMode` for `neuron_chats_send` `start`: only safe interactive/plan modes are allowed
+/// (`bypassPermissions` and `auto`/`dontAsk` are always refused).
+pub fn validate_start_permission_mode(raw: Option<&str>) -> AppResult<Option<String>> {
+    let Some(mode) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match mode {
+        "plan" | "manual" | "acceptEdits" => Ok(Some(mode.to_string())),
+        _ => Err(AppError::Invalid(crate::tr!(
+            "permissionMode refusé : « {mode} » (autorisés : plan, manual, acceptEdits)",
+            "permissionMode refused: “{mode}” (allowed: plan, manual, acceptEdits)"
+        ))),
+    }
+}
+
+/// Validates `effort` for `neuron_chats_send` `start`.
+pub fn validate_start_effort(raw: Option<&str>) -> AppResult<Option<String>> {
+    let Some(effort) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match effort {
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => Ok(Some(effort.to_string())),
+        _ => Err(AppError::Invalid(crate::tr!(
+            "effort invalide : « {effort} » (attendu : minimal, low, medium, high, xhigh, max, ultra)",
+            "invalid effort: “{effort}” (expected: minimal, low, medium, high, xhigh, max, ultra)"
+        ))),
+    }
+}
+
+fn validate_wait_mode(raw: Option<&str>) -> AppResult<&'static str> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all") {
+        "all" => Ok("all"),
+        "any" => Ok("any"),
+        other => Err(AppError::Invalid(crate::tr!(
+            "mode d'attente invalide : « {other} » (attendu : any ou all)",
+            "invalid wait mode: “{other}” (expected: any or all)"
+        ))),
+    }
+}
+
+fn ensure_project_scope(
+    scope: InterChatScope,
+    caller: Option<&CallerInfo>,
+    target_project_id: Option<&str>,
+    target_id: &str,
+) -> AppResult<()> {
+    if scope != InterChatScope::Project {
+        return Ok(());
+    }
+    // Fail-closed: in Project scope, a missing caller cannot reach project-scoped targets.
+    let Some(c_info) = caller else {
+        return Err(AppError::NotFound(crate::tr!("chat introuvable : {target_id}", "chat not found: {target_id}")));
+    };
+    if target_project_id != c_info.thread.project_id.as_deref() {
+        return Err(AppError::NotFound(crate::tr!("chat introuvable : {target_id}", "chat not found: {target_id}")));
+    }
+    Ok(())
 }
 
 struct CallerInfo {
@@ -268,16 +374,7 @@ pub async fn chats_send(state: &Shared, input: ChatsSendInput) -> AppResult<Chat
                         "cannot send a message to an archived chat"
                     )));
                 }
-                if settings.inter_chat.scope == InterChatScope::Project {
-                    if let Some(ref c_info) = caller {
-                        if target.project_id != c_info.thread.project_id {
-                            return Err(AppError::NotFound(crate::tr!(
-                                "chat introuvable : {tid}",
-                                "chat not found: {tid}"
-                            )));
-                        }
-                    }
-                }
+                ensure_project_scope(settings.inter_chat.scope, caller.as_ref(), target.project_id.as_deref(), &tid)?;
                 Ok((caller, target))
             })
             .await?
@@ -306,6 +403,8 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
     if !state.agents.supports(input.agent) {
         return Err(AppError::Invalid(crate::tr!("agent non pris en charge", "unsupported agent")));
     }
+    let permission_mode = validate_start_permission_mode(input.permission_mode.as_deref())?;
+    let effort = validate_start_effort(input.effort.as_deref())?;
     let caller_id = input.caller_thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let requested_project = input.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
@@ -327,8 +426,9 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
                             )));
                         }
                         if settings.inter_chat.scope == InterChatScope::Project {
-                            if let Some(ref c_info) = caller {
-                                if c_info.thread.project_id.as_deref() != Some(pid.as_str()) {
+                            match caller.as_ref() {
+                                Some(c_info) if c_info.thread.project_id.as_deref() == Some(pid.as_str()) => {}
+                                _ => {
                                     return Err(AppError::NotFound(crate::tr!(
                                         "projet introuvable : {pid}",
                                         "project not found: {pid}"
@@ -357,8 +457,8 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
             agent: input.agent,
             cwd: None,
             model: input.model,
-            effort: None,
-            permission_mode: None,
+            effort,
+            permission_mode,
             title: input.title,
             project_id: effective_project,
             prompt: None,
@@ -379,16 +479,112 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
     Ok(ChatsStartReply { thread_id: created.id, title, agent: created.agent })
 }
 
+/// Stops an active chat under the same inter-chat guardrails as `chats_send`.
+pub async fn chats_stop(state: &Shared, input: ChatsStopInput) -> AppResult<ChatsStopReply> {
+    let thread_id = input.thread_id.trim().to_string();
+    if thread_id.is_empty() {
+        return Err(AppError::Invalid(crate::tr!("identifiant de chat manquant", "missing chat id")));
+    }
+    let caller_id = input.caller_thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if caller_id.as_deref() == Some(thread_id.as_str()) {
+        return Err(AppError::Invalid(crate::tr!(
+            "impossible d'arrêter ce même chat",
+            "cannot stop the caller's own chat"
+        )));
+    }
+    let target = {
+        let tid = thread_id.clone();
+        state
+            .db
+            .call(move |c| {
+                let settings = crate::app_settings::load(c)?;
+                require_send_mode(settings.inter_chat.mode)?;
+                let caller = load_caller(c, caller_id.as_deref())?;
+                let target = threads::get(c, &tid)?.ok_or_else(|| {
+                    AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
+                })?;
+                if target.archived_at.is_some() {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "impossible d'arrêter un chat archivé",
+                        "cannot stop an archived chat"
+                    )));
+                }
+                ensure_project_scope(settings.inter_chat.scope, caller.as_ref(), target.project_id.as_deref(), &tid)?;
+                Ok(target)
+            })
+            .await?
+    };
+
+    let was_running = target.status.is_active() || state.agents.is_running(&thread_id);
+    if was_running {
+        state.agents.stop(&state.events, &state.db, &thread_id)?;
+    }
+    Ok(ChatsStopReply { thread_id, title: display_title(&target.title), was_running })
+}
+
 /// Waits for a chat's current turn to settle (or hit `awaiting_approval` / timeout).
 pub async fn chats_wait(state: &Shared, input: ChatsWaitInput) -> AppResult<ChatsWaitReply> {
     let timeout_sec = input.timeout_sec.unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC).clamp(1, MAX_WAIT_TIMEOUT_SEC);
-    chats_wait_duration(state, input.thread_id, Duration::from_secs(timeout_sec), true).await
+    chats_wait_duration(state, input.caller_thread_id, input.thread_id, Duration::from_secs(timeout_sec), true).await
+}
+
+fn is_settled(status: ThreadStatus) -> bool {
+    !status.is_active() || status == ThreadStatus::AwaitingApproval
+}
+
+async fn build_wait_reply(
+    state: &Shared,
+    thread_id: String,
+    final_status: ThreadStatus,
+    timed_out: bool,
+    last_summary: Option<String>,
+) -> AppResult<ChatsWaitReply> {
+    let (title, raw_answer, raw_error) = {
+        let tid = thread_id.clone();
+        state
+            .db
+            .call(move |c| {
+                let title = threads::get(c, &tid)?.map(|t| t.title).unwrap_or_default();
+                let answer = threads::last_assistant_after_last_user(c, &tid)?;
+                let err = if final_status == ThreadStatus::Error || answer.is_none() {
+                    threads::last_error_after_last_user(c, &tid)?
+                } else {
+                    None
+                };
+                Ok((title, answer, err))
+            })
+            .await?
+    };
+
+    let summary_text = last_summary
+        .or_else(|| raw_answer.as_deref().map(|raw| summary::turn_summary(raw).1).filter(|s| !s.trim().is_empty()));
+    let answer = raw_answer.and_then(|raw| {
+        let clean = summary::strip_marker(&raw);
+        let trimmed = clean.trim();
+        (!trimmed.is_empty()).then(|| cap_tail(trimmed, MAX_WAIT_ANSWER_CHARS))
+    });
+    let error = raw_error.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| cap_tail(trimmed, 2_000))
+    });
+
+    Ok(ChatsWaitReply {
+        thread_id,
+        title: display_title(&title),
+        status: final_status,
+        timed_out,
+        awaiting_approval: final_status == ThreadStatus::AwaitingApproval,
+        summary: summary_text,
+        answer,
+        error,
+    })
 }
 
 /// `check_mode`: refuse unless this device's inter-chat mode is Send (local agents; a paired device's request is
 /// governed by the access level it was granted instead).
 async fn chats_wait_duration(
     state: &Shared,
+    caller_thread_id: Option<String>,
     thread_id: String,
     timeout: Duration,
     check_mode: bool,
@@ -406,11 +602,23 @@ async fn chats_wait_duration(
         state
             .db
             .call(move |c| {
+                let settings = crate::app_settings::load(c)?;
                 if check_mode {
-                    require_send_mode(crate::app_settings::load(c)?.inter_chat.mode)?;
+                    require_send_mode(settings.inter_chat.mode)?;
                 }
-                threads::get(c, &tid)?
-                    .ok_or_else(|| AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}")))
+                let target = threads::get(c, &tid)?.ok_or_else(|| {
+                    AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
+                })?;
+                if check_mode {
+                    let caller = load_caller(c, caller_thread_id.as_deref())?;
+                    ensure_project_scope(
+                        settings.inter_chat.scope,
+                        caller.as_ref(),
+                        target.project_id.as_deref(),
+                        &tid,
+                    )?;
+                }
+                Ok(target)
             })
             .await?
     };
@@ -419,7 +627,7 @@ async fn chats_wait_duration(
     let mut last_summary: Option<String> = None;
     let mut timed_out = false;
 
-    if final_status.is_active() && final_status != ThreadStatus::AwaitingApproval {
+    if !is_settled(final_status) {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
@@ -442,7 +650,7 @@ async fn chats_wait_duration(
                         Some("ThreadStatusChanged") => {
                             if let Some(st) = ev.get("status").and_then(Value::as_str).map(ThreadStatus::parse) {
                                 final_status = st;
-                                if !st.is_active() || st == ThreadStatus::AwaitingApproval {
+                                if is_settled(st) {
                                     break;
                                 }
                             }
@@ -456,7 +664,7 @@ async fn chats_wait_duration(
                         AppError::NotFound(crate::tr!("chat introuvable : {thread_id}", "chat not found: {thread_id}"))
                     })?;
                     final_status = current.status;
-                    if !current.status.is_active() || current.status == ThreadStatus::AwaitingApproval {
+                    if is_settled(current.status) {
                         break;
                     }
                 }
@@ -468,42 +676,180 @@ async fn chats_wait_duration(
                     if let Some(current) = state.db.call(move |c| threads::get(c, &tid)).await? {
                         final_status = current.status;
                     }
-                    timed_out = final_status.is_active() && final_status != ThreadStatus::AwaitingApproval;
+                    timed_out = !is_settled(final_status);
                     break;
                 }
             }
         }
     }
 
-    let (title, raw_answer) = {
-        let tid = thread_id.clone();
+    build_wait_reply(state, thread_id, final_status, timed_out, last_summary).await
+}
+
+/// Waits on multiple chats together (`mode`: `"any"` settles as soon as one finishes; `"all"` waits for all).
+pub async fn chats_wait_multi(state: &Shared, input: ChatsWaitMultiInput) -> AppResult<ChatsWaitMultiReply> {
+    let mode = validate_wait_mode(input.mode.as_deref())?;
+    let timeout_sec = input.timeout_sec.unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC).clamp(1, MAX_WAIT_TIMEOUT_SEC);
+    chats_wait_multi_duration(
+        state,
+        input.caller_thread_id,
+        input.thread_ids,
+        mode,
+        Duration::from_secs(timeout_sec),
+        true,
+    )
+    .await
+}
+
+async fn chats_wait_multi_duration(
+    state: &Shared,
+    caller_thread_id: Option<String>,
+    raw_ids: Vec<String>,
+    mode: &'static str,
+    timeout: Duration,
+    check_mode: bool,
+) -> AppResult<ChatsWaitMultiReply> {
+    let mut ids: Vec<String> = Vec::new();
+    for raw in raw_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return Err(AppError::Invalid(crate::tr!("identifiants de chats manquants", "missing chat ids")));
+    }
+    if ids.len() > MAX_WAIT_MULTI_IDS {
+        return Err(AppError::Invalid(crate::tr!(
+            "trop de chats attendus simultanément (max {MAX_WAIT_MULTI_IDS})",
+            "too many chats awaited together (max {MAX_WAIT_MULTI_IDS})"
+        )));
+    }
+
+    // Subscribe BEFORE reading initial statuses from SQLite.
+    let mut rx = crate::remote::hub::sender().subscribe();
+
+    let mut statuses: HashMap<String, ThreadStatus> = {
+        let ids_db = ids.clone();
         state
             .db
             .call(move |c| {
-                let title = threads::get(c, &tid)?.map(|t| t.title).unwrap_or_default();
-                let answer = threads::last_assistant_text(c, &tid)?;
-                Ok((title, answer))
+                let settings = crate::app_settings::load(c)?;
+                if check_mode {
+                    require_send_mode(settings.inter_chat.mode)?;
+                }
+                let caller = if check_mode { load_caller(c, caller_thread_id.as_deref())? } else { None };
+                let mut map = HashMap::with_capacity(ids_db.len());
+                for tid in ids_db {
+                    let target = threads::get(c, &tid)?.ok_or_else(|| {
+                        AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
+                    })?;
+                    if check_mode {
+                        ensure_project_scope(
+                            settings.inter_chat.scope,
+                            caller.as_ref(),
+                            target.project_id.as_deref(),
+                            &tid,
+                        )?;
+                    }
+                    map.insert(tid, target.status);
+                }
+                Ok(map)
             })
             .await?
     };
 
-    let summary_text = last_summary
-        .or_else(|| raw_answer.as_deref().map(|raw| summary::turn_summary(raw).1).filter(|s| !s.trim().is_empty()));
-    let answer = raw_answer.and_then(|raw| {
-        let clean = summary::strip_marker(&raw);
-        let trimmed = clean.trim();
-        (!trimmed.is_empty()).then(|| cap_tail(trimmed, MAX_WAIT_ANSWER_CHARS))
-    });
+    let mut summaries: HashMap<String, String> = HashMap::new();
+    let condition_met = |st: &HashMap<String, ThreadStatus>| -> bool {
+        if mode == "any" { st.values().any(|s| is_settled(*s)) } else { st.values().all(|s| is_settled(*s)) }
+    };
 
-    Ok(ChatsWaitReply {
-        thread_id,
-        title: display_title(&title),
-        status: final_status,
-        timed_out,
-        awaiting_approval: final_status == ThreadStatus::AwaitingApproval,
-        summary: summary_text,
-        answer,
-    })
+    if !condition_met(&statuses) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(wire)) => {
+                    if wire.channel != crate::events::AGENT_EVENT_CHANNEL {
+                        continue;
+                    }
+                    let Some(tid) = wire.payload.get("threadId").and_then(Value::as_str) else { continue };
+                    if !statuses.contains_key(tid) {
+                        continue;
+                    }
+                    let Some(ev) = wire.payload.get("event") else { continue };
+                    match ev.get("kind").and_then(Value::as_str) {
+                        Some("TurnSummary") => {
+                            if let Some(s) =
+                                ev.get("summary").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                            {
+                                summaries.insert(tid.to_string(), s.to_string());
+                            }
+                        }
+                        Some("ThreadStatusChanged") => {
+                            if let Some(st) = ev.get("status").and_then(Value::as_str).map(ThreadStatus::parse) {
+                                statuses.insert(tid.to_string(), st);
+                                if condition_met(&statuses) {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    let ids_db = ids.clone();
+                    let refreshed = state
+                        .db
+                        .call(move |c| {
+                            let mut map = HashMap::new();
+                            for tid in ids_db {
+                                if let Some(t) = threads::get(c, &tid)? {
+                                    map.insert(tid, t.status);
+                                }
+                            }
+                            Ok(map)
+                        })
+                        .await?;
+                    for (k, v) in refreshed {
+                        statuses.insert(k, v);
+                    }
+                    if condition_met(&statuses) {
+                        break;
+                    }
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => {
+                    let ids_db = ids.clone();
+                    let refreshed = state
+                        .db
+                        .call(move |c| {
+                            let mut map = HashMap::new();
+                            for tid in ids_db {
+                                if let Some(t) = threads::get(c, &tid)? {
+                                    map.insert(tid, t.status);
+                                }
+                            }
+                            Ok(map)
+                        })
+                        .await?;
+                    for (k, v) in refreshed {
+                        statuses.insert(k, v);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let overall_timed_out = !condition_met(&statuses);
+    let mut results = Vec::with_capacity(ids.len());
+    for tid in ids {
+        let st = statuses.get(&tid).copied().unwrap_or(ThreadStatus::Idle);
+        let item_timed_out = !is_settled(st);
+        let sum = summaries.remove(&tid);
+        results.push(build_wait_reply(state, tid, st, item_timed_out, sum).await?);
+    }
+    Ok(ChatsWaitMultiReply { mode: mode.to_string(), timed_out: overall_timed_out, results })
 }
 
 // ---------------------------------------------------------------- paired devices
@@ -562,10 +908,24 @@ pub fn resolve_device(hosts: &[crate::db::remote::RemoteHost], raw: &str) -> App
 /// Relays a chat tool to a paired device. Returns `{ device: <name>, reply: <the device's answer> }`.
 pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<Value> {
     let op = input.op.trim().to_string();
-    if !matches!(op.as_str(), "list" | "read" | "search" | "send" | "start" | "wait") {
+    if !matches!(
+        op.as_str(),
+        "list"
+            | "read"
+            | "search"
+            | "diffs"
+            | "plan"
+            | "subagents"
+            | "tool_output"
+            | "send"
+            | "start"
+            | "stop"
+            | "wait"
+            | "wait_multi"
+    ) {
         return Err(unknown_op(&op));
     }
-    let delegating = matches!(op.as_str(), "send" | "start");
+    let delegating = matches!(op.as_str(), "send" | "start" | "stop");
     let caller_id = input.caller_thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let (host, caller) = {
         let op = op.clone();
@@ -580,7 +940,7 @@ pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<
                         "inter-chat disabled in Neuron's settings"
                     )));
                 }
-                if matches!(op.as_str(), "send" | "start" | "wait") {
+                if matches!(op.as_str(), "send" | "start" | "stop" | "wait" | "wait_multi") {
                     require_send_mode(settings.inter_chat.mode)?;
                 }
                 let host = resolve_device(&crate::db::remote::list_hosts(c)?, &device)?;
@@ -614,6 +974,7 @@ pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<
     let reply = if op == "wait" {
         let total = args
             .get("timeoutSec")
+            .or_else(|| args.get("timeout_sec"))
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
             .clamp(1, MAX_WAIT_TIMEOUT_SEC);
@@ -630,6 +991,26 @@ pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<
             // Next slices on the resolved id (the agent may have given a short one).
             args.insert("id".into(), Value::from(reply.thread_id));
         }
+    } else if op == "wait_multi" {
+        let total = args
+            .get("timeoutSec")
+            .or_else(|| args.get("timeout_sec"))
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+            .clamp(1, MAX_WAIT_TIMEOUT_SEC);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(total);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs().max(1);
+            let slice = left.min(REMOTE_WAIT_SLICE_SEC);
+            args.insert("timeoutSec".into(), Value::from(slice));
+            let value = call(args.clone(), None, Duration::from_secs(slice + 20)).await?;
+            let reply: ChatsWaitMultiReply = serde_json::from_value(value.clone())?;
+            if !reply.timed_out || left <= slice {
+                break value;
+            }
+            let resolved: Vec<Value> = reply.results.into_iter().map(|r| Value::from(r.thread_id)).collect();
+            args.insert("ids".into(), Value::Array(resolved));
+        }
     } else {
         let origin = delegating.then(|| build_origin(caller.as_ref(), input.caller_agent));
         call(args, origin, REMOTE_CALL_TIMEOUT).await?
@@ -638,7 +1019,7 @@ pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<
 }
 
 /// Answers a paired device's `interchat` request (its access level was checked by `remote::dispatch`). `client`:
-/// the device's id; `origin`: the sending chat (`send` / `start`).
+/// the device's id; `origin`: the sending chat (`send` / `start` / `stop`).
 pub async fn serve_remote(
     state: &Shared,
     client: &str,
@@ -647,18 +1028,23 @@ pub async fn serve_remote(
     origin: Option<InterChatOrigin>,
 ) -> AppResult<Value> {
     use crate::memory::mcp::{
-        ChatScope, chats_list, chats_read, chats_search, resolve_project_filter, resolve_thread_id,
+        ChatScope, chats_diffs, chats_list, chats_plan, chats_read, chats_search, chats_subagents, chats_tool_output,
+        resolve_project_filter, resolve_thread_id,
     };
     let str_arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
     match op {
-        "list" | "read" | "search" => {
+        "list" | "read" | "search" | "diffs" | "plan" | "subagents" | "tool_output" => {
             let op = op.to_string();
             let text = state
                 .db
                 .call(move |c| match op.as_str() {
                     "list" => chats_list(c, &ChatScope::All, None, &args),
                     "read" => chats_read(c, &ChatScope::All, None, &args),
-                    _ => chats_search(c, &ChatScope::All, &args),
+                    "search" => chats_search(c, &ChatScope::All, &args),
+                    "diffs" => chats_diffs(c, &ChatScope::All, &args),
+                    "plan" => chats_plan(c, &ChatScope::All, &args),
+                    "subagents" => chats_subagents(c, &ChatScope::All, &args),
+                    _ => chats_tool_output(c, &ChatScope::All, &args),
                 })
                 .await?;
             Ok(serde_json::json!({ "text": text }))
@@ -666,13 +1052,50 @@ pub async fn serve_remote(
         "wait" => {
             let raw = str_arg("id");
             let id = state.db.call(move |c| resolve_thread_id(c, &raw, &ChatScope::All)).await?;
-            let secs = args.get("timeoutSec").and_then(Value::as_u64).unwrap_or(REMOTE_WAIT_SLICE_SEC);
+            let secs = args
+                .get("timeoutSec")
+                .or_else(|| args.get("timeout_sec"))
+                .and_then(Value::as_u64)
+                .unwrap_or(REMOTE_WAIT_SLICE_SEC);
             let reply =
-                chats_wait_duration(state, id, Duration::from_secs(secs.clamp(1, REMOTE_WAIT_SLICE_SEC)), false)
+                chats_wait_duration(state, None, id, Duration::from_secs(secs.clamp(1, REMOTE_WAIT_SLICE_SEC)), false)
                     .await?;
             Ok(serde_json::to_value(reply)?)
         }
-        "send" | "start" => {
+        "wait_multi" => {
+            let raw_ids: Vec<String> = args
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let mode = validate_wait_mode(args.get("mode").and_then(Value::as_str))?;
+            let secs = args
+                .get("timeoutSec")
+                .or_else(|| args.get("timeout_sec"))
+                .and_then(Value::as_u64)
+                .unwrap_or(REMOTE_WAIT_SLICE_SEC);
+            let resolved: Vec<String> = state
+                .db
+                .call(move |c| {
+                    let mut out = Vec::with_capacity(raw_ids.len());
+                    for raw in raw_ids {
+                        out.push(resolve_thread_id(c, &raw, &ChatScope::All)?);
+                    }
+                    Ok(out)
+                })
+                .await?;
+            let reply = chats_wait_multi_duration(
+                state,
+                None,
+                resolved,
+                mode,
+                Duration::from_secs(secs.clamp(1, REMOTE_WAIT_SLICE_SEC)),
+                false,
+            )
+            .await?;
+            Ok(serde_json::to_value(reply)?)
+        }
+        "send" | "start" | "stop" => {
             let mut origin = origin.ok_or_else(|| {
                 AppError::Invalid(crate::tr!("origine du message manquante", "missing message origin"))
             })?;
@@ -696,6 +1119,33 @@ pub async fn serve_remote(
                 .await?
                 .unwrap_or_else(|| client.get(..10).unwrap_or(client).to_string());
             origin.from_device = Some(device_name);
+            if op == "stop" {
+                let raw = str_arg("id");
+                let target = state
+                    .db
+                    .call(move |c| {
+                        let id = resolve_thread_id(c, &raw, &ChatScope::All)?;
+                        threads::get(c, &id)?.ok_or_else(|| {
+                            AppError::NotFound(crate::tr!("chat introuvable : {id}", "chat not found: {id}"))
+                        })
+                    })
+                    .await?;
+                if target.archived_at.is_some() {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "impossible d'arrêter un chat archivé",
+                        "cannot stop an archived chat"
+                    )));
+                }
+                let was_running = target.status.is_active() || state.agents.is_running(&target.id);
+                if was_running {
+                    state.agents.stop(&state.events, &state.db, &target.id)?;
+                }
+                return Ok(serde_json::to_value(ChatsStopReply {
+                    thread_id: target.id,
+                    title: display_title(&target.title),
+                    was_running,
+                })?);
+            }
             if op == "send" {
                 let text = str_arg("text");
                 if text.is_empty() {
@@ -734,6 +1184,10 @@ pub async fn serve_remote(
             if !state.agents.supports(agent) {
                 return Err(AppError::Invalid(crate::tr!("agent non pris en charge", "unsupported agent")));
             }
+            let permission_mode = validate_start_permission_mode(
+                args.get("permissionMode").or_else(|| args.get("permission_mode")).and_then(Value::as_str),
+            )?;
+            let effort = validate_start_effort(args.get("effort").and_then(Value::as_str))?;
             let project = str_arg("project");
             let project_id = if project.is_empty() {
                 None
@@ -750,8 +1204,8 @@ pub async fn serve_remote(
                     agent,
                     cwd: None,
                     model: optional("model"),
-                    effort: None,
-                    permission_mode: None,
+                    effort,
+                    permission_mode,
                     title: optional("title"),
                     project_id,
                     prompt: None,
@@ -876,12 +1330,18 @@ mod tests {
                         project_id: None,
                         title: None,
                         model: Some("noop".into()),
+                        permission_mode: None,
+                        effort: None,
                     }
                 )
                 .await
                 .is_err()
             );
-            assert!(chats_wait(&state, ChatsWaitInput { thread_id: t2, timeout_sec: Some(1) }).await.is_err());
+            assert!(
+                chats_wait(&state, ChatsWaitInput { caller_thread_id: None, thread_id: t2, timeout_sec: Some(1) })
+                    .await
+                    .is_err()
+            );
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -1107,7 +1567,10 @@ mod tests {
             .await
             .unwrap();
 
-        let reply = chats_wait(&state, ChatsWaitInput { thread_id: tid, timeout_sec: Some(30) }).await.unwrap();
+        let reply =
+            chats_wait(&state, ChatsWaitInput { caller_thread_id: None, thread_id: tid, timeout_sec: Some(30) })
+                .await
+                .unwrap();
         assert_eq!(reply.status, ThreadStatus::Done);
         assert!(!reply.timed_out);
         assert!(!reply.awaiting_approval);
@@ -1125,7 +1588,8 @@ mod tests {
 
         let st = Arc::clone(&state);
         let id = tid.clone();
-        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5), true).await });
+        let waiter =
+            tokio::spawn(async move { chats_wait_duration(&st, None, id, Duration::from_secs(5), true).await });
 
         // Give the waiter a moment to subscribe and read initial status.
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1183,7 +1647,8 @@ mod tests {
 
         let st = Arc::clone(&state);
         let id = tid.clone();
-        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5), true).await });
+        let waiter =
+            tokio::spawn(async move { chats_wait_duration(&st, None, id, Duration::from_secs(5), true).await });
 
         tokio::time::sleep(Duration::from_millis(30)).await;
 
@@ -1350,6 +1815,85 @@ mod tests {
         // Unknown device, unknown action.
         assert!(matches!(chats_remote(&state, input("list", "server")).await, Err(AppError::NotFound(_))));
         assert!(matches!(chats_remote(&state, input("purge", "server")).await, Err(AppError::Invalid(_))));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn start_validates_permission_mode_and_effort_and_stop_enforces_guardrails() {
+        let (dir, state) = temp_state(InterChatMode::Send);
+        let caller = uid();
+        let target = uid();
+        insert_thread(&state, &caller, "claude_code", None, "Lead", "thinking", None).await;
+        insert_thread(&state, &target, "generic", Some("noop"), "Worker", "running", None).await;
+
+        // `bypassPermissions` and unknown efforts are strictly refused.
+        assert!(validate_start_permission_mode(Some("bypassPermissions")).is_err());
+        assert!(validate_start_permission_mode(Some("auto")).is_err());
+        assert_eq!(validate_start_permission_mode(Some("plan")).unwrap().as_deref(), Some("plan"));
+        assert_eq!(validate_start_permission_mode(Some("acceptEdits")).unwrap().as_deref(), Some("acceptEdits"));
+        assert!(validate_start_effort(Some("turbo")).is_err());
+        assert_eq!(validate_start_effort(Some("high")).unwrap().as_deref(), Some("high"));
+
+        // `stop` refuses self-stop, succeeds on another chat.
+        assert!(
+            chats_stop(&state, ChatsStopInput { caller_thread_id: Some(caller.clone()), thread_id: caller.clone() })
+                .await
+                .is_err()
+        );
+        let stopped =
+            chats_stop(&state, ChatsStopInput { caller_thread_id: Some(caller.clone()), thread_id: target.clone() })
+                .await
+                .unwrap();
+        assert_eq!(stopped.thread_id, target);
+        assert!(stopped.was_running);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn wait_ignores_stale_answer_returns_error_and_supports_multi_any_all() {
+        let (dir, state) = temp_state(InterChatMode::Send);
+        let t1 = uid();
+        let t2 = uid();
+        insert_thread(&state, &t1, "claude_code", None, "Errored", "error", None).await;
+        insert_thread(&state, &t2, "codex", None, "Running", "thinking", None).await;
+
+        let id1 = t1.clone();
+        state
+            .db
+            .call(move |c| {
+                chat::insert_message(c, "u1", &id1, "user", "tour 1", None, 1)?;
+                chat::insert_message(c, "a1", &id1, "assistant", "STALE_ANSWER", None, 2)?;
+                chat::insert_message(c, "u2", &id1, "user", "tour 2", None, 3)?;
+                chat::insert_message(c, "e2", &id1, "error", "CLI crashed", None, 4)
+            })
+            .await
+            .unwrap();
+
+        let single =
+            chats_wait(&state, ChatsWaitInput { caller_thread_id: None, thread_id: t1.clone(), timeout_sec: Some(1) })
+                .await
+                .unwrap();
+        assert_eq!(single.answer, None, "stale assistant answer from earlier turn must not be returned");
+        assert_eq!(single.error.as_deref(), Some("CLI crashed"));
+
+        // Multi-wait `any` settles immediately because t1 is already settled even while t2 is running.
+        let any = chats_wait_multi(
+            &state,
+            ChatsWaitMultiInput {
+                caller_thread_id: None,
+                thread_ids: vec![t1.clone(), t2.clone()],
+                mode: Some("any".into()),
+                timeout_sec: Some(2),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!any.timed_out);
+        assert_eq!(any.results.len(), 2);
+        assert!(!any.results[0].timed_out);
+        assert!(any.results[1].timed_out);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
