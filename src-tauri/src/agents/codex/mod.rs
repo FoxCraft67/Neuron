@@ -64,6 +64,12 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.args=[{list}]")]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.default_tools_approval_mode='approve'")]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec=660")]);
+        if let Some(tok) = spec.mcp_token.as_deref() {
+            args.extend([
+                "-c".into(),
+                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, lit(tok)),
+            ]);
+        }
     }
     if let Some(remote_mcp) = &spec.remote_mcp {
         use crate::remote::mcp::{READ_ONLY_TOOLS, SERVER_NAME};
@@ -73,6 +79,12 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
             format!("mcp_servers.{SERVER_NAME}.command={}", lit(&remote_mcp.command.display().to_string())),
         ]);
         args.extend(["-c".into(), format!("mcp_servers.{SERVER_NAME}.args=[{list}]")]);
+        if let Some(tok) = spec.mcp_token.as_deref() {
+            args.extend([
+                "-c".into(),
+                format!("mcp_servers.{SERVER_NAME}.env.{}={}", crate::control::MCP_TOKEN_ENV, lit(tok)),
+            ]);
+        }
         // `codex exec` runs non-interactively with approval_policy=never: pre-approve remote workspace tools
         // (read-only tools only when in Plan mode; the target device enforces read-only as well).
         if spec.permission_mode == "plan" {
@@ -292,6 +304,7 @@ mod tests {
             mcp: None,
             inter_chat_auto_send: false,
             remote_mcp: None,
+            mcp_token: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -354,7 +367,9 @@ mod tests {
         let mut with_mcp = spec("manual");
         let paths = crate::memory::MemoryPaths { db_path: PathBuf::from("a.db"), file_path: PathBuf::from("m.md") };
         with_mcp.mcp = Some(crate::memory::mcp::McpLaunch::new(PathBuf::from("neuron"), &paths, "codex", None, None));
+        with_mcp.mcp_token = Some("codex-tok-9".into());
         let mcp_args = turn_args(&with_mcp, None, &"hello".into()).join(" ");
         assert!(mcp_args.contains("mcp_servers.neuron.tool_timeout_sec=660"));
+        assert!(mcp_args.contains(&format!("mcp_servers.neuron.env.{}='codex-tok-9'", crate::control::MCP_TOKEN_ENV)));
     }
 }

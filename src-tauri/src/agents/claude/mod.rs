@@ -109,28 +109,31 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
     }
     let mut mcp_servers = serde_json::Map::new();
     let mut allowed: Vec<String> = Vec::new();
+    let mcp_env = spec.mcp_token.as_deref().map(|tok| json!({ crate::control::MCP_TOKEN_ENV: tok }));
     if let Some(mcp) = &spec.mcp {
         use crate::memory::mcp::{SERVER_NAME, TOOL_NAMES};
-        mcp_servers.insert(
-            SERVER_NAME.into(),
-            json!({
-                "type": "stdio",
-                "command": mcp.command.display().to_string(),
-                "args": mcp.args,
-            }),
-        );
+        let mut entry = json!({
+            "type": "stdio",
+            "command": mcp.command.display().to_string(),
+            "args": mcp.args,
+        });
+        if let (Some(obj), Some(env)) = (entry.as_object_mut(), mcp_env.as_ref()) {
+            obj.insert("env".into(), env.clone());
+        }
+        mcp_servers.insert(SERVER_NAME.into(), entry);
         allowed.extend(TOOL_NAMES.iter().map(|t| format!("mcp__{SERVER_NAME}__{t}")));
     }
     if let Some(remote_mcp) = &spec.remote_mcp {
         use crate::remote::mcp::{ALL_TOOLS, EDIT_TOOLS, READ_ONLY_TOOLS, SERVER_NAME};
-        mcp_servers.insert(
-            SERVER_NAME.into(),
-            json!({
-                "type": "stdio",
-                "command": remote_mcp.command.display().to_string(),
-                "args": remote_mcp.args,
-            }),
-        );
+        let mut entry = json!({
+            "type": "stdio",
+            "command": remote_mcp.command.display().to_string(),
+            "args": remote_mcp.args,
+        });
+        if let (Some(obj), Some(env)) = (entry.as_object_mut(), mcp_env.as_ref()) {
+            obj.insert("env".into(), env.clone());
+        }
+        mcp_servers.insert(SERVER_NAME.into(), entry);
         // Disable local disk & shell tools so Claude acts exclusively on the target device via MCP.
         args.push("--disallowedTools=Bash,Read,Edit,Write,Glob,Grep,NotebookEdit,LS".into());
         match mode {
@@ -271,6 +274,7 @@ mod tests {
             mcp: None,
             inter_chat_auto_send: false,
             remote_mcp: None,
+            mcp_token: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -373,10 +377,15 @@ mod tests {
         let mut s = spec();
         let paths = crate::memory::MemoryPaths { db_path: PathBuf::from("a.db"), file_path: PathBuf::from("m.md") };
         s.mcp = Some(crate::memory::mcp::McpLaunch::new(PathBuf::from("neuron"), &paths, "claude_code", None, None));
+        s.mcp_token = Some("sess-tok-123".into());
         s.inter_chat_auto_send = true;
-        let joined = build_args(&s).join(" ");
+        let args = build_args(&s);
+        let joined = args.join(" ");
         assert!(joined.contains("mcp__neuron__neuron_chats"));
         assert!(!joined.contains("mcp__neuron__neuron_chats_send"));
+        let mcp_arg = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).expect("--mcp-config");
+        let parsed: Value = serde_json::from_str(mcp_arg).unwrap();
+        assert_eq!(parsed["mcpServers"]["neuron"]["env"][crate::control::MCP_TOKEN_ENV], "sess-tok-123");
     }
 
     #[test]

@@ -72,6 +72,8 @@ pub struct AppState {
     pub agents: Arc<AgentRegistry>,
     /// Other devices: pairing, hosting paired clients, controlling paired hosts (see `crate::remote`).
     pub remote: Arc<crate::remote::Remote>,
+    /// Authentication tokens for the local control channel (admin CLI token + scoped in-memory MCP tokens).
+    pub control_auth: Arc<crate::control::ControlAuth>,
     /// Event destination (desktop WebView + remote hub, or remote hub only when headless).
     pub events: Arc<dyn EventSink>,
     pub paths: AppPaths,
@@ -129,11 +131,13 @@ impl AppState {
             }
         };
         let remote = Arc::new(crate::remote::Remote::new(paths.data_dir.clone()));
+        let control_auth = Arc::new(crate::control::ControlAuth::new());
 
         Ok(Self {
             db,
-            agents: Arc::new(AgentRegistry::new(mcp)),
+            agents: Arc::new(AgentRegistry::new(mcp, Arc::clone(&control_auth))),
             remote,
+            control_auth,
             events,
             paths,
             setup_ms: as_u64(started.elapsed().as_millis()),

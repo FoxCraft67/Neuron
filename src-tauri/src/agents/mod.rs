@@ -51,6 +51,8 @@ pub struct SessionSpec {
     pub inter_chat_auto_send: bool,
     /// Neuron's cross-device workspace MCP server (when acting on another paired device).
     pub remote_mcp: Option<crate::remote::mcp::RemoteMcpLaunch>,
+    /// Scoped per-session control channel token passed via `NEURON_MCP_TOKEN` to MCP servers only.
+    pub mcp_token: Option<String>,
     /// Neuron's attachments folder (`<data_dir>/attachments`), pre-approved read-only for CLIs that open
     /// attached files with their own file tool (Antigravity).
     pub attachments_dir: Option<PathBuf>,

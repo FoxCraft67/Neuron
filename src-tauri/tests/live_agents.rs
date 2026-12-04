@@ -24,6 +24,7 @@ fn spec(model: &str, effort: Option<&str>) -> SessionSpec {
         inter_chat_auto_send: false,
         claude_default_tools: Vec::new(),
         remote_mcp: None,
+        mcp_token: None,
         attachments_dir: None,
         generic: None,
     }

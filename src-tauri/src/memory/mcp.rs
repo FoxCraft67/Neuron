@@ -959,7 +959,8 @@ fn control_rt() -> AppResult<&'static tokio::runtime::Runtime> {
 
 fn relay_control(data_dir: &Path, method: &str, payload: Value, timeout: Duration) -> AppResult<Value> {
     let rt = control_rt()?;
-    match rt.block_on(crate::control::request_with_timeout(data_dir, method, payload, timeout)) {
+    let token = std::env::var(crate::control::MCP_TOKEN_ENV).ok().filter(|s| !s.is_empty());
+    match rt.block_on(crate::control::request_with_token(data_dir, method, payload, token, timeout)) {
         Ok(val) => Ok(val),
         Err(AppError::NotRunning) => Err(AppError::Other(crate::tr!(
             "Neuron n'est pas en cours d'exécution : impossible d'envoyer un message ou d'attendre un autre chat.",

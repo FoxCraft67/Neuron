@@ -223,6 +223,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // Never leave orphan agent processes behind.
             if let Some(state) = handle.try_state::<Shared>() {
+                control::cleanup(&state.paths.data_dir);
                 diagnostics::end_session(&state.paths.data_dir);
                 state.agents.shutdown_all();
                 // Tell the connected devices we are leaving (bounded: never hold the exit).

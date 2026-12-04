@@ -8,10 +8,11 @@
 //! Allow-list only ([`dispatch`]): instance status, the `remote_*` settings and pairing, the CLIs' state. Chats are
 //! never driven from here (that is what paired devices are for).
 
+use std::collections::HashMap;
 use std::path::Path;
 #[cfg(any(unix, test))]
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -27,12 +28,128 @@ use crate::state::Shared;
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// A request that takes longer is given up by the client.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Environment variable carrying a scoped per-session MCP token (passed to MCP child processes only).
+pub const MCP_TOKEN_ENV: &str = "NEURON_MCP_TOKEN";
+/// File in `data_dir` holding the current instance's admin token (read by the `neuron` CLI and `take_over`).
+const ADMIN_TOKEN_FILE: &str = "control.token";
+
+/// Scope bound to one in-memory MCP session token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpTokenScope {
+    pub thread_id: String,
+    pub allow_remote_workspace: bool,
+}
+
+/// Per-instance authentication state for the local control channel.
+///
+/// - `admin_token`: 256-bit secret generated on startup and written to `<data_dir>/control.token` (mode `0600` on
+///   Unix). Required for administrative CLI methods (`remote_*`, `shutdown`, `agent_access`).
+/// - `mcp_tokens`: strictly in-memory, per-session 256-bit tokens passed via `NEURON_MCP_TOKEN` to MCP servers.
+///   Scoped to one `thread_id` (and optionally `remote_workspace_op`), never accepted for admin methods.
+pub struct ControlAuth {
+    admin_token: String,
+    mcp_tokens: Mutex<HashMap<String, McpTokenScope>>,
+}
+
+impl Default for ControlAuth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ControlAuth {
+    pub fn new() -> Self {
+        Self { admin_token: random_token(), mcp_tokens: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn admin_token(&self) -> &str {
+        &self.admin_token
+    }
+
+    /// Issues a fresh in-memory MCP session token bound to `thread_id`.
+    pub fn issue_mcp(&self, thread_id: &str, allow_remote_workspace: bool) -> String {
+        let token = random_token();
+        let mut map = self.mcp_tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(token.clone(), McpTokenScope { thread_id: thread_id.to_string(), allow_remote_workspace });
+        token
+    }
+
+    /// Revokes one specific MCP session token.
+    pub fn revoke_token(&self, token: &str) {
+        let mut map = self.mcp_tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(token);
+    }
+
+    /// Revokes every MCP session token bound to `thread_id`.
+    pub fn revoke_thread(&self, thread_id: &str) {
+        let mut map = self.mcp_tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, scope| scope.thread_id != thread_id);
+    }
+
+    /// Constant-time verification of the instance admin token.
+    pub fn verify_admin(&self, candidate: Option<&str>) -> bool {
+        let Some(token) = candidate.filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        // `blake3::Hash::eq` performs constant-time comparison over fixed 32-byte digests.
+        blake3::hash(token.as_bytes()) == blake3::hash(self.admin_token.as_bytes())
+    }
+
+    /// Resolves a valid in-memory MCP session token to its bound scope.
+    pub fn verify_mcp(&self, candidate: Option<&str>) -> Option<McpTokenScope> {
+        let token = candidate.filter(|t| !t.is_empty())?;
+        let map = self.mcp_tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(token).cloned()
+    }
+}
+
+fn random_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn write_admin_token(data_dir: &Path, token: &str) {
+    let path = data_dir.join(ADMIN_TOKEN_FILE);
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let res = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| f.write_all(token.as_bytes()));
+        if let Err(err) = res {
+            tracing::warn!(%err, path = %path.display(), "control: failed to write admin token");
+        } else {
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    if let Err(err) = std::fs::write(&path, token.as_bytes()) {
+        tracing::warn!(%err, path = %path.display(), "control: failed to write admin token");
+    }
+}
+
+fn read_admin_token(data_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(data_dir.join(ADMIN_TOKEN_FILE))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn unauthorized() -> AppError {
+    AppError::Invalid(crate::tr!("accès refusé sur le canal de contrôle", "unauthorized control channel request"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlRequest {
     pub method: String,
     #[serde(default)]
     pub args: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,10 +191,12 @@ pub struct Control {
 }
 
 /// Runs one allowed method. `shutdown` only answers here: the caller acts once the reply is sent.
-pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Value> {
+pub async fn dispatch(ctl: &Control, method: &str, args: Value, token: Option<&str>) -> AppResult<Value> {
     let state = &ctl.state;
+    let auth = &state.control_auth;
     match method {
-        "ping" | "shutdown" => Ok(Value::Bool(true)),
+        // Instance probe / lock check: read-only metadata, allowed without a token.
+        "ping" => Ok(Value::Bool(true)),
         "status" => json(InstanceInfo {
             version: env!("CARGO_PKG_VERSION").into(),
             mode: ctl.mode,
@@ -88,53 +207,98 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Val
                 InstanceMode::Serve => None,
             },
         }),
-        "remote_status" => json(rc::remote_status_inner(state).await?),
-        "remote_set_enabled" => json(rc::remote_set_enabled_inner(state, arg(&args, "enabled")?).await?),
-        "remote_set_internet" => json(rc::remote_set_internet_inner(state, arg(&args, "enabled")?).await?),
-        "remote_set_device_name" => json(rc::remote_set_device_name_inner(state, arg(&args, "name")?).await?),
-        "remote_start_pairing" => json(rc::remote_start_pairing_inner(state, arg(&args, "level")?).await?),
-        "remote_cancel_pairing" => json(rc::remote_cancel_pairing_inner(state).await?),
-        "remote_devices" => json(rc::remote_devices_inner(state).await?),
-        "remote_set_level" => {
-            json(rc::remote_set_level_inner(state, arg(&args, "nodeId")?, arg(&args, "level")?).await?)
-        }
-        "remote_set_tools" => json(
-            rc::remote_set_tools_inner(state, arg(&args, "enabled")?, arg(&args, "scope")?, arg(&args, "allowShell")?)
-                .await?,
-        ),
-        "remote_revoke" => json(rc::remote_revoke_inner(state, arg(&args, "nodeId")?).await?),
-        "remote_forget" => json(rc::remote_forget_inner(state, arg(&args, "nodeId")?).await?),
+        // Scoped MCP workspace execution: strictly requires an MCP session token bound to `threadId`.
         "remote_workspace_op" => {
             let thread_id: String = arg(&args, "threadId")?;
+            let scope = auth.verify_mcp(token).ok_or_else(unauthorized)?;
+            if !scope.allow_remote_workspace || scope.thread_id != thread_id {
+                return Err(unauthorized());
+            }
             let op: crate::remote::workspace::WorkspaceOp = arg(&args, "op")?;
             let res = rc::execute_remote_workspace_op(state, &thread_id, op).await?;
             json(res)
         }
-        "agent_access" => {
-            let refresh: Option<bool> = arg(&args, "refresh")?;
-            json(crate::agents::access::list(refresh.unwrap_or(false)).await)
-        }
+        // Inter-chat relay: accepts a scoped MCP session token (forcing `caller_thread_id` to the token's
+        // bound thread so MCP servers cannot spoof callers) or the local admin token.
         "chats_send" => {
-            let input: crate::interchat::ChatsSendInput = serde_json::from_value(args)?;
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            let mut input: crate::interchat::ChatsSendInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
             json(crate::interchat::chats_send(state, input).await?)
         }
         "chats_start" => {
-            let input: crate::interchat::ChatsStartInput = serde_json::from_value(args)?;
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            let mut input: crate::interchat::ChatsStartInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
             json(crate::interchat::chats_start(state, input).await?)
         }
         "chats_wait" => {
+            if auth.verify_mcp(token).is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
             let input: crate::interchat::ChatsWaitInput = serde_json::from_value(args)?;
             json(crate::interchat::chats_wait(state, input).await?)
         }
         "chats_remote" => {
-            let input: crate::interchat::ChatsRemoteInput = serde_json::from_value(args)?;
+            let mcp_scope = auth.verify_mcp(token);
+            if mcp_scope.is_none() && !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            let mut input: crate::interchat::ChatsRemoteInput = serde_json::from_value(args)?;
+            if let Some(scope) = mcp_scope {
+                input.caller_thread_id = Some(scope.thread_id);
+            }
             crate::interchat::chats_remote(state, input).await
         }
-        _ => Err(AppError::Invalid(crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
+        // All remaining methods are administrative (CLI / `take_over`) and require the instance admin token.
+        _ => {
+            if !auth.verify_admin(token) {
+                return Err(unauthorized());
+            }
+            match method {
+                "shutdown" => Ok(Value::Bool(true)),
+                "remote_status" => json(rc::remote_status_inner(state).await?),
+                "remote_set_enabled" => json(rc::remote_set_enabled_inner(state, arg(&args, "enabled")?).await?),
+                "remote_set_internet" => json(rc::remote_set_internet_inner(state, arg(&args, "enabled")?).await?),
+                "remote_set_device_name" => json(rc::remote_set_device_name_inner(state, arg(&args, "name")?).await?),
+                "remote_start_pairing" => json(rc::remote_start_pairing_inner(state, arg(&args, "level")?).await?),
+                "remote_cancel_pairing" => json(rc::remote_cancel_pairing_inner(state).await?),
+                "remote_devices" => json(rc::remote_devices_inner(state).await?),
+                "remote_set_level" => {
+                    json(rc::remote_set_level_inner(state, arg(&args, "nodeId")?, arg(&args, "level")?).await?)
+                }
+                "remote_set_tools" => json(
+                    rc::remote_set_tools_inner(
+                        state,
+                        arg(&args, "enabled")?,
+                        arg(&args, "scope")?,
+                        arg(&args, "allowShell")?,
+                    )
+                    .await?,
+                ),
+                "remote_revoke" => json(rc::remote_revoke_inner(state, arg(&args, "nodeId")?).await?),
+                "remote_forget" => json(rc::remote_forget_inner(state, arg(&args, "nodeId")?).await?),
+                "agent_access" => {
+                    let refresh: Option<bool> = arg(&args, "refresh")?;
+                    json(crate::agents::access::list(refresh.unwrap_or(false)).await)
+                }
+                _ => Err(AppError::Invalid(crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
+            }
+        }
     }
 }
 
-/// Reads one request, answers it, then runs `shutdown` if it was asked for.
+/// Reads one request, answers it, then runs `shutdown` if it was asked for and authorized.
 async fn handle<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ctl: &Control) {
     let (read, mut write) = tokio::io::split(stream);
     let mut line = String::new();
@@ -144,11 +308,12 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ctl: &Control) {
     }
     let (method, response) = match serde_json::from_str::<ControlRequest>(&line) {
         Ok(req) => {
-            let res = dispatch(ctl, &req.method, req.args).await;
+            let res = dispatch(ctl, &req.method, req.args, req.token.as_deref()).await;
             (req.method, res)
         }
         Err(err) => (String::new(), Err(AppError::Invalid(err.to_string()))),
     };
+    let ok = response.is_ok();
     let response = match response {
         Ok(value) => ControlResponse::Ok(value),
         Err(err) => ControlResponse::Error(IpcError { kind: err.kind(), message: err.plain_message() }),
@@ -158,16 +323,21 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ctl: &Control) {
     let _ = write.write_all(&out).await;
     let _ = write.flush().await;
     let _ = write.shutdown().await;
-    if method == "shutdown" {
+    if ok && method == "shutdown" {
         tracing::info!("control: shutdown requested");
         (ctl.on_shutdown)();
     }
 }
 
 /// Sends one request and reads the answer.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(stream: S, method: &str, args: Value) -> AppResult<Value> {
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    method: &str,
+    args: Value,
+    token: Option<String>,
+) -> AppResult<Value> {
     let (read, mut write) = tokio::io::split(stream);
-    let mut out = serde_json::to_vec(&ControlRequest { method: method.into(), args })?;
+    let mut out = serde_json::to_vec(&ControlRequest { method: method.into(), args, token })?;
     out.push(b'\n');
     write.write_all(&out).await?;
     write.flush().await?;
@@ -182,12 +352,25 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(stream: S, method: &str, ar
     }
 }
 
-/// Calls `method` on the instance using `data_dir` with a custom timeout. [`AppError::NotRunning`] when none answers.
-pub async fn request_with_timeout(data_dir: &Path, method: &str, args: Value, timeout: Duration) -> AppResult<Value> {
+/// Calls `method` on the instance using `data_dir` with an explicit token (used by MCP servers).
+pub async fn request_with_token(
+    data_dir: &Path,
+    method: &str,
+    args: Value,
+    token: Option<String>,
+    timeout: Duration,
+) -> AppResult<Value> {
     let stream = transport::connect(data_dir).await?;
-    tokio::time::timeout(timeout, exchange(stream, method, args))
+    tokio::time::timeout(timeout, exchange(stream, method, args, token))
         .await
         .map_err(|_| AppError::Other(crate::tr!("Neuron ne répond pas", "Neuron is not answering")))?
+}
+
+/// Calls `method` on the instance using `data_dir` with a custom timeout and the local admin token.
+/// [`AppError::NotRunning`] when none answers.
+pub async fn request_with_timeout(data_dir: &Path, method: &str, args: Value, timeout: Duration) -> AppResult<Value> {
+    let token = read_admin_token(data_dir);
+    request_with_token(data_dir, method, args, token, timeout).await
 }
 
 /// Calls `method` on the instance using `data_dir`. [`AppError::NotRunning`] when none answers.
@@ -246,6 +429,7 @@ pub async fn bind(data_dir: &Path) -> AppResult<Listener> {
 
 /// Serves requests until the process ends.
 pub fn spawn(listener: Listener, ctl: Control) {
+    write_admin_token(&ctl.state.paths.data_dir, ctl.state.control_auth.admin_token());
     let ctl = Arc::new(ctl);
     tauri::async_runtime::spawn(async move {
         if let Err(err) = transport::serve(listener.0, ctl).await {
@@ -506,12 +690,11 @@ mod transport {
     }
 }
 
-/// Removes the socket file of a stopping instance (Unix; nothing to do for a named pipe).
+/// Removes the admin token file (and Unix socket) of a stopping instance.
 pub fn cleanup(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join(ADMIN_TOKEN_FILE));
     #[cfg(unix)]
     let _ = std::fs::remove_file(data_dir.join("neuron.sock"));
-    #[cfg(not(unix))]
-    let _ = data_dir;
 }
 
 #[cfg(test)]
@@ -579,6 +762,153 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(stopped.load(Ordering::SeqCst));
+            cleanup(&dir);
+            assert!(!dir.join(ADMIN_TOKEN_FILE).exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn enforces_admin_and_scoped_mcp_tokens() {
+        tauri::async_runtime::block_on(async {
+            let (dir, state) = temp_state();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stopped);
+            let listener = bind(&dir).await.unwrap();
+            let on_shutdown = Box::new(move || flag.store(true, Ordering::SeqCst));
+            spawn(listener, Control { state: Arc::clone(&state), mode: InstanceMode::Serve, on_shutdown });
+
+            let t = Duration::from_secs(5);
+            // Public ping/status work without any token.
+            assert_eq!(request_with_token(&dir, "ping", Value::Null, None, t).await.unwrap(), Value::Bool(true));
+
+            // Missing or bogus token is rejected for admin, inter-chat, and workspace methods.
+            for (method, args) in [
+                ("remote_status", Value::Null),
+                ("remote_set_enabled", json!({ "enabled": true })),
+                ("remote_start_pairing", json!({ "level": "chat" })),
+                ("shutdown", Value::Null),
+                ("chats_send", json!({ "threadId": "t1", "text": "hi" })),
+                ("remote_workspace_op", json!({ "threadId": "t1", "op": { "op": "read", "path": "a.txt" } })),
+            ] {
+                assert!(
+                    request_with_token(&dir, method, args.clone(), None, t).await.is_err(),
+                    "{method} must reject missing token"
+                );
+                assert!(
+                    request_with_token(&dir, method, args, Some("bogus-token".into()), t).await.is_err(),
+                    "{method} must reject invalid token"
+                );
+            }
+            // Unauthorized shutdown must NOT trigger `on_shutdown`.
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(!stopped.load(Ordering::SeqCst));
+
+            // Issue an MCP token scoped to `thread-a` WITHOUT remote workspace permission.
+            let local_tok = state.control_auth.issue_mcp("thread-a", false);
+            for method in ["remote_status", "remote_set_enabled", "remote_start_pairing", "shutdown"] {
+                assert!(
+                    request_with_token(&dir, method, json!({}), Some(local_tok.clone()), t).await.is_err(),
+                    "MCP token must never access admin method {method}"
+                );
+            }
+            assert!(!stopped.load(Ordering::SeqCst));
+            // Local-only MCP token cannot call `remote_workspace_op`.
+            let err = request_with_token(
+                &dir,
+                "remote_workspace_op",
+                json!({ "threadId": "thread-a", "op": { "op": "read", "path": "a.txt" } }),
+                Some(local_tok.clone()),
+                t,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("refusé") || err.contains("unauthorized"), "unexpected err: {err}");
+
+            // Inter-chat calls accept the MCP token (reaching inter-chat settings validation, not auth rejection).
+            let ic_err = request_with_token(
+                &dir,
+                "chats_send",
+                json!({ "threadId": "t2", "text": "hello" }),
+                Some(local_tok.clone()),
+                t,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(!ic_err.contains("refusé") && !ic_err.contains("unauthorized"), "unexpected err: {ic_err}");
+
+            // Issue a remote-workspace MCP token bound to `thread-r`: rejected for `thread-other`,
+            // passes auth for `thread-r` (fails only at active workspace lookup).
+            let remote_tok = state.control_auth.issue_mcp("thread-r", true);
+            let wrong_thread = request_with_token(
+                &dir,
+                "remote_workspace_op",
+                json!({ "threadId": "thread-other", "op": { "op": "read", "path": "a.txt" } }),
+                Some(remote_tok.clone()),
+                t,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                wrong_thread.contains("refusé") || wrong_thread.contains("unauthorized"),
+                "wrong thread should be rejected: {wrong_thread}"
+            );
+
+            let right_thread = request_with_token(
+                &dir,
+                "remote_workspace_op",
+                json!({ "threadId": "thread-r", "op": { "op": "read", "path": "a.txt" } }),
+                Some(remote_tok.clone()),
+                t,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                !right_thread.contains("refusé") && !right_thread.contains("unauthorized"),
+                "bound thread should pass token auth: {right_thread}"
+            );
+
+            // Revoking the token immediately blocks subsequent calls.
+            state.control_auth.revoke_token(&remote_tok);
+            let revoked = request_with_token(
+                &dir,
+                "remote_workspace_op",
+                json!({ "threadId": "thread-r", "op": { "op": "read", "path": "a.txt" } }),
+                Some(remote_tok),
+                t,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(revoked.contains("refusé") || revoked.contains("unauthorized"), "revoked token: {revoked}");
+
+            // Admin token is still rejected for `remote_workspace_op` (strictly MCP-scoped).
+            assert!(
+                request_with_token(
+                    &dir,
+                    "remote_workspace_op",
+                    json!({ "threadId": "thread-r", "op": { "op": "read", "path": "a.txt" } }),
+                    Some(state.control_auth.admin_token().into()),
+                    t,
+                )
+                .await
+                .is_err()
+            );
+
+            // Admin token cleanly shuts down the instance.
+            request(&dir, "shutdown", Value::Null).await.unwrap();
+            for _ in 0..50 {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(stopped.load(Ordering::SeqCst));
+            cleanup(&dir);
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

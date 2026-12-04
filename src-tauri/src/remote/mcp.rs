@@ -289,7 +289,8 @@ fn call_tool(rt: &tokio::runtime::Runtime, data_dir: &Path, thread_id: &str, par
         Err(err) => return text_result(err.to_string(), true),
     };
     let payload = json!({ "threadId": thread_id, "op": op });
-    match rt.block_on(crate::control::request_with_timeout(data_dir, "remote_workspace_op", payload, timeout)) {
+    let token = std::env::var(crate::control::MCP_TOKEN_ENV).ok().filter(|s| !s.is_empty());
+    match rt.block_on(crate::control::request_with_token(data_dir, "remote_workspace_op", payload, token, timeout)) {
         Ok(val) => {
             let text = val.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
             let is_error = val.get("isError").and_then(Value::as_bool).unwrap_or(false);

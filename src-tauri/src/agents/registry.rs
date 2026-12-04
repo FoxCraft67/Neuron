@@ -76,6 +76,8 @@ struct ActiveSession {
     remote_changes: Vec<crate::agents::file_changes::FileChange>,
     /// Live task plan / steps reported by the agent for this chat.
     task_plan: TaskPlanTracker,
+    /// Scoped MCP session token issued for this active session (revoked on shutdown/exit).
+    mcp_token: Option<String>,
 }
 
 pub struct AgentRegistry {
@@ -87,11 +89,13 @@ pub struct AgentRegistry {
     pending_stops: Mutex<std::collections::HashSet<String>>,
     /// Neuron executable + memory paths: every session gets the memory MCP server (None in tests).
     mcp: Option<(PathBuf, crate::memory::MemoryPaths)>,
+    /// Local control channel auth manager (issues and revokes per-session MCP tokens).
+    control_auth: Arc<crate::control::ControlAuth>,
 }
 
 impl Default for AgentRegistry {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, Arc::new(crate::control::ControlAuth::new()))
     }
 }
 
@@ -335,7 +339,10 @@ impl AgentRegistry {
         ))
     }
 
-    pub fn new(mcp: Option<(PathBuf, crate::memory::MemoryPaths)>) -> Self {
+    pub fn new(
+        mcp: Option<(PathBuf, crate::memory::MemoryPaths)>,
+        control_auth: Arc<crate::control::ControlAuth>,
+    ) -> Self {
         let mut adapters: HashMap<AgentKind, Arc<dyn AgentAdapter>> = HashMap::new();
         adapters.insert(AgentKind::ClaudeCode, Arc::new(ClaudeCodeAdapter::default()));
         adapters.insert(AgentKind::Antigravity, Arc::new(AntigravityAdapter::default()));
@@ -347,6 +354,7 @@ impl AgentRegistry {
             spawn_lock: tokio::sync::Mutex::new(0),
             pending_stops: Mutex::new(std::collections::HashSet::new()),
             mcp,
+            control_auth,
         }
     }
 
@@ -623,6 +631,25 @@ impl AgentRegistry {
             state.db.call(move |c| threads::get_task_plan(c, &tid)).await.unwrap_or_default()
         };
 
+        let mcp_launch = self
+            .mcp
+            .as_ref()
+            .map(|(exe, paths)| {
+                crate::memory::mcp::McpLaunch::new(
+                    exe.clone(),
+                    paths,
+                    runtime.agent.as_str(),
+                    project_root(runtime),
+                    Some(&runtime.id),
+                )
+            })
+            .filter(|_| runtime.agent != AgentKind::Generic);
+        let mcp_token = if mcp_launch.is_some() || remote_mcp.is_some() {
+            Some(self.control_auth.issue_mcp(&runtime.id, remote_mcp.is_some()))
+        } else {
+            None
+        };
+
         let spec = SessionSpec {
             thread_id: runtime.id.clone(),
             cwd,
@@ -640,26 +667,23 @@ impl AgentRegistry {
             } else {
                 None
             },
-            mcp: self
-                .mcp
-                .as_ref()
-                .map(|(exe, paths)| {
-                    crate::memory::mcp::McpLaunch::new(
-                        exe.clone(),
-                        paths,
-                        runtime.agent.as_str(),
-                        project_root(runtime),
-                        Some(&runtime.id),
-                    )
-                })
-                .filter(|_| runtime.agent != AgentKind::Generic),
+            mcp: mcp_launch,
             inter_chat_auto_send,
             remote_mcp,
+            mcp_token: mcp_token.clone(),
             attachments_dir: Some(crate::attachments::root(&state.paths.data_dir)),
             generic,
             claude_default_tools,
         };
-        let handle = adapter.start(&spec)?;
+        let handle = match adapter.start(&spec) {
+            Ok(h) => h,
+            Err(err) => {
+                if let Some(tok) = mcp_token.as_deref() {
+                    self.control_auth.revoke_token(tok);
+                }
+                return Err(err);
+            }
+        };
         *generation += 1;
         let gen_id = *generation;
         let commands = handle.commands.clone();
@@ -685,6 +709,7 @@ impl AgentRegistry {
                 permission_mode: runtime.permission_mode.clone(),
                 remote_changes: Vec::new(),
                 task_plan: TaskPlanTracker::from_tasks(initial_plan),
+                mcp_token: mcp_token.clone(),
             },
         );
         tracing::info!(thread = %runtime.id, pid = ?handle.pid, resume = spec.resume.is_some(), "agent session started");
@@ -692,7 +717,7 @@ impl AgentRegistry {
         let registry = Arc::clone(self);
         let (state, rt) = (Arc::clone(state), runtime.clone());
         tauri::async_runtime::spawn(async move {
-            registry.pump(state, rt, handle.events, injected, gen_id).await;
+            registry.pump(state, rt, handle.events, injected, gen_id, mcp_token).await;
         });
         Ok(commands)
     }
@@ -875,6 +900,9 @@ impl AgentRegistry {
     /// Terminate a thread's process (thread closed/deleted).
     pub fn shutdown(&self, thread_id: &str) {
         if let Some(mut session) = self.lock().remove(thread_id) {
+            if let Some(tok) = session.mcp_token.as_deref() {
+                self.control_auth.revoke_token(tok);
+            }
             session.shutdown_requested = true;
             let _ = session.commands.send(SessionCommand::Shutdown);
             if let Some(pid) = session.pid {
@@ -1016,6 +1044,9 @@ impl AgentRegistry {
     pub fn shutdown_all(&self) {
         let sessions: Vec<ActiveSession> = self.lock().drain().map(|(_, s)| s).collect();
         for session in sessions {
+            if let Some(tok) = session.mcp_token.as_deref() {
+                self.control_auth.revoke_token(tok);
+            }
             let _ = session.commands.send(SessionCommand::Shutdown);
             if let Some(pid) = session.pid {
                 kill_process_tree(pid);
@@ -1042,6 +1073,7 @@ impl AgentRegistry {
         mut events: mpsc::UnboundedReceiver<AdapterEvent>,
         mut injected: mpsc::UnboundedReceiver<AdapterEvent>,
         generation: u64,
+        mcp_token: Option<String>,
     ) {
         let db = &state.db;
         let sink = state.events.as_ref();
@@ -2030,6 +2062,9 @@ impl AgentRegistry {
             }
             emit(sink, &id, AgentEvent::BackgroundTasksChanged { running: running_now });
         }
+        if let Some(tok) = mcp_token.as_deref() {
+            self.control_auth.revoke_token(tok);
+        }
     }
 }
 
@@ -2104,6 +2139,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
                 task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
             },
         );
         // Another card still pending: the chat keeps waiting.
@@ -2182,6 +2218,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
                 task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
             },
         );
         let rt = ThreadRuntime {
@@ -2205,7 +2242,7 @@ mod tests {
             let reg = Arc::clone(&registry);
             let st = Arc::clone(&state);
             tokio::spawn(async move {
-                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
             })
         };
 
@@ -2356,7 +2393,7 @@ mod tests {
             let reg = Arc::clone(&registry);
             let st = Arc::clone(&state);
             tokio::spawn(async move {
-                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
             })
         };
 
@@ -2459,6 +2496,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
                 task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
             },
         );
         let rt = ThreadRuntime {
@@ -2482,7 +2520,7 @@ mod tests {
             let reg = Arc::clone(&registry);
             let st = Arc::clone(&state);
             tokio::spawn(async move {
-                reg.pump(st, rt, ev_rx, inj_rx, 1).await;
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
             })
         };
 
@@ -2601,9 +2639,10 @@ mod tests {
                 permission_mode: "manual".into(),
                 remote_changes: Vec::new(),
                 task_plan: crate::agents::task_plan::TaskPlanTracker::default(),
+                mcp_token: None,
             },
         );
-        let pump_handle = tokio::spawn(Arc::clone(&state.agents).pump(Arc::clone(&state), rt, ev_rx, inj_rx, 1));
+        let pump_handle = tokio::spawn(Arc::clone(&state.agents).pump(Arc::clone(&state), rt, ev_rx, inj_rx, 1, None));
 
         // 1. Main agent launches Claude sub-agent.
         ev_tx

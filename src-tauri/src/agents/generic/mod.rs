@@ -373,6 +373,7 @@ pub async fn test_profile(profile: GenericCliProfile, cwd: std::path::PathBuf) -
         mcp: None,
         inter_chat_auto_send: false,
         remote_mcp: None,
+        mcp_token: None,
         attachments_dir: None,
         generic: Some(profile.clone()),
         claude_default_tools: Vec::new(),

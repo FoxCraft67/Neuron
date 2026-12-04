@@ -46,17 +46,21 @@ impl Default for AntigravityAdapter {
 }
 
 /// Stages a per-thread Antigravity workspace plugin exposing `neuron_remote` inside the scratch folder.
-pub fn stage_remote_plugin(scratch_cwd: &Path, remote_mcp: &RemoteMcpLaunch) -> AppResult<()> {
+pub fn stage_remote_plugin(scratch_cwd: &Path, remote_mcp: &RemoteMcpLaunch, mcp_token: Option<&str>) -> AppResult<()> {
     let plugin_dir = scratch_cwd.join(".agents").join("plugins").join(REMOTE_PLUGIN_DIR);
     let rules_dir = plugin_dir.join("rules");
     std::fs::create_dir_all(&rules_dir)?;
     std::fs::write(plugin_dir.join("plugin.json"), serde_json::to_vec_pretty(&json!({ "name": REMOTE_PLUGIN_DIR }))?)?;
+    let mut server_cfg = json!({
+        "command": remote_mcp.command.display().to_string(),
+        "args": remote_mcp.args,
+    });
+    if let (Some(obj), Some(tok)) = (server_cfg.as_object_mut(), mcp_token) {
+        obj.insert("env".into(), json!({ crate::control::MCP_TOKEN_ENV: tok }));
+    }
     let mcp_config = json!({
         "mcpServers": {
-            REMOTE_SERVER_KEY: {
-                "command": remote_mcp.command.display().to_string(),
-                "args": remote_mcp.args,
-            }
+            REMOTE_SERVER_KEY: server_cfg,
         }
     });
     std::fs::write(plugin_dir.join("mcp_config.json"), serde_json::to_vec_pretty(&mcp_config)?)?;
@@ -187,14 +191,22 @@ impl AgentAdapter for AntigravityAdapter {
 
     fn start(&self, spec: &SessionSpec) -> AppResult<SessionHandle> {
         if let Some(remote_mcp) = &spec.remote_mcp {
-            stage_remote_plugin(&spec.cwd, remote_mcp)?;
+            stage_remote_plugin(&spec.cwd, remote_mcp, spec.mcp_token.as_deref())?;
+        }
+        let mut extra_env: Vec<(&str, &str)> = Vec::new();
+        // `agy` spawns the globally registered `neuron` memory/chats MCP server as a child process: pass the
+        // scoped per-session token so `neuron_chats_send` / remote `neuron_chats` authenticate on the control channel.
+        if spec.mcp.is_some()
+            && let Some(tok) = spec.mcp_token.as_deref()
+        {
+            extra_env.push((crate::control::MCP_TOKEN_ENV, tok));
         }
         let mut parser = AntigravityParser::new(uuid::Uuid::new_v4().simple().to_string());
         spawn_stream_session(
             &self.binary,
             &build_args(spec),
             &spec.cwd,
-            &[],
+            &extra_env,
             spec.thread_id.clone(),
             encode,
             move |line| parser.feed(line),
@@ -220,6 +232,7 @@ mod tests {
             mcp: None,
             inter_chat_auto_send: false,
             remote_mcp: None,
+            mcp_token: None,
             attachments_dir: Some(PathBuf::from(r"C:\Users\alice\AppData\Roaming\dev.neuron.app\attachments")),
             generic: None,
             claude_default_tools: Vec::new(),
@@ -255,6 +268,7 @@ mod tests {
             mcp: None,
             inter_chat_auto_send: false,
             remote_mcp: Some(remote.clone()),
+            mcp_token: Some("tok-42".into()),
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -274,11 +288,12 @@ mod tests {
         assert!(!plan_joined.contains("mcp(neuron_remote/remote_run)"));
 
         let tmp = std::env::temp_dir().join(format!("neuron-agy-plugin-{}", uuid::Uuid::new_v4()));
-        stage_remote_plugin(&tmp, &remote).unwrap();
+        stage_remote_plugin(&tmp, &remote, Some("tok-42")).unwrap();
         let cfg: serde_json::Value =
             serde_json::from_slice(&std::fs::read(tmp.join(".agents/plugins/neuron/mcp_config.json")).unwrap())
                 .unwrap();
         assert_eq!(cfg["mcpServers"]["remote"]["command"], "/bin/neuron");
+        assert_eq!(cfg["mcpServers"]["remote"]["env"][crate::control::MCP_TOKEN_ENV], "tok-42");
         assert!(tmp.join(".agents/plugins/neuron/plugin.json").is_file());
         assert!(tmp.join(".agents/plugins/neuron/rules/AGENTS.md").is_file());
         let _ = std::fs::remove_dir_all(&tmp);
@@ -299,6 +314,7 @@ mod tests {
             mcp: Some(mcp),
             inter_chat_auto_send: false,
             remote_mcp: None,
+            mcp_token: None,
             attachments_dir: None,
             generic: None,
             claude_default_tools: Vec::new(),
@@ -335,6 +351,7 @@ mod tests {
             mcp: None,
             inter_chat_auto_send: false,
             remote_mcp: None,
+            mcp_token: None,
             attachments_dir: Some(PathBuf::from("/att")),
             generic: None,
             claude_default_tools: Vec::new(),
