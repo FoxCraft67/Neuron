@@ -8,6 +8,7 @@ import neuronMark from "@/assets/neuron-mark.png";
 import { EffortPicker } from "@/components/chat/EffortPicker";
 import { ModelPicker } from "@/components/chat/ModelPicker";
 import { AgentLogo } from "@/components/ui/AgentLogo";
+import { Kbd, MOD_LABEL } from "@/components/ui/Kbd";
 import {
   type QuickModel,
   readChatDefaults,
@@ -292,9 +293,9 @@ export function QuickLauncher() {
               <span className="flex size-5 shrink-0 items-center justify-center">
                 <Plus className="size-4" />
               </span>
-              <span className="font-medium">{t("quick.newChat")}</span>
+              <span className="min-w-0 truncate font-medium">{t("quick.newChat")}</span>
               <span
-                className="ml-auto flex items-center gap-1"
+                className="ml-auto flex shrink-0 items-center gap-1"
                 // The pickers are popovers: keep the row selection, not the caret logic, for their clicks.
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -368,7 +369,9 @@ export function QuickLauncher() {
           {chats.map((chat, i) => (
             <li key={chat.id} data-index={i + 1}>
               <Row active={selected === i + 1} onSelect={() => setSelected(i + 1)}>
-                <AgentLogo agent={chat.agent} size={16} className="shrink-0" />
+                <span className="flex size-5 shrink-0 items-center justify-center">
+                  <AgentLogo agent={chat.agent} size={16} />
+                </span>
                 <span className="min-w-0 flex-1 truncate">{chat.title || t("common.untitledChat")}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   {[project ? null : chat.projectName, formatRelative(chat.updatedAt)].filter(Boolean).join(" · ")}
@@ -381,10 +384,10 @@ export function QuickLauncher() {
         <footer className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t px-4 py-2 text-xs whitespace-nowrap text-muted-foreground">
           <Hint keys="↑ ↓">{t("quick.hintChat")}</Hint>
           <Hint keys="Tab">{t("quick.hintAgent")}</Hint>
-          <Hint keys="Ctrl M">{t("quick.hintModel")}</Hint>
-          <Hint keys="Ctrl R">{t("quick.hintEffort")}</Hint>
-          <Hint keys="Ctrl P">{t("quick.hintProject")}</Hint>
-          <Hint keys="Ctrl ↵">{t("quick.hintSendOpen")}</Hint>
+          <Hint keys={`${MOD_LABEL} M`}>{t("quick.hintModel")}</Hint>
+          <Hint keys={`${MOD_LABEL} R`}>{t("quick.hintEffort")}</Hint>
+          <Hint keys={`${MOD_LABEL} P`}>{t("quick.hintProject")}</Hint>
+          <Hint keys={`${MOD_LABEL} ↵`}>{t("quick.hintSendOpen")}</Hint>
           <span className="ml-auto flex items-center gap-1.5 text-foreground">
             <CornerDownLeft className="size-3.5" /> {text.trim() ? t("quick.send") : t("common.open")}
           </span>
@@ -413,7 +416,7 @@ function Row({ active, onSelect, children }: { active: boolean; onSelect: () => 
 function Hint({ keys, children }: { keys: string; children: ReactNode }) {
   return (
     <span className="flex items-center gap-1.5">
-      <kbd className="rounded border bg-muted px-1.5 font-mono text-[10px] font-medium">{keys}</kbd>
+      <Kbd>{keys}</Kbd>
       {children}
     </span>
   );

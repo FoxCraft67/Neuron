@@ -281,6 +281,11 @@ html.platform-linux [class*="backdrop-blur"] {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+/* Without backdrop blur on Linux, bg-black/10 overlays are barely visible: darken modal/sheet scrims. */
+html.platform-linux [data-slot="dialog-overlay"],
+html.platform-linux [data-slot="sheet-overlay"] {
+  background-color: rgb(0 0 0 / 0.55) !important;
+}
 /* No fade-in of a fresh answer's blocks on Linux: WebKitGTK could leave the animation on its first frame
    (opacity 0), so the answer stayed invisible until the chat was reopened — all of it at the end of a turn, when the
    message is re-rendered whole. The text still appears progressively (useSmoothText). */

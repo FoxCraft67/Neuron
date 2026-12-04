@@ -189,7 +189,7 @@ export const ChatRow = memo(function ChatRow({
             <span className="sr-only">{t("chat.chatActions")}</span>
           </button>
         ) : (
-          <SidebarMenuAction showOnHover className={compact ? "top-1" : undefined}>
+          <SidebarMenuAction showOnHover>
             <MoreHorizontal />
             <span className="sr-only">{t("chat.chatActions")}</span>
           </SidebarMenuAction>
@@ -290,13 +290,13 @@ export const ChatRow = memo(function ChatRow({
         <>
           <SidebarMenuButton
             ref={buttonRef}
+            size={compact ? "sm" : "default"}
             isActive={active}
             onClick={open}
             onDoubleClick={onRowDoubleClick}
             onKeyDown={onRowKeyDown}
             tooltip={tooltipLabel}
             className={cn(
-              compact && "h-7",
               showPin && working && "pr-11",
               muted && !active && "text-muted-foreground",
             )}
@@ -307,12 +307,7 @@ export const ChatRow = memo(function ChatRow({
             {showPin && <span className="sr-only">{t("chat.pinned")}</span>}
           </SidebarMenuButton>
           {(showPin || working) && (
-            <SidebarMenuBadge
-              className={cn(
-                "gap-1.5 transition-opacity duration-150 group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0",
-                compact && "top-1",
-              )}
-            >
+            <SidebarMenuBadge className="gap-1.5 transition-opacity duration-150 group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0">
               {showPin && <Pin className="size-3 text-muted-foreground" aria-hidden />}
               {working && <StatusDot status={status} className="animate-in fade-in-0 zoom-in-50 duration-200" />}
             </SidebarMenuBadge>

@@ -356,7 +356,13 @@ function useCommands(): Command[] {
           .filter(Boolean)
           .join(" · "),
         keywords: `${th.agent} ${th.model ?? ""}`,
-        icon: active ? <StatusDot status={th.status} /> : <AgentLogo agent={th.agent} size={15} />,
+        icon: active ? (
+          <span className="inline-flex size-4 shrink-0 items-center justify-center">
+            <StatusDot status={th.status} />
+          </span>
+        ) : (
+          <AgentLogo agent={th.agent} size={15} />
+        ),
         hint: <AgentBadge agent={th.agent} variant="short" className="text-xs" />,
         run: () => openThread(th.id),
       });

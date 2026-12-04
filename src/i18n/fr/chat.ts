@@ -5,7 +5,8 @@ const chat = {
   // ChatView
   historyLoadError: "Impossible de charger l'historique",
   emptyTitle: "Nouvelle conversation",
-  emptyHint: "Envoyez un premier message pour démarrer l'agent.",
+  emptyHint: "Envoie un premier message pour démarrer l'agent.",
+  working: "En cours",
   // TimelineSkeleton
   historyLoading: "Chargement de l'historique",
 

@@ -54,13 +54,13 @@ export const AgentNodeDetails = memo(function AgentNodeDetails({
     const totalMessages = nodes.reduce((sum, n) => sum + Math.max(1, n.messageCount), 0);
     return (
       <section className="rounded-xl border bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <VendorLogo vendor={meta.vendor} size={16} />
             </span>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h3 className="truncate text-sm font-semibold text-foreground">{meta.label}</h3>
                 <Badge variant="outline" className="text-[11px] font-normal text-muted-foreground">
                   {meta.providerLabel}
@@ -71,7 +71,7 @@ export const AgentNodeDetails = memo(function AgentNodeDetails({
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span className={cn("inline-flex items-center gap-1.5", statusInfo.textClass)}>
                   <span className={cn("size-1.5 rounded-full", statusInfo.dotClass)} aria-hidden />
                   {t(statusInfo.label)}
@@ -145,11 +145,11 @@ export const AgentNodeDetails = memo(function AgentNodeDetails({
                 {meta.providerLabel}
               </Badge>
               {selectedSub.subagentType && selectedSub.subagentType !== meta.label && (
-                <Badge variant="secondary" className="font-mono text-[10px] font-normal">
+                <Badge variant="secondary" className="font-mono text-[11px] font-normal">
                   {selectedSub.subagentType}
                 </Badge>
               )}
-              <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+              <Badge variant="outline" className="text-[11px] font-normal text-muted-foreground">
                 {t(SOURCE_LABEL[selectedSub.source])}
               </Badge>
             </div>

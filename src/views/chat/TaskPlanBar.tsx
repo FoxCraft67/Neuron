@@ -35,7 +35,7 @@ export const TaskPlanBar = memo(function TaskPlanBar({
       onClick={scrollToPlan}
       title={t("chat.taskPlanJump")}
       aria-live="polite"
-      className="mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 animate-in fade-in-0 slide-in-from-bottom-1 duration-150"
+      className="mb-1.5 flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-left text-xs text-muted-foreground outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 animate-in fade-in-0 slide-in-from-bottom-1"
     >
       <span className="size-1.5 shrink-0 rounded-full bg-live animate-pulse" aria-hidden />
       <span className="shrink-0 font-medium text-foreground">

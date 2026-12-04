@@ -38,9 +38,9 @@ export const TermLineView = memo(function TermLineView({ line, showResult }: Ter
 
     return (
       <div className="min-w-0 animate-in fade-in-0 duration-150">
-        <div className="flex min-w-0 items-start gap-1.5" title={tooltip}>
+        <div className="flex min-w-0 items-center gap-1.5" title={tooltip}>
           {isRunning ? (
-            <span className="inline-flex h-[18px] w-3 shrink-0 items-center justify-center" aria-hidden>
+            <span className="inline-flex size-3 shrink-0 items-center justify-center" aria-hidden>
               <span className="size-1.5 rounded-full bg-live animate-pulse" />
             </span>
           ) : isError ? (

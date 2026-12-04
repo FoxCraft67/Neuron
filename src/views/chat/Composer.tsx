@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ArrowUp, Paperclip, Plus, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { Attachment } from "@/bindings/Attachment";
@@ -729,12 +729,12 @@ export const Composer = memo(function Composer({
                 <InputGroupButton
                   variant="ghost"
                   size="icon-sm"
-                  className="rounded-full text-muted-foreground hover:text-foreground"
+                  className="size-7 rounded-full text-muted-foreground hover:text-foreground"
                   aria-label={t("chat.attachFiles")}
                   title={t("chat.attachFilesHint")}
                   onClick={() => void pickFiles()}
                 >
-                  <Plus />
+                  <Paperclip />
                 </InputGroupButton>
                 {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
               </div>
@@ -744,7 +744,7 @@ export const Composer = memo(function Composer({
                     variant="outline"
                     size="icon-sm"
                     className={cn(
-                      "rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
+                      "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
                       stopConfirm && "border-destructive/60 text-destructive",
                     )}
                     aria-label={t("chat.stopAgent")}
@@ -757,7 +757,7 @@ export const Composer = memo(function Composer({
                 <InputGroupButton
                   variant="default"
                   size="icon-sm"
-                  className="rounded-full active:scale-95"
+                  className="size-7 rounded-full active:scale-95"
                   aria-label={t("chat.send")}
                   disabled={!canSend}
                   onClick={() => void sendCurrent()}

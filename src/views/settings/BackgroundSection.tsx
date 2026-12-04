@@ -5,6 +5,7 @@ import type { AppSettings } from "@/bindings/AppSettings";
 import { ShortcutsList } from "@/components/shortcuts/ShortcutsList";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Kbd } from "@/components/ui/Kbd";
 import { Separator } from "@/components/ui/separator";
 import { SettingRow } from "./SettingRow";
 import { SettingSwitch } from "./SettingSwitch";
@@ -100,9 +101,9 @@ function ShortcutRecorder({
           <span className="text-muted-foreground">{t("settings.shortcutRecording")}</span>
         ) : (
           value.split("+").map((part) => (
-            <kbd key={part} className="rounded border bg-muted px-1.5 font-mono text-[11px] font-medium">
+            <Kbd key={part} className="text-[11px] text-foreground">
               {prettyKey(part)}
-            </kbd>
+            </Kbd>
           ))
         )}
       </button>

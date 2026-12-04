@@ -190,8 +190,8 @@ export function NewProjectDialog() {
                   <RemoteFolderBrowser device={device} path={location} onPathChange={setLocation} />
                 ) : (
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate rounded-md border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground" title={location ?? ""}>
-                      {location ?? "…"}
+                    <span className="flex h-7 min-w-0 flex-1 items-center rounded-md border bg-background/60 px-2.5 font-mono text-xs text-muted-foreground" title={location ?? ""}>
+                      <span className="truncate">{location ?? "…"}</span>
                     </span>
                     <Button type="button" variant="outline" size="sm" onClick={() => void pickLocal(location, setLocation)}>
                       {t("shell.newProjectBrowse")}
@@ -214,8 +214,8 @@ export function NewProjectDialog() {
                 </>
               ) : (
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate rounded-md border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground" title={existing ?? ""}>
-                    {existing ?? t("shell.newProjectNoFolder")}
+                  <span className="flex h-7 min-w-0 flex-1 items-center rounded-md border bg-background/60 px-2.5 font-mono text-xs text-muted-foreground" title={existing ?? ""}>
+                    <span className="truncate">{existing ?? t("shell.newProjectNoFolder")}</span>
                   </span>
                   <Button type="button" variant="outline" size="sm" onClick={() => void pickLocal(existing ?? location, setExisting)}>
                     <FolderOpen className="size-3.5" aria-hidden />

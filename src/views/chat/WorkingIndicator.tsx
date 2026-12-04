@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { t } from "@/i18n";
 import { describeStatus } from "@/lib/status";
 import { useLive } from "@/stores/live";
 
@@ -20,7 +21,7 @@ export const WorkingIndicator = memo(function WorkingIndicator({ threadId }: { t
     >
       {/* Dots sit on the word's baseline ("Working..."), not centered next to it. */}
       <span className="inline-flex items-end gap-1">
-        <span className="chat-working-text text-sm leading-none font-medium">Working</span>
+        <span className="chat-working-text text-sm leading-none font-medium">{t("chat.working")}</span>
         <span className="flex items-end gap-[3px] pb-px" aria-hidden>
           <span className="chat-working-dot" />
           <span className="chat-working-dot" />

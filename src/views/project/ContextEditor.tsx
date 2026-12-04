@@ -400,7 +400,7 @@ export function ContextEditor({
         <CollapsibleTrigger asChild>
           <Button
             variant="ghost"
-            className="group flex h-auto w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
+            className="group flex h-auto w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left data-[state=open]:rounded-b-none"
           >
             <span className="flex min-w-0 items-center gap-2.5">
               <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden />

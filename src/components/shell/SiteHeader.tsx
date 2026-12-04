@@ -1,6 +1,6 @@
 import { PanelRight, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MOD_LABEL } from "@/components/ui/Kbd";
+import { Kbd, MOD_LABEL } from "@/components/ui/Kbd";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -102,9 +102,7 @@ export function SiteHeader() {
           >
             <Search />
             <span className="flex-1 text-left">{t("shell.searchPlaceholder")}</span>
-            <kbd className="pointer-events-none rounded border bg-muted px-1.5 font-mono text-[10px] font-medium">
-              {MOD_LABEL} K
-            </kbd>
+            <Kbd className="pointer-events-none">{MOD_LABEL} K</Kbd>
           </Button>
           <Button size="sm" className="active:scale-[0.97]" onClick={() => useUi.getState().startChat(null)} title={t("shell.navNewChatTooltip", { combo: `${MOD_LABEL}+N` })}>
             <Plus />
@@ -127,8 +125,8 @@ function DockToggle() {
       <TooltipTrigger asChild>
         <Button
           variant={dockOpen ? "secondary" : "ghost"}
-          size="icon"
-          className="relative size-8 active:scale-[0.97]"
+          size="icon-sm"
+          className="relative active:scale-[0.97]"
           onClick={() => useUi.getState().toggleDock()}
           aria-pressed={dockOpen}
           aria-label={t("shell.liveThreads")}

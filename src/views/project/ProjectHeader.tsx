@@ -113,7 +113,7 @@ export function ProjectHeader({
                       onKeyDown={onInputKeyDown}
                       onBlur={() => void commit()}
                       aria-label={t("project.projectName")}
-                      className="h-7 max-w-md rounded-md bg-transparent px-1.5 text-lg font-semibold md:text-lg dark:bg-transparent"
+                      className="h-9 max-w-md rounded-md bg-transparent px-1.5 text-lg font-semibold md:text-lg dark:bg-transparent"
                     />
                   ) : project ? (
                     <h1 className="min-w-0 truncate text-lg leading-tight font-semibold text-foreground">

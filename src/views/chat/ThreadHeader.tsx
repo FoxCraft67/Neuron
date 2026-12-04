@@ -4,6 +4,8 @@ import { cn } from "cn";
 import { ContextMeter } from "@/components/chat/ContextMeter";
 import { ContextIndicator } from "@/components/context/ContextIndicator";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRight,
   Folder,
   FolderInput,
@@ -15,6 +17,8 @@ import {
   MoreHorizontal,
   Network,
   Pencil,
+  Pin,
+  PinOff,
   Square,
   Trash2,
 } from "lucide-react";
@@ -46,7 +50,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { AGENTS } from "@/lib/agents";
-import { RENAME_CHAT_EVENT, moveChatToProject, renameChat } from "@/lib/chatActions";
+import { RENAME_CHAT_EVENT, moveChatToProject, renameChat, setChatArchived, setChatPinned } from "@/lib/chatActions";
 import { deviceOfProject, deviceOfThread } from "@/lib/deviceRouting";
 import { HeaderUsage } from "./HeaderUsage";
 import { openFolder } from "@/lib/openFolder";
@@ -294,6 +298,14 @@ export const ThreadHeader = memo(function ThreadHeader({
                 <Pencil />
                 {t("chat.rename")}
               </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void setChatPinned(threadId, live.pinnedAt === null)}>
+                {live.pinnedAt !== null ? <PinOff /> : <Pin />}
+                {t(live.pinnedAt !== null ? "chat.unpin" : "chat.pin")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void setChatArchived(threadId, live.archivedAt === null)}>
+                {live.archivedAt !== null ? <ArchiveRestore /> : <Archive />}
+                {t(live.archivedAt !== null ? "chat.unarchive" : "chat.archive")}
+              </DropdownMenuItem>
               {workspace === null && (
                 <ThreadMoveSubmenu
                   threadId={threadId}
@@ -330,7 +342,7 @@ export const ThreadHeader = memo(function ThreadHeader({
               if (v === "chat" || v === "agents") onViewTabChange(v);
             }}
           >
-            <TabsList className="h-7 p-0.5">
+            <TabsList className="group-data-horizontal/tabs:h-7 p-0.5">
               <TabsTrigger value="chat" className="h-6 gap-1.5 px-2.5 text-xs">
                 <MessageSquare className="size-3.5" aria-hidden />
                 <span>{t("chat.tabConversation")}</span>

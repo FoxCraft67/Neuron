@@ -28,12 +28,12 @@ export const FileEditBlock = memo(function FileEditBlock({ change }: { change: F
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="overflow-hidden rounded-lg border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+      className="overflow-hidden rounded-xl border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors duration-150 hover:bg-muted/50"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-sm outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
         >
           <Icon className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={change.path}>
@@ -47,7 +47,7 @@ export const FileEditBlock = memo(function FileEditBlock({ change }: { change: F
           </span>
           <ChevronRight
             className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-snappy",
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-snappy",
               open && "rotate-90",
             )}
           />

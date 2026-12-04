@@ -100,7 +100,7 @@ export const MarkdownFileCard = memo(function MarkdownFileCard({
                   aria-checked={source === o.value}
                   onClick={() => setSource(o.value)}
                   className={cn(
-                    "h-5 rounded-[4px] px-1.5 text-[11px] transition-colors duration-150",
+                    "h-5 cursor-pointer rounded-[4px] px-1.5 text-[11px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50",
                     source === o.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
                   )}
                 >

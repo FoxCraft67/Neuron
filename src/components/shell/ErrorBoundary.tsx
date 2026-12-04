@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="self-start rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            className="cursor-pointer self-start rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/85 focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             {t("shell.reload")}
           </button>

@@ -37,13 +37,13 @@ export const ToolBlock = memo(function ToolBlock({
     <Collapsible
       open={open}
       onOpenChange={setManual}
-      className="rounded-lg border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+      className="rounded-xl border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
           className={cn(
-            "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 hover:bg-muted/50",
+            "flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-sm outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50",
             open && "rounded-b-none",
           )}
         >
@@ -78,7 +78,7 @@ export const ToolBlock = memo(function ToolBlock({
           </Badge>
           <ChevronRight
             className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-snappy",
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-snappy",
               open && "rotate-90",
             )}
           />

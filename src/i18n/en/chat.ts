@@ -7,6 +7,7 @@ const chat: Translation<typeof fr> = {
   historyLoadError: "Couldn't load the history",
   emptyTitle: "New conversation",
   emptyHint: "Send a first message to start the agent.",
+  working: "Working",
   // TimelineSkeleton
   historyLoading: "Loading history",
 

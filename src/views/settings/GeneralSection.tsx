@@ -112,7 +112,7 @@ export function GeneralSection({ settings }: GeneralSectionProps) {
             <div
               role="radiogroup"
               aria-label={t("settings.idleGroupLabel")}
-              className="inline-flex flex-wrap items-center rounded-lg border bg-muted/40 p-0.5"
+              className="inline-flex min-h-8 flex-wrap items-center rounded-lg border bg-muted/40 p-0.5"
             >
               {PRESETS.map((preset, index) => {
                 const checked = preset === minutes;

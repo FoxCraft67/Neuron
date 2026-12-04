@@ -317,10 +317,10 @@ function SectionGroup({
             title={collapsed ? t("shell.sectionShow", { name: label }) : t("shell.sectionHide", { name: label })}
           >
             <ChevronRight
-              className={cn("size-3! transition-transform duration-150", !collapsed && "rotate-90")}
+              className={cn("size-3! shrink-0 transition-transform duration-150", !collapsed && "rotate-90")}
               aria-hidden
             />
-            <span>{label}</span>
+            <span className="min-w-0 truncate">{label}</span>
             {collapsed && activeCount > 0 ? (
               <span className="ml-auto flex items-center gap-1 text-live tabular-nums animate-in fade-in-0 zoom-in-75 duration-200">
                 <span className="size-1.5 animate-pulse rounded-full bg-live" />
@@ -517,15 +517,15 @@ const ProjectFolder = memo(function ProjectFolder({
             <CollapsibleTrigger asChild>
               <SidebarMenuButton
                 ref={buttonRef}
+                size={nested ? "sm" : "default"}
                 tooltip={project.path}
                 onKeyDown={onButtonKeyDown}
-                className={nested ? "h-7" : undefined}
               >
                 <ChevronRight
                   className={`size-3.5! text-muted-foreground transition-transform duration-150 ${open ? "rotate-90" : ""}`}
                 />
                 {open ? <FolderOpen /> : <Folder />}
-                <span>{project.name}</span>
+                <span className="min-w-0 truncate">{project.name}</span>
                 {activeCount > 0 && (
                   <span className="ml-auto flex items-center gap-1 text-xs text-live tabular-nums transition-opacity duration-150 group-hover/menu-item:opacity-0 animate-in fade-in-0 zoom-in-75 animation-duration-200">
                     <span className="size-1.5 animate-pulse rounded-full bg-live" />
@@ -541,7 +541,7 @@ const ProjectFolder = memo(function ProjectFolder({
               }}
             >
               <DropdownMenuTrigger asChild>
-                <SidebarMenuAction showOnHover className={nested ? "top-1" : undefined}>
+                <SidebarMenuAction showOnHover>
                   <MoreHorizontal />
                   <span className="sr-only">{t("shell.projectActions")}</span>
                 </SidebarMenuAction>
