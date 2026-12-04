@@ -47,6 +47,12 @@ pub fn required_level(method: &str, args: &Value) -> Option<AccessLevel> {
         | "search_messages"
         | "read_attachment"
         | "remote_capabilities" => Read,
+        // Another device's agent acting on this device's chats (`neuron_chats` / `neuron_chats_send`).
+        "interchat" => match str_at("/op") {
+            Some("list" | "read" | "search" | "wait") => Read,
+            Some("send" | "start") => Chat,
+            _ => return None,
+        },
         "workspace_context" => {
             if args.get("grantId").and_then(Value::as_str).is_some() {
                 Read
@@ -150,6 +156,12 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
     }
     let a = &args;
     match method {
+        "interchat" => {
+            let op: String = arg(a, "op")?;
+            let origin: Option<crate::db::chat::InterChatOrigin> = arg(a, "origin")?;
+            crate::interchat::serve_remote(state, client, &op, a.get("args").cloned().unwrap_or(Value::Null), origin)
+                .await
+        }
         "remote_capabilities" => {
             let settings = state.db.call(|c| crate::remote::load_settings(c)).await?;
             json(crate::remote::workspace::capabilities(&settings))
@@ -315,6 +327,14 @@ mod tests {
         assert_eq!(required_level("delete_thread", &json!({})), Some(Full));
         assert_eq!(required_level("move_thread", &json!({"threadId": "t", "projectId": "p"})), Some(Full));
         assert_eq!(required_level("rename_project", &json!({"projectId": "p", "name": "New"})), Some(Full));
+        // Inter-chat from another device: reading / waiting = Read, posting a message or starting a chat = Chat.
+        for op in ["list", "read", "search", "wait"] {
+            assert_eq!(required_level("interchat", &json!({"op": op})), Some(Read), "{op}");
+        }
+        assert_eq!(required_level("interchat", &json!({"op": "send"})), Some(Chat));
+        assert_eq!(required_level("interchat", &json!({"op": "start"})), Some(Chat));
+        assert_eq!(required_level("interchat", &json!({"op": "delete"})), None);
+        assert_eq!(required_level("interchat", &json!({})), None);
         // Deny by default, and local-only commands are never reachable.
         for method in ["open_folder", "update_app_settings", "install_agent", "open_memory_file", "nope", "remote_call"]
         {

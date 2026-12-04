@@ -223,6 +223,7 @@ const chat = {
   commandUsedPrefix: "Commande",
   commandUsedSuffix: "utilisée",
   sentByPrefix: "Envoyé par",
+  sentFromDevice: "· sur {device}",
 
   // ChatSettingsBar
   permissions: "Permissions",

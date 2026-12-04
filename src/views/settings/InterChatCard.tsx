@@ -165,7 +165,9 @@ export function InterChatCard() {
 
       <p className="flex min-w-0 items-start gap-2 px-1 text-xs text-muted-foreground">
         <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span>{t("settings.interChatRestartNote")}</span>
+        <span>
+          {t("settings.interChatRestartNote")} {t("settings.interChatDevicesNote")}
+        </span>
       </p>
     </div>
   );

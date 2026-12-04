@@ -18,6 +18,11 @@ pub struct InterChatOrigin {
     pub from_title: String,
     pub from_agent: AgentKind,
     pub depth: u32,
+    /// Name of the paired device the sending chat runs on (`None`: this device). Its `from_thread_id` is then a chat
+    /// of that device, not one of this device's chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from_device: Option<String>,
 }
 
 /// One full-text search match inside a chat message (`messages_fts`).

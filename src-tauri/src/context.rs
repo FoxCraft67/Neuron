@@ -407,10 +407,12 @@ pub fn neuron_intro(
         md.push_str(&crate::tr!(
             "\n## Autres chats\n\
              Tu peux consulter les autres chats de l'utilisateur (tous agents, tous projets) avec l'outil MCP \
-             `neuron_chats` (actions list, read, search) : utile pour reprendre un travail fait ailleurs.",
+             `neuron_chats` (actions list, read, search) : utile pour reprendre un travail fait ailleurs. Avec \
+             `device` (action devices pour la liste), il agit sur les chats d'un appareil appairé (autre PC, serveur).",
             "\n## Other chats\n\
              You can look up the user's other chats (all agents, all projects) with the MCP tool `neuron_chats` \
-             (actions list, read, search): useful to pick up work done elsewhere."
+             (actions list, read, search): useful to pick up work done elsewhere. With `device` (action devices \
+             for the list), it acts on the chats of a paired device (another PC, a server)."
         ));
         if inter_chat == crate::app_settings::InterChatMode::Send {
             md.push_str(&crate::tr!(

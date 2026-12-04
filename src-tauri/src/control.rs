@@ -125,6 +125,10 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value) -> AppResult<Val
             let input: crate::interchat::ChatsWaitInput = serde_json::from_value(args)?;
             json(crate::interchat::chats_wait(state, input).await?)
         }
+        "chats_remote" => {
+            let input: crate::interchat::ChatsRemoteInput = serde_json::from_value(args)?;
+            crate::interchat::chats_remote(state, input).await
+        }
         _ => Err(AppError::Invalid(crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
     }
 }

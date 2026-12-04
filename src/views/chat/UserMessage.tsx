@@ -31,7 +31,8 @@ export const UserMessage = memo(function UserMessage({ item, threadId, isLastUse
         <div className="mb-1 flex max-w-[80%] min-w-0 items-center justify-end gap-1.5 text-xs text-muted-foreground">
           <AgentLogo agent={from.fromAgent} size={12} className="shrink-0" />
           <span className="shrink-0">{t("chat.sentByPrefix")}</span>
-          {from.fromThreadId ? (
+          {/* A chat of another device (fromDevice) can't be opened from here. */}
+          {from.fromThreadId && !from.fromDevice ? (
             <button
               type="button"
               onClick={() => useUi.getState().focusThread(from.fromThreadId)}
@@ -43,6 +44,11 @@ export const UserMessage = memo(function UserMessage({ item, threadId, isLastUse
           ) : (
             <span className="min-w-0 truncate font-medium text-foreground/90" title={fromTitle}>
               {fromTitle}
+            </span>
+          )}
+          {from.fromDevice && (
+            <span className="min-w-0 shrink truncate" title={from.fromDevice}>
+              {t("chat.sentFromDevice", { device: from.fromDevice })}
             </span>
           )}
         </div>

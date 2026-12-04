@@ -153,6 +153,8 @@ const settings = {
   interChatAutoSendCliWarning:
     "Attention : Codex et Antigravity ne demandent pas de confirmation avant d'envoyer un message ou de démarrer un autre chat.",
   interChatRestartNote: "Les changements s'appliquent aux nouveaux chats ou aux chats redémarrés.",
+  interChatDevicesNote:
+    "Les agents atteignent aussi les chats des appareils que cet ordinateur pilote (Appareils), selon le niveau d'accès que chacun t'a accordé : lecture pour lire et attendre, chat pour écrire.",
 
   // AgyMemoryLine
   agyConnected: "Antigravity connecté à la mémoire",

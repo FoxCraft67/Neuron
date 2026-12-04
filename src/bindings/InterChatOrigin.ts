@@ -4,4 +4,9 @@ import type { AgentKind } from "./AgentKind";
 /**
  * Origin of a user message posted from another Neuron chat (`neuron_chats_send`).
  */
-export type InterChatOrigin = { fromThreadId: string, fromTitle: string, fromAgent: AgentKind, depth: number, };
+export type InterChatOrigin = { fromThreadId: string, fromTitle: string, fromAgent: AgentKind, depth: number, 
+/**
+ * Name of the paired device the sending chat runs on (`None`: this device). Its `from_thread_id` is then a chat
+ * of that device, not one of this device's chats.
+ */
+fromDevice?: string, };

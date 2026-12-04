@@ -246,15 +246,19 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
             "description": crate::i18n::pick(
                 "Liste, lit et cherche dans les autres chats Neuron de l'utilisateur (tous agents, tous projets) \
                  pour réutiliser leur travail ; lecture seule. action : list (filtres optionnels project, agent, \
-                 status, query, limit), read (id requis, turns optionnel), search (query requis, limit optionnel).",
+                 status, query, limit), read (id requis, turns optionnel), search (query requis, limit optionnel), \
+                 devices (appareils appairés). device (optionnel, nom d'un appareil appairé) : agit sur les chats de \
+                 cet appareil.",
                 "Lists, reads and searches the user's other Neuron chats (all agents, all projects) to reuse their \
                  work; read only. action: list (optional filters project, agent, status, query, limit), read (id \
-                 required, optional turns), search (query required, optional limit).",
+                 required, optional turns), search (query required, optional limit), devices (paired devices). \
+                 device (optional, name of a paired device): acts on that device's chats.",
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "read", "search"] },
+                    "action": { "type": "string", "enum": ["list", "read", "search", "devices"] },
+                    "device": { "type": "string" },
                     "query": { "type": "string" },
                     "id": { "type": "string" },
                     "project": { "type": "string" },
@@ -274,16 +278,19 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
                 "Envoie un message à un autre chat Neuron, en démarre un nouveau ou attend sa réponse. \
                  action : send (id + text : envoie un message et rend la main aussitôt), \
                  start (agent + prompt, optionnels project, title, model : crée un chat et lance le prompt), \
-                 wait (id, optionnel timeoutSec par défaut 120, max 600 : attend la fin du tour et renvoie statut, résumé et dernière réponse).",
+                 wait (id, optionnel timeoutSec par défaut 120, max 600 : attend la fin du tour et renvoie statut, résumé et dernière réponse). \
+                 device (optionnel, nom d'un appareil appairé, voir neuron_chats action devices) : chat de cet appareil.",
                 "Sends a message to another Neuron chat, starts a new one or waits for its answer. \
                  action: send (id + text: posts a message and returns right away), \
                  start (agent + prompt, optional project, title, model: creates a chat and sends the prompt), \
-                 wait (id, optional timeoutSec default 120, max 600: blocks until the turn ends and returns status, summary and last answer).",
+                 wait (id, optional timeoutSec default 120, max 600: blocks until the turn ends and returns status, summary and last answer). \
+                 device (optional, name of a paired device, see neuron_chats action devices): a chat of that device.",
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["send", "start", "wait"] },
+                    "device": { "type": "string" },
                     "id": { "type": "string" },
                     "text": { "type": "string" },
                     "agent": { "type": "string", "enum": ["claude_code", "antigravity", "codex", "generic"] },
@@ -314,6 +321,7 @@ fn operation(name: &str, args: &Value) -> Option<&'static str> {
         (CHATS_TOOL, "list") => "chats_list",
         (CHATS_TOOL, "read") => "chats_read",
         (CHATS_TOOL, "search") => "chats_search",
+        (CHATS_TOOL, "devices") => "chats_devices",
         (CHATS_SEND_TOOL, "send") => "chats_send",
         (CHATS_SEND_TOOL, "start") => "chats_start",
         (CHATS_SEND_TOOL, "wait") => "chats_wait",
@@ -325,7 +333,7 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn short(id: &str) -> &str {
+pub(crate) fn short(id: &str) -> &str {
     id.get(..SHORT_ID).unwrap_or(id)
 }
 
@@ -375,6 +383,18 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     };
     if op.starts_with("context_") {
         return match project_tool(server.project.as_deref(), op, &args) {
+            Ok(text) => text_result(text, false),
+            Err(err) => text_result(format!("Erreur : {err}"), true),
+        };
+    }
+    if op == "chats_devices" {
+        return match chats_devices(db) {
+            Ok(text) => text_result(text, false),
+            Err(err) => text_result(format!("Erreur : {err}"), true),
+        };
+    }
+    if op.starts_with("chats_") && args.get("device").and_then(Value::as_str).is_some_and(|d| !d.trim().is_empty()) {
+        return match remote_chats_tool(db, server, op, &args) {
             Ok(text) => text_result(text, false),
             Err(err) => text_result(format!("Erreur : {err}"), true),
         };
@@ -535,7 +555,7 @@ fn project_tool(project: Option<&Path>, name: &str, args: &Value) -> AppResult<S
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ChatScope {
+pub(crate) enum ChatScope {
     All,
     Project(String),
     WithoutProject,
@@ -566,7 +586,7 @@ fn resolve_scope(conn: &Connection, scope: InterChatScope, project: Option<&Path
     }
 }
 
-fn agent_label(agent: AgentKind) -> &'static str {
+pub(crate) fn agent_label(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::ClaudeCode => "Claude Code",
         AgentKind::Antigravity => "Antigravity",
@@ -590,7 +610,7 @@ fn status_label(status: ThreadStatus) -> &'static str {
     }
 }
 
-fn display_title(title: &str) -> &str {
+pub(crate) fn display_title(title: &str) -> &str {
     let t = title.trim();
     if t.is_empty() { crate::i18n::pick("Chat sans titre", "Untitled chat") } else { t }
 }
@@ -622,7 +642,7 @@ fn cap_tail(text: &str, max_chars: usize) -> String {
 }
 
 /// Full id of a chat from its (short) id, constrained by the active scope.
-fn resolve_thread_id(conn: &Connection, raw: &str, scope: &ChatScope) -> AppResult<String> {
+pub(crate) fn resolve_thread_id(conn: &Connection, raw: &str, scope: &ChatScope) -> AppResult<String> {
     let id = raw.trim().trim_matches(['[', ']']);
     if id.is_empty() {
         return Err(AppError::Invalid(crate::tr!("identifiant manquant", "missing id")));
@@ -650,7 +670,7 @@ fn resolve_thread_id(conn: &Connection, raw: &str, scope: &ChatScope) -> AppResu
 }
 
 /// Resolve a `project` filter (exact name, case-insensitive, or unique id prefix).
-fn resolve_project_filter(conn: &Connection, raw: &str) -> AppResult<Option<String>> {
+pub(crate) fn resolve_project_filter(conn: &Connection, raw: &str) -> AppResult<Option<String>> {
     let needle = raw.trim().trim_matches(['[', ']']);
     if needle.is_empty() {
         return Ok(None);
@@ -694,7 +714,12 @@ fn chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<Str
     })
 }
 
-fn chats_list(conn: &Connection, scope: &ChatScope, calling_thread: Option<&str>, args: &Value) -> AppResult<String> {
+pub(crate) fn chats_list(
+    conn: &Connection,
+    scope: &ChatScope,
+    calling_thread: Option<&str>,
+    args: &Value,
+) -> AppResult<String> {
     let empty_msg = || Ok(crate::tr!("Aucun chat trouvé.", "No chats found."));
     let mut filter = threads::ThreadFilter {
         limit: args.get("limit").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(20).min(50),
@@ -768,7 +793,12 @@ fn chats_list(conn: &Connection, scope: &ChatScope, calling_thread: Option<&str>
     Ok(lines.join("\n"))
 }
 
-fn chats_read(conn: &Connection, scope: &ChatScope, calling_thread: Option<&str>, args: &Value) -> AppResult<String> {
+pub(crate) fn chats_read(
+    conn: &Connection,
+    scope: &ChatScope,
+    calling_thread: Option<&str>,
+    args: &Value,
+) -> AppResult<String> {
     let raw_id = args.get("id").and_then(Value::as_str).unwrap_or_default();
     let id = resolve_thread_id(conn, raw_id, scope)?;
     let thread = threads::get(conn, &id)?
@@ -862,7 +892,7 @@ fn chats_read(conn: &Connection, scope: &ChatScope, calling_thread: Option<&str>
     Ok(cap_tail(&blocks.join("\n"), MAX_CHAT_READ_CHARS))
 }
 
-fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
+pub(crate) fn chats_search(conn: &Connection, scope: &ChatScope, args: &Value) -> AppResult<String> {
     let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or_default();
     if query.is_empty() {
         return Err(AppError::Invalid(crate::tr!("query manquant", "missing query")));
@@ -1066,16 +1096,23 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
     };
 
     let response = relay_control(data_dir, method, payload, timeout)?;
+    format_send_reply(method, response, None)
+}
+
+/// Text answer of `neuron_chats_send`; `device`: the chat is on that paired device.
+fn format_send_reply(method: &str, response: Value, device: Option<&str>) -> AppResult<String> {
+    let on_device = device.map(|d| crate::tr!(" (sur {d})", " (on {d})")).unwrap_or_default();
+    let device_arg = device.map(|d| format!(", device: \"{d}\"")).unwrap_or_default();
     match method {
         "chats_send" => {
             let reply: ChatsSendReply = serde_json::from_value(response)?;
             let sid = short(&reply.thread_id);
             let title = display_title(&reply.title);
             Ok(crate::tr!(
-                "Message envoyé dans [{sid}] {title}.\n\
-                 Utilise neuron_chats_send (action: \"wait\", id: \"{sid}\") pour attendre sa réponse.",
-                "Message sent to [{sid}] {title}.\n\
-                 Use neuron_chats_send (action: \"wait\", id: \"{sid}\") to wait for its answer."
+                "Message envoyé dans [{sid}] {title}{on_device}.\n\
+                 Utilise neuron_chats_send (action: \"wait\"{device_arg}, id: \"{sid}\") pour attendre sa réponse.",
+                "Message sent to [{sid}] {title}{on_device}.\n\
+                 Use neuron_chats_send (action: \"wait\"{device_arg}, id: \"{sid}\") to wait for its answer."
             ))
         }
         "chats_start" => {
@@ -1084,16 +1121,16 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
             let title = display_title(&reply.title);
             let agent = agent_label(reply.agent);
             Ok(crate::tr!(
-                "Chat démarré : [{sid}] {title} ({agent}).\n\
-                 Utilise neuron_chats_send (action: \"wait\", id: \"{sid}\") pour attendre sa réponse.",
-                "Chat started: [{sid}] {title} ({agent}).\n\
-                 Use neuron_chats_send (action: \"wait\", id: \"{sid}\") to wait for its answer."
+                "Chat démarré : [{sid}] {title} ({agent}){on_device}.\n\
+                 Utilise neuron_chats_send (action: \"wait\"{device_arg}, id: \"{sid}\") pour attendre sa réponse.",
+                "Chat started: [{sid}] {title} ({agent}){on_device}.\n\
+                 Use neuron_chats_send (action: \"wait\"{device_arg}, id: \"{sid}\") to wait for its answer."
             ))
         }
         "chats_wait" => {
             let reply: ChatsWaitReply = serde_json::from_value(response)?;
             let sid = short(&reply.thread_id);
-            let title = display_title(&reply.title);
+            let title = format!("{}{on_device}", display_title(&reply.title));
             let state = if reply.timed_out {
                 let current = status_label(reply.status);
                 crate::tr!("toujours en cours ({current})", "still running ({current})")
@@ -1117,6 +1154,106 @@ fn chats_send_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResul
             Ok(out.join("\n"))
         }
         other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
+    }
+}
+
+/// `neuron_chats` action `devices`: the paired devices whose chats this one can reach (devices it controls).
+fn chats_devices(db: &Db) -> AppResult<String> {
+    db.blocking(|c| {
+        let settings = crate::app_settings::load(c)?;
+        if settings.inter_chat.mode == InterChatMode::Off {
+            return Err(AppError::Invalid(crate::tr!(
+                "accès aux autres chats désactivé dans les paramètres de Neuron",
+                "inter-chat disabled in Neuron's settings"
+            )));
+        }
+        let hosts = crate::db::remote::list_hosts(c)?;
+        if hosts.is_empty() {
+            return Ok(crate::tr!(
+                "Aucun appareil appairé : cet ordinateur ne pilote aucun autre appareil (Neuron › Paramètres › \
+                 Appareils).",
+                "No paired device: this computer controls no other device (Neuron › Settings › Devices)."
+            ));
+        }
+        let mut lines = Vec::with_capacity(hosts.len() + 1);
+        for h in &hosts {
+            let seen = h.last_seen.map(|ms| format_timestamp(c, ms)).filter(|d| !d.is_empty());
+            let id = h.node_id.get(..10).unwrap_or(&h.node_id);
+            match seen {
+                Some(date) => lines.push(crate::tr!("- {} [{id}] — vu le {date}", "- {} [{id}] — seen {date}", h.name)),
+                None => lines.push(format!("- {} [{id}]", h.name)),
+            }
+        }
+        lines.push(crate::tr!(
+            "\nPasse device: \"<nom>\" à neuron_chats (list, read, search) ou neuron_chats_send pour agir sur ses chats.",
+            "\nPass device: \"<name>\" to neuron_chats (list, read, search) or neuron_chats_send to act on its chats."
+        ));
+        Ok(lines.join("\n"))
+    })
+}
+
+/// `neuron_chats` / `neuron_chats_send` on a paired device: checked here against this device's settings, then relayed
+/// by the running app (`chats_remote` on the control channel), which asks the device.
+fn remote_chats_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<String> {
+    let data_dir = server
+        .paths
+        .db_path
+        .parent()
+        .ok_or_else(|| AppError::Other(crate::tr!("dossier de données introuvable", "data directory not found")))?;
+    let device = args.get("device").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+    let remote_op = op.trim_start_matches("chats_").to_string();
+    let sending = matches!(remote_op.as_str(), "send" | "start" | "wait");
+    let agent_name = server.agent.clone();
+    db.blocking(move |c| {
+        let settings = crate::app_settings::load(c)?;
+        if settings.inter_chat.mode == InterChatMode::Off {
+            return Err(AppError::Invalid(crate::tr!(
+                "accès aux autres chats désactivé dans les paramètres de Neuron",
+                "inter-chat disabled in Neuron's settings"
+            )));
+        }
+        if sending && !allows_chats_send(&settings.inter_chat, &agent_name) {
+            return Err(AppError::Invalid(crate::tr!(
+                "l'envoi entre chats est désactivé pour cet agent dans les paramètres de Neuron",
+                "inter-chat sending is disabled for this agent in Neuron's settings"
+            )));
+        }
+        Ok(())
+    })?;
+
+    let mut forwarded = args.clone();
+    if let Some(map) = forwarded.as_object_mut() {
+        map.remove("action");
+        map.remove("device");
+    }
+    let timeout = if remote_op == "wait" {
+        let secs = args
+            .get("timeoutSec")
+            .or_else(|| args.get("timeout_sec"))
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+            .clamp(1, MAX_WAIT_TIMEOUT_SEC);
+        Duration::from_secs(secs + 60)
+    } else {
+        Duration::from_secs(90)
+    };
+    let caller_agent = AgentKind::ALL.into_iter().find(|k| k.as_str() == server.agent);
+    let payload = json!({
+        "device": device,
+        "op": remote_op,
+        "args": forwarded,
+        "callerThreadId": server.thread,
+        "callerAgent": caller_agent,
+    });
+    let response = relay_control(data_dir, "chats_remote", payload, timeout)?;
+    let device_name = response.get("device").and_then(Value::as_str).unwrap_or(&device).to_string();
+    let reply = response.get("reply").cloned().unwrap_or(Value::Null);
+    match remote_op.as_str() {
+        "list" | "read" | "search" => {
+            let text = reply.get("text").and_then(Value::as_str).unwrap_or_default();
+            Ok(crate::tr!("Appareil {device_name} :\n{text}", "Device {device_name}:\n{text}"))
+        }
+        other => format_send_reply(&format!("chats_{other}"), reply, Some(&device_name)),
     }
 }
 
@@ -1557,6 +1694,60 @@ mod tests {
         assert_eq!(replies[0]["result"]["isError"], true);
         assert!(text(&replies[0]).contains("Neuron"), "{}", text(&replies[0]));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn paired_devices_listed_and_reached_through_the_app() {
+        let dir = std::env::temp_dir().join(format!("neuron-mcp-devices-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = MemoryPaths { db_path: dir.join("neuron.db"), file_path: dir.join("memory.md") };
+        let db = Db::open(&paths.db_path).unwrap();
+        let set_mode = |mode: InterChatMode| {
+            db.blocking(move |c| {
+                let mut st = crate::app_settings::load(c)?;
+                st.inter_chat.mode = mode;
+                crate::app_settings::save(c, st)
+            })
+            .unwrap()
+        };
+        set_mode(InterChatMode::Send);
+        let s = Server { paths: paths.clone(), agent: "claude_code".into(), project: None, thread: None };
+
+        // Both tools take a `device`; `devices` is an action of neuron_chats.
+        let defs = tool_definitions(false, true, true);
+        let by_name = |n: &str| defs.as_array().unwrap().iter().find(|t| t["name"] == n).unwrap().clone();
+        assert!(by_name(CHATS_TOOL)["inputSchema"]["properties"]["device"].is_object());
+        assert!(by_name(CHATS_SEND_TOOL)["inputSchema"]["properties"]["device"].is_object());
+        assert!(by_name(CHATS_TOOL)["inputSchema"]["properties"]["action"]["enum"].to_string().contains("devices"));
+
+        let devices = || text(&run(&s, &[call(1, CHATS_TOOL, json!({"action": "devices"}))])[0]).to_string();
+        assert!(devices().contains("Aucun appareil") || devices().contains("No paired device"));
+        db.blocking(|c| crate::db::remote::upsert_host(c, "78bcd3cfcb11223344", "server-debian", 1_733_144_700_000))
+            .unwrap();
+        let listed = devices();
+        assert!(listed.contains("server-debian") && listed.contains("[78bcd3cfcb]"), "{listed}");
+
+        // With a device, the request goes through the running app: a clear error when it is not running.
+        let replies = run(&s, &[call(2, CHATS_TOOL, json!({"action": "list", "device": "server-debian"}))]);
+        assert_eq!(replies[0]["result"]["isError"], true);
+        assert!(text(&replies[0]).contains("Neuron"), "{}", text(&replies[0]));
+
+        // Sending to a device follows the local rules: refused in Read mode before reaching the app.
+        set_mode(InterChatMode::Read);
+        let replies = run(
+            &s,
+            &[call(3, CHATS_SEND_TOOL, json!({"action": "send", "device": "server-debian", "id": "x", "text": "hi"}))],
+        );
+        assert_eq!(replies[0]["result"]["isError"], true);
+        assert!(
+            !text(&replies[0]).contains("Neuron n'est pas") && !text(&replies[0]).contains("Neuron is not running")
+        );
+        // Off: not even the list of devices.
+        set_mode(InterChatMode::Off);
+        assert_eq!(run(&s, &[call(4, CHATS_TOOL, json!({"action": "devices"}))])[0]["result"]["isError"], true);
+
+        drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

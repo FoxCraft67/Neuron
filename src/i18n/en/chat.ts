@@ -219,6 +219,7 @@ const chat: Translation<typeof fr> = {
   commandUsedPrefix: "Used the",
   commandUsedSuffix: "command",
   sentByPrefix: "Sent by",
+  sentFromDevice: "· on {device}",
 
   // ChatSettingsBar
   permissions: "Permissions",

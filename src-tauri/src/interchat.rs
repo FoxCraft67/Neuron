@@ -6,6 +6,11 @@
 //! - Refuses self-sending, deleted targets, archived targets, and targets outside `inter_chat.scope`.
 //! - Tracks delegation depth via `meta_json.interChat.depth` on user messages; refuses `depth > MAX_DEPTH` (3).
 //! - Caps `send` + `start` at `MAX_SENDS_PER_TURN` (10) per `(caller_thread_id, latest_user_message_id)`.
+//!
+//! Paired devices: with a `device`, the same tools act on the chats of a device this one controls. The app relays
+//! them ([`chats_remote`]) as the remote method `interchat`, answered by [`serve_remote`] on that device under the
+//! access level it granted (`read`: list / read / search / wait, `chat`: send / start). The message is badged with
+//! the sending device's name, as that device recorded it ([`InterChatOrigin::from_device`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -188,6 +193,7 @@ fn build_origin(caller: Option<&CallerInfo>, caller_agent: Option<AgentKind>) ->
             from_title: display_title(&info.thread.title),
             from_agent: info.thread.agent,
             depth: info.depth,
+            from_device: None,
         },
         None => {
             let agent = caller_agent.unwrap_or(AgentKind::Generic);
@@ -196,6 +202,7 @@ fn build_origin(caller: Option<&CallerInfo>, caller_agent: Option<AgentKind>) ->
                 from_title: agent_label(agent).to_string(),
                 from_agent: agent,
                 depth: 1,
+                from_device: None,
             }
         }
     }
@@ -347,10 +354,17 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
 /// Waits for a chat's current turn to settle (or hit `awaiting_approval` / timeout).
 pub async fn chats_wait(state: &Shared, input: ChatsWaitInput) -> AppResult<ChatsWaitReply> {
     let timeout_sec = input.timeout_sec.unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC).clamp(1, MAX_WAIT_TIMEOUT_SEC);
-    chats_wait_duration(state, input.thread_id, Duration::from_secs(timeout_sec)).await
+    chats_wait_duration(state, input.thread_id, Duration::from_secs(timeout_sec), true).await
 }
 
-async fn chats_wait_duration(state: &Shared, thread_id: String, timeout: Duration) -> AppResult<ChatsWaitReply> {
+/// `check_mode`: refuse unless this device's inter-chat mode is Send (local agents; a paired device's request is
+/// governed by the access level it was granted instead).
+async fn chats_wait_duration(
+    state: &Shared,
+    thread_id: String,
+    timeout: Duration,
+    check_mode: bool,
+) -> AppResult<ChatsWaitReply> {
     let thread_id = thread_id.trim().to_string();
     if thread_id.is_empty() {
         return Err(AppError::Invalid(crate::tr!("identifiant de chat manquant", "missing chat id")));
@@ -364,8 +378,9 @@ async fn chats_wait_duration(state: &Shared, thread_id: String, timeout: Duratio
         state
             .db
             .call(move |c| {
-                let settings = crate::app_settings::load(c)?;
-                require_send_mode(settings.inter_chat.mode)?;
+                if check_mode {
+                    require_send_mode(crate::app_settings::load(c)?.inter_chat.mode)?;
+                }
                 threads::get(c, &tid)?
                     .ok_or_else(|| AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}")))
             })
@@ -461,6 +476,271 @@ async fn chats_wait_duration(state: &Shared, thread_id: String, timeout: Duratio
         summary: summary_text,
         answer,
     })
+}
+
+// ---------------------------------------------------------------- paired devices
+
+/// Longest wait asked of a paired device in one request: a long `wait` is split into such slices.
+const REMOTE_WAIT_SLICE_SEC: u64 = 45;
+/// Timeout of one non-waiting request to a paired device.
+const REMOTE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `neuron_chats` / `neuron_chats_send` with a `device` (control channel method `chats_remote`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatsRemoteInput {
+    /// Name (case-insensitive) or id prefix of a device this one controls.
+    pub device: String,
+    /// `list` | `read` | `search` | `send` | `start` | `wait`.
+    pub op: String,
+    /// The tool's arguments (without `action` / `device`).
+    #[serde(default)]
+    pub args: Value,
+    #[serde(default)]
+    pub caller_thread_id: Option<String>,
+    #[serde(default)]
+    pub caller_agent: Option<AgentKind>,
+}
+
+fn unknown_op(op: &str) -> AppError {
+    AppError::Invalid(crate::tr!("action inconnue : {op}", "unknown action: {op}"))
+}
+
+/// The paired device (one this device controls) named `raw`: exact name (case-insensitive) or unique id prefix.
+pub fn resolve_device(hosts: &[crate::db::remote::RemoteHost], raw: &str) -> AppResult<crate::db::remote::RemoteHost> {
+    let needle = raw.trim().trim_matches(['[', ']']);
+    if needle.is_empty() {
+        return Err(AppError::Invalid(crate::tr!("appareil manquant", "missing device")));
+    }
+    let lower = needle.to_lowercase();
+    let by_name: Vec<_> = hosts.iter().filter(|h| h.name.to_lowercase() == lower).collect();
+    if let [one] = by_name.as_slice() {
+        return Ok((*one).clone());
+    }
+    let by_id: Vec<_> = hosts.iter().filter(|h| h.node_id.starts_with(needle)).collect();
+    match (by_name.len(), by_id.as_slice()) {
+        (0, [one]) => Ok((*one).clone()),
+        (0, []) => Err(AppError::NotFound(crate::tr!(
+            "aucun appareil appairé « {needle} » (neuron_chats action devices pour la liste)",
+            "no paired device “{needle}” (neuron_chats action devices for the list)"
+        ))),
+        _ => Err(AppError::Invalid(crate::tr!(
+            "appareil ambigu : {needle} (utilise son identifiant)",
+            "ambiguous device: {needle} (use its id)"
+        ))),
+    }
+}
+
+/// Relays a chat tool to a paired device. Returns `{ device: <name>, reply: <the device's answer> }`.
+pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<Value> {
+    let op = input.op.trim().to_string();
+    if !matches!(op.as_str(), "list" | "read" | "search" | "send" | "start" | "wait") {
+        return Err(unknown_op(&op));
+    }
+    let delegating = matches!(op.as_str(), "send" | "start");
+    let caller_id = input.caller_thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (host, caller) = {
+        let op = op.clone();
+        let device = input.device.clone();
+        state
+            .db
+            .call(move |c| {
+                let settings = crate::app_settings::load(c)?;
+                if settings.inter_chat.mode == InterChatMode::Off {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "accès aux autres chats désactivé dans les paramètres de Neuron",
+                        "inter-chat disabled in Neuron's settings"
+                    )));
+                }
+                if matches!(op.as_str(), "send" | "start" | "wait") {
+                    require_send_mode(settings.inter_chat.mode)?;
+                }
+                let host = resolve_device(&crate::db::remote::list_hosts(c)?, &device)?;
+                let caller = if delegating { load_caller(c, caller_id.as_deref())? } else { None };
+                Ok((host, caller))
+            })
+            .await?
+    };
+    if let Some(ref info) = caller {
+        check_and_consume_quota(&info.thread.id, &info.turn_message_id)?;
+    }
+    let mut args = match input.args {
+        Value::Object(map) => map,
+        Value::Null => serde_json::Map::new(),
+        _ => return Err(AppError::Invalid(crate::tr!("arguments invalides", "invalid arguments"))),
+    };
+    let node = state.remote.ensure(state).await?;
+    let call = |args: serde_json::Map<String, Value>, origin: Option<InterChatOrigin>, timeout: Duration| {
+        let node = node.clone();
+        let device = host.node_id.clone();
+        let op = op.clone();
+        async move {
+            let request = crate::remote::protocol::RpcRequest {
+                method: "interchat".into(),
+                args: serde_json::json!({ "op": op, "args": args, "origin": origin }),
+            };
+            node.call_with_timeout(&device, request, timeout).await
+        }
+    };
+
+    let reply = if op == "wait" {
+        let total = args
+            .get("timeoutSec")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+            .clamp(1, MAX_WAIT_TIMEOUT_SEC);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(total);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs().max(1);
+            let slice = left.min(REMOTE_WAIT_SLICE_SEC);
+            args.insert("timeoutSec".into(), Value::from(slice));
+            let value = call(args.clone(), None, Duration::from_secs(slice + 20)).await?;
+            let reply: ChatsWaitReply = serde_json::from_value(value.clone())?;
+            if !reply.timed_out || left <= slice {
+                break value;
+            }
+            // Next slices on the resolved id (the agent may have given a short one).
+            args.insert("id".into(), Value::from(reply.thread_id));
+        }
+    } else {
+        let origin = delegating.then(|| build_origin(caller.as_ref(), input.caller_agent));
+        call(args, origin, REMOTE_CALL_TIMEOUT).await?
+    };
+    Ok(serde_json::json!({ "device": host.name, "reply": reply }))
+}
+
+/// Answers a paired device's `interchat` request (its access level was checked by `remote::dispatch`). `client`:
+/// the device's id; `origin`: the sending chat (`send` / `start`).
+pub async fn serve_remote(
+    state: &Shared,
+    client: &str,
+    op: &str,
+    args: Value,
+    origin: Option<InterChatOrigin>,
+) -> AppResult<Value> {
+    use crate::memory::mcp::{
+        ChatScope, chats_list, chats_read, chats_search, resolve_project_filter, resolve_thread_id,
+    };
+    let str_arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+    match op {
+        "list" | "read" | "search" => {
+            let op = op.to_string();
+            let text = state
+                .db
+                .call(move |c| match op.as_str() {
+                    "list" => chats_list(c, &ChatScope::All, None, &args),
+                    "read" => chats_read(c, &ChatScope::All, None, &args),
+                    _ => chats_search(c, &ChatScope::All, &args),
+                })
+                .await?;
+            Ok(serde_json::json!({ "text": text }))
+        }
+        "wait" => {
+            let raw = str_arg("id");
+            let id = state.db.call(move |c| resolve_thread_id(c, &raw, &ChatScope::All)).await?;
+            let secs = args.get("timeoutSec").and_then(Value::as_u64).unwrap_or(REMOTE_WAIT_SLICE_SEC);
+            let reply =
+                chats_wait_duration(state, id, Duration::from_secs(secs.clamp(1, REMOTE_WAIT_SLICE_SEC)), false)
+                    .await?;
+            Ok(serde_json::to_value(reply)?)
+        }
+        "send" | "start" => {
+            let mut origin = origin.ok_or_else(|| {
+                AppError::Invalid(crate::tr!("origine du message manquante", "missing message origin"))
+            })?;
+            if origin.depth > MAX_DEPTH {
+                return Err(AppError::Invalid(crate::tr!(
+                    "trop de délégations en chaîne (profondeur max : {MAX_DEPTH})",
+                    "too many chained delegations (max depth: {MAX_DEPTH})"
+                )));
+            }
+            // The name this device gave the sender when pairing, not the one it claims.
+            let client_id = client.to_string();
+            let device_name = state
+                .db
+                .call(move |c| {
+                    Ok(crate::db::remote::list_clients(c)?
+                        .into_iter()
+                        .find(|cl| cl.node_id == client_id)
+                        .map(|cl| cl.name))
+                })
+                .await?
+                .unwrap_or_else(|| client.get(..10).unwrap_or(client).to_string());
+            origin.from_device = Some(device_name);
+            if op == "send" {
+                let text = str_arg("text");
+                if text.is_empty() {
+                    return Err(AppError::Invalid(crate::tr!("message vide", "empty message")));
+                }
+                let raw = str_arg("id");
+                let target = state
+                    .db
+                    .call(move |c| {
+                        let id = resolve_thread_id(c, &raw, &ChatScope::All)?;
+                        threads::get(c, &id)?.ok_or_else(|| {
+                            AppError::NotFound(crate::tr!("chat introuvable : {id}", "chat not found: {id}"))
+                        })
+                    })
+                    .await?;
+                if target.archived_at.is_some() {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "impossible d'écrire dans un chat archivé",
+                        "cannot send a message to an archived chat"
+                    )));
+                }
+                state.agents.send_prompt(state, &target.id, &text, Vec::new(), Some(origin)).await?;
+                let title = if target.title.trim().is_empty() {
+                    crate::agents::registry::title_from_prompt(&text)
+                } else {
+                    target.title
+                };
+                return Ok(serde_json::to_value(ChatsSendReply { thread_id: target.id, title })?);
+            }
+            let prompt = str_arg("prompt");
+            if prompt.is_empty() {
+                return Err(AppError::Invalid(crate::tr!("prompt vide", "empty prompt")));
+            }
+            let agent: AgentKind = serde_json::from_value(args.get("agent").cloned().unwrap_or(Value::Null))
+                .map_err(|_| AppError::Invalid(crate::tr!("agent inconnu", "unknown agent")))?;
+            if !state.agents.supports(agent) {
+                return Err(AppError::Invalid(crate::tr!("agent non pris en charge", "unsupported agent")));
+            }
+            let project = str_arg("project");
+            let project_id = if project.is_empty() {
+                None
+            } else {
+                let raw = project.clone();
+                Some(state.db.call(move |c| resolve_project_filter(c, &raw)).await?.ok_or_else(|| {
+                    AppError::NotFound(crate::tr!("projet introuvable : {project}", "project not found: {project}"))
+                })?)
+            };
+            let optional = |key: &str| Some(str_arg(key)).filter(|s| !s.is_empty());
+            let created = create_thread_inner(
+                state,
+                NewThreadInput {
+                    agent,
+                    cwd: None,
+                    model: optional("model"),
+                    effort: None,
+                    permission_mode: None,
+                    title: optional("title"),
+                    project_id,
+                    prompt: None,
+                    attachments: Vec::new(),
+                    workspace: None,
+                },
+            )
+            .await?;
+            state.agents.send_prompt(state, &created.id, &prompt, Vec::new(), Some(origin)).await?;
+            let title = if created.title.trim().is_empty() {
+                crate::agents::registry::title_from_prompt(&prompt)
+            } else {
+                created.title
+            };
+            Ok(serde_json::to_value(ChatsStartReply { thread_id: created.id, title, agent: created.agent })?)
+        }
+        other => Err(unknown_op(other)),
+    }
 }
 
 #[cfg(test)]
@@ -816,7 +1096,7 @@ mod tests {
 
         let st = Arc::clone(&state);
         let id = tid.clone();
-        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5)).await });
+        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5), true).await });
 
         // Give the waiter a moment to subscribe and read initial status.
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -874,7 +1154,7 @@ mod tests {
 
         let st = Arc::clone(&state);
         let id = tid.clone();
-        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5)).await });
+        let waiter = tokio::spawn(async move { chats_wait_duration(&st, id, Duration::from_secs(5), true).await });
 
         tokio::time::sleep(Duration::from_millis(30)).await;
 
@@ -896,6 +1176,151 @@ mod tests {
         assert!(reply.awaiting_approval);
         assert!(!reply.timed_out);
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn host(node_id: &str, name: &str) -> crate::db::remote::RemoteHost {
+        crate::db::remote::RemoteHost {
+            node_id: node_id.into(),
+            name: name.into(),
+            created_at: 1,
+            last_seen: None,
+            connected: false,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn resolves_paired_devices_by_name_or_id() {
+        let hosts = vec![host("78bcd3cfcb11", "server-debian"), host("78aa000000", "Laptop"), host("ffee11", "laptop")];
+        assert_eq!(resolve_device(&hosts, "Server-Debian").unwrap().node_id, "78bcd3cfcb11");
+        assert_eq!(resolve_device(&hosts, "78bc").unwrap().name, "server-debian");
+        assert_eq!(resolve_device(&hosts, "[78bcd3cfcb]").unwrap().name, "server-debian");
+        // Two devices with the same name (case aside), or an id prefix shared by two: ambiguous.
+        assert!(matches!(resolve_device(&hosts, "laptop"), Err(AppError::Invalid(_))));
+        assert!(matches!(resolve_device(&hosts, "78"), Err(AppError::Invalid(_))));
+        assert!(matches!(resolve_device(&hosts, "nas"), Err(AppError::NotFound(_))));
+        assert!(matches!(resolve_device(&hosts, " "), Err(AppError::Invalid(_))));
+    }
+
+    fn origin(depth: u32) -> InterChatOrigin {
+        InterChatOrigin {
+            from_thread_id: "pilot-thread".into(),
+            from_title: "Lead".into(),
+            from_agent: AgentKind::ClaudeCode,
+            depth,
+            from_device: Some("claimed name".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_a_paired_device_regardless_of_the_local_inter_chat_mode() {
+        // The host's own agents can't reach other chats (Off): a paired device's request is governed by its level.
+        let (dir, state) = temp_state(InterChatMode::Off);
+        let target = uid();
+        insert_thread(&state, &target, "generic", Some("noop"), "Worker", "done", None).await;
+        let id = target.clone();
+        state
+            .db
+            .call(move |c| {
+                crate::db::remote::upsert_client(
+                    c,
+                    "pilot-node-id",
+                    "PC-Kevin",
+                    crate::db::remote::AccessLevel::Chat,
+                    crate::remote::protocol::DeviceKind::Desktop,
+                    1,
+                )?;
+                chat::insert_message(
+                    c,
+                    "a1",
+                    &id,
+                    "assistant",
+                    "Specs : 8 cœurs.
+
+<!-- neuron: ok | Specs -->",
+                    None,
+                    5,
+                )
+            })
+            .await
+            .unwrap();
+
+        let listed = serve_remote(&state, "pilot-node-id", "list", json!({}), None).await.unwrap();
+        let text = listed["text"].as_str().unwrap();
+        assert!(text.contains("Worker") && text.contains(&target[..8]), "{text}");
+
+        let read = serve_remote(&state, "pilot-node-id", "read", json!({ "id": &target[..8] }), None).await.unwrap();
+        assert!(read["text"].as_str().unwrap().contains("8 cœurs"));
+
+        let waited =
+            serve_remote(&state, "pilot-node-id", "wait", json!({ "id": &target[..8], "timeoutSec": 1 }), None)
+                .await
+                .unwrap();
+        let waited: ChatsWaitReply = serde_json::from_value(waited).unwrap();
+        assert_eq!(waited.thread_id, target);
+        assert_eq!(waited.summary.as_deref(), Some("Specs"));
+        assert!(!waited.timed_out);
+
+        // A message posted from the device: badged with the name this host recorded, not the claimed one.
+        let sent = serve_remote(
+            &state,
+            "pilot-node-id",
+            "send",
+            json!({ "id": &target[..8], "text": "Donne tes specs" }),
+            Some(origin(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent["threadId"], json!(target));
+        let tid = target.clone();
+        let items = state.db.call(move |c| chat::history(c, &tid)).await.unwrap();
+        let from = items
+            .iter()
+            .find_map(|i| match i {
+                chat::ChatItem::User { from, .. } => from.clone(),
+                _ => None,
+            })
+            .expect("origin recorded");
+        assert_eq!(from.from_device.as_deref(), Some("PC-Kevin"));
+        assert_eq!(from.from_title, "Lead");
+        assert_eq!(from.depth, 1);
+
+        // Missing origin, chain too deep, unknown action.
+        let no_origin = serve_remote(&state, "pilot-node-id", "send", json!({ "id": target, "text": "x" }), None).await;
+        assert!(matches!(no_origin, Err(AppError::Invalid(_))));
+        let deep = serve_remote(
+            &state,
+            "pilot-node-id",
+            "send",
+            json!({ "id": target, "text": "x" }),
+            Some(origin(MAX_DEPTH + 1)),
+        )
+        .await;
+        assert!(matches!(deep, Err(AppError::Invalid(_))));
+        assert!(serve_remote(&state, "pilot-node-id", "delete", json!({}), None).await.is_err());
+
+        state.agents.shutdown_all();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn relay_checks_the_local_settings_and_the_device_before_calling_it() {
+        let (dir, state) = temp_state(InterChatMode::Read);
+        let input = |op: &str, device: &str| ChatsRemoteInput {
+            device: device.into(),
+            op: op.into(),
+            args: json!({}),
+            caller_thread_id: None,
+            caller_agent: None,
+        };
+        // Read mode: no send / start / wait, even on another device.
+        for op in ["send", "start", "wait"] {
+            assert!(matches!(chats_remote(&state, input(op, "server")).await, Err(AppError::Invalid(_))), "{op}");
+        }
+        // Unknown device, unknown action.
+        assert!(matches!(chats_remote(&state, input("list", "server")).await, Err(AppError::NotFound(_))));
+        assert!(matches!(chats_remote(&state, input("purge", "server")).await, Err(AppError::Invalid(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

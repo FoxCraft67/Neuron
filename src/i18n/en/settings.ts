@@ -152,6 +152,8 @@ const settings: Translation<typeof fr> = {
   interChatAutoSendCliWarning:
     "Warning: Codex and Antigravity won't ask for confirmation before messaging or starting another chat.",
   interChatRestartNote: "Changes apply to new or restarted chats.",
+  interChatDevicesNote:
+    "Agents also reach the chats of the devices this computer controls (Devices), within the access level each one granted you: read to read and wait, chat to write.",
 
   // AgyMemoryLine
   agyConnected: "Antigravity connected to memory",
