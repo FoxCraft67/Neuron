@@ -822,9 +822,15 @@ fn format_tokens_short(n: i64) -> String {
 }
 
 fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult<String> {
+    let server_project = server.project.clone();
     match op {
-        "workspace_projects" => db.blocking(|c| {
-            let list = projects::list(c)?;
+        "workspace_projects" => db.blocking(move |c| {
+            let settings = crate::app_settings::load(c)?;
+            let mut list = projects::list(c)?;
+            if settings.inter_chat.mode == InterChatMode::Off || settings.inter_chat.scope == InterChatScope::Project {
+                let scope = resolve_scope(c, InterChatScope::Project, server_project.as_deref())?;
+                list.retain(|p| scope.allows(Some(&p.id)));
+            }
             if list.is_empty() {
                 return Ok(crate::tr!("Aucun projet enregistré.", "No registered projects."));
             }
@@ -841,8 +847,17 @@ fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult
                 .collect();
             Ok(lines.join("\n"))
         }),
-        "workspace_active" => db.blocking(|c| {
-            let active = threads::list_active(c)?;
+        "workspace_active" => db.blocking(move |c| {
+            let settings = crate::app_settings::load(c)?;
+            if settings.inter_chat.mode == InterChatMode::Off {
+                return Err(AppError::Invalid(crate::tr!(
+                    "accès aux autres chats désactivé dans les paramètres de Neuron",
+                    "inter-chat disabled in Neuron's settings"
+                )));
+            }
+            let scope = resolve_scope(c, settings.inter_chat.scope, server_project.as_deref())?;
+            let active: Vec<_> =
+                threads::list_active(c)?.into_iter().filter(|t| scope.allows(t.project_id.as_deref())).collect();
             if active.is_empty() {
                 return Ok(crate::tr!("Aucun chat actif en ce moment.", "No active chats right now."));
             }
@@ -867,10 +882,18 @@ fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult
         "workspace_usage" => {
             let args = args.clone();
             db.blocking(move |c| {
+                let settings = crate::app_settings::load(c)?;
                 if let Some(raw_tid) =
                     args.get("thread").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
                 {
-                    let tid = resolve_thread_id(c, raw_tid, &ChatScope::All)?;
+                    if settings.inter_chat.mode == InterChatMode::Off {
+                        return Err(AppError::Invalid(crate::tr!(
+                            "accès aux autres chats désactivé dans les paramètres de Neuron",
+                            "inter-chat disabled in Neuron's settings"
+                        )));
+                    }
+                    let scope = resolve_scope(c, settings.inter_chat.scope, server_project.as_deref())?;
+                    let tid = resolve_thread_id(c, raw_tid, &scope)?;
                     let t = threads::get(c, &tid)?.ok_or_else(|| {
                         AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
                     })?;
@@ -933,9 +956,22 @@ fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult
                         ));
                     }
                 }
-                if !rep.by_project.is_empty() {
+                let proj_scope = if settings.inter_chat.mode == InterChatMode::Off
+                    || settings.inter_chat.scope == InterChatScope::Project
+                {
+                    Some(resolve_scope(c, InterChatScope::Project, server_project.as_deref())?)
+                } else {
+                    None
+                };
+                let visible_projects: Vec<_> = rep
+                    .by_project
+                    .iter()
+                    .filter(|p| proj_scope.as_ref().is_none_or(|sc| sc.allows(p.project_id.as_deref())))
+                    .take(5)
+                    .collect();
+                if !visible_projects.is_empty() {
                     out.push(crate::tr!("\nTop projets :", "\nTop projects:"));
-                    for p in rep.by_project.iter().take(5) {
+                    for p in visible_projects {
                         out.push(format!(
                             "- {} : {} tokens · ${:.4}",
                             p.name,
@@ -965,12 +1001,24 @@ fn workspace_tool(db: &Db, server: &Server, op: &str, args: &Value) -> AppResult
             let (name, root) = if let Some(needle) = raw_proj {
                 let needle_owned = needle.to_string();
                 db.blocking(move |c| {
+                    let settings = crate::app_settings::load(c)?;
                     let pid = resolve_project_filter(c, &needle_owned)?.ok_or_else(|| {
                         AppError::NotFound(crate::tr!(
                             "projet introuvable : {needle_owned}",
                             "project not found: {needle_owned}"
                         ))
                     })?;
+                    if settings.inter_chat.mode == InterChatMode::Off
+                        || settings.inter_chat.scope == InterChatScope::Project
+                    {
+                        let scope = resolve_scope(c, InterChatScope::Project, server_project.as_deref())?;
+                        if !scope.allows(Some(&pid)) {
+                            return Err(AppError::NotFound(crate::tr!(
+                                "projet introuvable : {needle_owned}",
+                                "project not found: {needle_owned}"
+                            )));
+                        }
+                    }
                     let proj = projects::get(c, &pid)?.ok_or_else(|| {
                         AppError::NotFound(crate::tr!(
                             "projet introuvable : {needle_owned}",
@@ -2794,6 +2842,108 @@ mod tests {
         let orig_read = text(&replies[10]);
         assert!(orig_read.contains("Laptop · [99998888] Lead, Codex"), "origin missing: {orig_read}");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn workspace_tool_respects_inter_chat_mode_and_project_scope() {
+        let dir = std::env::temp_dir().join(format!("neuron-mcp-ws-scope-{}", uuid::Uuid::new_v4().simple()));
+        let proj_a = dir.join("proj-a");
+        let proj_b = dir.join("proj-b");
+        std::fs::create_dir_all(&proj_a).unwrap();
+        std::fs::create_dir_all(&proj_b).unwrap();
+        std::fs::write(proj_a.join("a.txt"), "a").unwrap();
+        std::fs::write(proj_b.join("b.txt"), "b").unwrap();
+
+        let paths = MemoryPaths { db_path: dir.join("neuron.db"), file_path: dir.join("memory.md") };
+        let db = Db::open(&paths.db_path).unwrap();
+        let pa_str = proj_a.display().to_string();
+        let pb_str = proj_b.display().to_string();
+        db.blocking(|c| {
+            let pa = projects::create(c, "Alpha", &pa_str, 1)?;
+            let pb = projects::create(c, "Beta", &pb_str, 2)?;
+            c.execute(
+                "INSERT INTO threads (id, project_id, agent, title, status, created_at, updated_at, cwd)
+                 VALUES ('aaaa1111-0000-0000-0000-000000000001', ?1, 'claude_code', 'Alpha Active', 'running', 10, 20, ?2)",
+                rusqlite::params![pa, pa_str],
+            )?;
+            c.execute(
+                "INSERT INTO threads (id, project_id, agent, title, status, created_at, updated_at, cwd)
+                 VALUES ('bbbb2222-0000-0000-0000-000000000002', ?1, 'codex', 'Beta Secret', 'running', 10, 30, ?2)",
+                rusqlite::params![pb, pb_str],
+            )?;
+            c.execute(
+                "INSERT INTO token_usage (thread_id, project_id, agent, model, input_tokens, output_tokens, cost_usd, ts)
+                 VALUES ('bbbb2222-0000-0000-0000-000000000002', ?1, 'codex', 'gpt-6', 500, 500, 0.02, ?2)",
+                rusqlite::params![pb, now_ms()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let set_inter = |mode: InterChatMode, scope: InterChatScope| {
+            db.blocking(move |c| {
+                let mut st = crate::app_settings::load(c)?;
+                st.inter_chat.mode = mode;
+                st.inter_chat.scope = scope;
+                crate::app_settings::save(c, st)
+            })
+            .unwrap();
+        };
+
+        let s = Server {
+            paths: paths.clone(),
+            agent: "claude_code".into(),
+            project: Some(proj_a.clone()),
+            thread: Some("aaaa1111-0000-0000-0000-000000000001".into()),
+        };
+
+        // 1. Scope = Project (mode Read): restricted strictly to Alpha.
+        set_inter(InterChatMode::Read, InterChatScope::Project);
+        let replies = run(
+            &s,
+            &[
+                call(1, WORKSPACE_TOOL, json!({"action": "projects"})),
+                call(2, WORKSPACE_TOOL, json!({"action": "active"})),
+                call(3, WORKSPACE_TOOL, json!({"action": "usage", "thread": "bbbb2222"})),
+                call(4, WORKSPACE_TOOL, json!({"action": "usage", "thread": "aaaa1111"})),
+                call(5, WORKSPACE_TOOL, json!({"action": "overview", "project": "Beta"})),
+                call(6, WORKSPACE_TOOL, json!({"action": "overview", "project": "Alpha"})),
+                call(7, WORKSPACE_TOOL, json!({"action": "usage", "range": "week"})),
+            ],
+        );
+        assert!(text(&replies[0]).contains("Alpha") && !text(&replies[0]).contains("Beta"), "{}", text(&replies[0]));
+        assert!(
+            text(&replies[1]).contains("Alpha Active") && !text(&replies[1]).contains("Beta Secret"),
+            "{}",
+            text(&replies[1])
+        );
+        assert_eq!(replies[2]["result"]["isError"], true, "other project thread usage blocked in Project scope");
+        assert_eq!(replies[3]["result"]["isError"], false, "current project thread usage allowed");
+        assert_eq!(replies[4]["result"]["isError"], true, "other project overview blocked in Project scope");
+        assert_eq!(replies[5]["result"]["isError"], false, "current project overview allowed");
+        assert!(!text(&replies[6]).contains("Beta"), "global usage hides other project names in Project scope");
+
+        // 2. Mode = Off: active & per-thread usage refused; projects & overview still limited to current project.
+        set_inter(InterChatMode::Off, InterChatScope::All);
+        let replies = run(
+            &s,
+            &[
+                call(10, WORKSPACE_TOOL, json!({"action": "active"})),
+                call(11, WORKSPACE_TOOL, json!({"action": "usage", "thread": "aaaa1111"})),
+                call(12, WORKSPACE_TOOL, json!({"action": "projects"})),
+                call(13, WORKSPACE_TOOL, json!({"action": "overview", "project": "Beta"})),
+                call(14, WORKSPACE_TOOL, json!({"action": "usage", "range": "week"})),
+            ],
+        );
+        assert_eq!(replies[0]["result"]["isError"], true, "active refused when inter_chat is Off");
+        assert_eq!(replies[1]["result"]["isError"], true, "thread usage refused when inter_chat is Off");
+        assert!(text(&replies[2]).contains("Alpha") && !text(&replies[2]).contains("Beta"));
+        assert_eq!(replies[3]["result"]["isError"], true, "other project overview refused when Off");
+        assert_eq!(replies[4]["result"]["isError"], false, "aggregate usage still works when Off");
+        assert!(!text(&replies[4]).contains("Beta"), "aggregate usage hides other project names when Off");
+
+        drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
