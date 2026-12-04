@@ -47,9 +47,9 @@ impl Db {
         {
             use std::os::unix::fs::PermissionsExt;
             for suffix in ["-wal", "-shm"] {
-                let sidecar = Path::new(&format!("{}{suffix}", path.display()));
+                let sidecar = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
                 if sidecar.exists() {
-                    let _ = std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600));
+                    let _ = std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600));
                 }
             }
         }
