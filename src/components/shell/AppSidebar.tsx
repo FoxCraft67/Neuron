@@ -736,7 +736,8 @@ const DeviceFolder = memo(function DeviceFolder({
         <CollapsibleTrigger asChild>
           <SidebarMenuButton
             tooltip={`${host.name} · ${statusLabel}`}
-            className={!host.connected ? "text-muted-foreground" : undefined}
+            // Same right padding with or without the hover "+" action (online only), so the status dots line up.
+            className={cn("pr-8", !host.connected && "text-muted-foreground")}
           >
             <ChevronRight
               className={`size-3.5! text-muted-foreground transition-transform duration-150 ${open ? "rotate-90" : ""}`}
