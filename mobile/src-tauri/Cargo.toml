@@ -1,6 +1,6 @@
 [package]
 name = "neuron-mobile"
-version = "0.2.18"
+version = "0.2.19"
 description = "Neuron for phones: control the chats of your paired computers"
 edition = "2024"
 rust-version = "1.85"
