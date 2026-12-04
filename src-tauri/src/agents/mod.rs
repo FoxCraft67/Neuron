@@ -10,6 +10,7 @@ pub mod activity;
 pub mod antigravity;
 pub mod catalog;
 pub mod claude;
+pub mod cli_updates;
 pub mod codex;
 pub mod events;
 pub mod file_changes;

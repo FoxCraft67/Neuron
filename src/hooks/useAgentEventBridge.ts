@@ -5,7 +5,7 @@ import type { NotificationSettings } from "@/bindings/NotificationSettings";
 import type { TurnOutcome } from "@/bindings/TurnOutcome";
 import { type MessageKey, t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
-import { events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
+import { CLI_UPDATE_NOTIFICATION_TARGET, events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
 import { useActivity } from "@/stores/activity";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
@@ -130,6 +130,7 @@ export function useAgentEventBridge(): void {
     events
       .onNotificationClicked((threadId) => {
         if (threadId === UPDATE_NOTIFICATION_TARGET) useUi.getState().openSettings("updates");
+        else if (threadId === CLI_UPDATE_NOTIFICATION_TARGET) useUi.getState().openSettings("agents");
         else if (threadId) useUi.getState().focusThread(threadId);
       })
       .then((fn) => {

@@ -10,6 +10,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import type { AgentAccess } from "@/bindings/AgentAccess";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
+import type { CliUpdateInfo } from "@/bindings/CliUpdateInfo";
 import type { AppInfo } from "@/bindings/AppInfo";
 import type { ChatItem } from "@/bindings/ChatItem";
 import type { SubagentNode } from "@/bindings/SubagentNode";
@@ -458,6 +459,10 @@ export const ipc = {
   checkAgentAccess: (agent: AgentKind) => invoke<AgentAccess>("check_agent_access", { agent }),
   installAgent: (agent: AgentKind) => invoke<void>("install_agent", { agent }),
   loginAgent: (agent: AgentKind) => invoke<void>("login_agent", { agent }),
+  /** Installed / latest version of each agent CLI (this device only); `refresh` asks the registries now. */
+  cliUpdates: (refresh = false) => invoke<CliUpdateInfo[]>("cli_updates", { refresh }),
+  /** Opens a terminal running the CLI's own updater (`claude update`, `codex update`, `agy update`). */
+  updateCli:(agent: AgentKind) => invoke<void>("update_cli", { agent }),
   /** Native folder picker; resolves to null when cancelled. */
   pickDirectory: async (defaultPath?: string): Promise<string | null> => {
     const picked = await openDialog({ directory: true, multiple: false, ...(defaultPath ? { defaultPath } : {}) });
@@ -507,6 +512,9 @@ export const events = {
   /** A newer version of Neuron was found (once per version, automatic check). */
   onUpdateAvailable: (handler: (info: UpdateInfo) => void): Promise<UnlistenFn> =>
     listen<UpdateInfo>("update://available", (e) => handler(e.payload)),
+  /** A newer version of an agent CLI was found (once per agent and version, automatic check). */
+  onCliUpdateAvailable: (handler: (info: CliUpdateInfo) => void): Promise<UnlistenFn> =>
+    listen<CliUpdateInfo>("cli-updates://available", (e) => handler(e.payload)),
   /** Download of the update installer (Windows). */
   onUpdateProgress: (handler: (progress: UpdateProgress) => void): Promise<UnlistenFn> =>
     listen<UpdateProgress>("update://progress", (e) => handler(e.payload)),
@@ -637,6 +645,8 @@ export const diagnostics = {
 
 /** `threadId` of the « update available » notification: its click opens Paramètres → Mises à jour. */
 export const UPDATE_NOTIFICATION_TARGET = "neuron:update";
+/** `threadId` of the « CLI update available » notification: its click opens Paramètres → Agents & MCP. */
+export const CLI_UPDATE_NOTIFICATION_TARGET = "neuron:cli-update";
 
 /** Native desktop notifications (asks the OS permission once). */
 export const notify = {

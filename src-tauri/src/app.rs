@@ -108,6 +108,7 @@ pub fn run() {
             background::start(&state);
             // Only here, not in `neuron serve`: a version is announced once, to the app that can show it.
             update::spawn_periodic(&state);
+            crate::agents::cli_updates::spawn_periodic(&state);
             spawn_control(app.handle(), &state);
             Ok(())
         })
@@ -156,6 +157,8 @@ pub fn run() {
             commands::access::check_agent_access,
             commands::access::install_agent,
             commands::access::login_agent,
+            commands::access::cli_updates,
+            commands::access::update_cli,
             commands::projects::project_context,
             commands::projects::save_project_context,
             commands::projects::project_overview,
