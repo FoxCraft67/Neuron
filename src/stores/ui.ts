@@ -20,21 +20,21 @@ export type View =
 
 export type SettingsSection =
   | "general"
-  | "background"
   | "agents"
-  | "costs"
+  | "context"
   | "devices"
   | "notifications"
-  | "context"
-  | "generic"
   | "updates";
 
 /** Includes legacy section ids (redirected by `resolveSettingsSection`) so existing callers keep working. */
-export type SettingsSectionTarget = SettingsSection | "shortcuts";
+export type SettingsSectionTarget = SettingsSection | "background" | "shortcuts" | "costs" | "generic";
 
 export function resolveSettingsSection(section?: SettingsSectionTarget): SettingsSection {
   if (!section) return "general";
-  if (section === "shortcuts") return "background";
+  if (section === "background") return "general";
+  if (section === "shortcuts") return "notifications";
+  if (section === "generic") return "agents";
+  if (section === "costs") return "updates";
   return section;
 }
 

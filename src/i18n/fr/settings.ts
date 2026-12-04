@@ -10,14 +10,11 @@ const settings = {
   // SettingsNav
   navLabel: "Sections des paramètres",
   navGeneral: "Général",
-  navBackground: "Arrière-plan & raccourcis",
-  navAgents: "Agents & MCP",
-  navCosts: "Coûts",
+  navAgents: "Agents & CLI",
+  navContext: "Chats & contexte",
   navDevices: "Appareils",
-  navNotifications: "Notifications",
-  navContext: "Contexte injecté",
-  navGeneric: "CLI génériques",
-  navUpdates: "Mises à jour",
+  navNotifications: "Notifications & raccourcis",
+  navUpdates: "Mises à jour & tarifs",
 
   // SettingsSkeleton
   loadingLabel: "Chargement des paramètres",
@@ -63,6 +60,7 @@ const settings = {
   keySpace: "Espace",
   shortcutAria: "Raccourci de la demande rapide",
   shortcutRecording: "Appuie sur la combinaison…",
+  shortcutNeedModifier: "Ajoute Ctrl, Alt ou Win (ou une touche F1–F12).",
   bgTitle: "Arrière-plan",
   bgDescription:
     "Neuron reste dans la zone de notification (près de l'horloge) : les agents continuent, les notifications arrivent et la demande rapide reste disponible.",
@@ -124,7 +122,7 @@ const settings = {
   // AgentsMcpCard
   toolMemory: "Lit, cherche, enregistre, corrige ou retire des souvenirs.",
   toolContext: "Lit ou met à jour le .neuron/context.md du projet du chat.",
-  toolChats: "Lister, lire et chercher dans vos autres chats.",
+  toolChats: "Lister, lire et chercher dans tes autres chats.",
   toolChatsSend: "Envoyer un message à un autre chat, en démarrer un nouveau et attendre sa réponse.",
   copyCommandFailed: "Impossible de copier la commande",
   mcpTitle: "Agents & MCP",
@@ -197,7 +195,7 @@ const settings = {
   cliUpdatesCheckedAt: "Mises à jour des CLI vérifiées {when}",
   cliUpdatesNeverChecked: "Mises à jour des CLI jamais vérifiées",
   cliUpdateAvailableTitle: "Mise à jour de {agent} disponible",
-  cliUpdateAvailableBody: "{from} → {to} · Paramètres → Agents & MCP",
+  cliUpdateAvailableBody: "{from} → {to} · Paramètres → Agents & CLI",
   cliUpdateSee: "Voir",
 
   // GenericClisSection
@@ -372,7 +370,7 @@ const settings = {
   updatesNeverChecked: "Pas encore vérifié",
   updatesUpToDate: "Neuron {version} est à jour",
   updatesAvailableTitle: "Neuron {version} est disponible",
-  updatesAvailableBody: "Installez-la depuis Paramètres → Mises à jour.",
+  updatesAvailableBody: "Installe-la depuis Paramètres → Mises à jour & tarifs.",
   updatesInstalled: "Installée : {version}",
   updatesCheckedAgo: "vérifié {time}",
   updatesCheck: "Vérifier",
@@ -382,20 +380,20 @@ const settings = {
   updatesSucceededToast: "Neuron est à jour (v{version})",
   updatesFailedToast: "La mise à jour vers v{version} n'a pas abouti",
   updatesHowWindows:
-    "Neuron se ferme, acceptez l'autorisation Windows, la mise à jour s'installe en arrière-plan et Neuron redémarre tout seul.",
+    "Neuron se ferme, accepte l'autorisation Windows, la mise à jour s'installe en arrière-plan et Neuron redémarre tout seul.",
   updatesHowLinuxInApp:
     "Neuron télécharge la nouvelle version, l'installe (mot de passe administrateur demandé) puis redémarre tout seul. Les chats en cours sont interrompus.",
   updatesHowLinux:
-    "La mise à jour s'exécute dans un terminal (install.sh) : Neuron se ferme le temps de l'installer (quelques secondes), relancez-le ensuite.",
+    "La mise à jour s'exécute dans un terminal (install.sh) : Neuron se ferme le temps de l'installer (quelques secondes), relance-le ensuite.",
   updatesAuto: "Vérifier automatiquement",
   updatesAutoDescription: "Au démarrage puis toutes les 12 h ; une notification par nouvelle version.",
   webkitBugTitle: "WebKitGTK {version} : crash connu au collage",
   webkitBugBody:
-    "Cette version du moteur d'affichage fait planter Neuron quand on colle avec un presse-papiers vide (corrigé en 2.54.2). En attendant, Neuron lit le presse-papiers lui-même. Mettez le système à jour, puis redémarrez Neuron :",
-  webkitBugToast: "Mettez le système à jour (WebKitGTK 2.54.2 ou plus récent), puis redémarrez Neuron.",
+    "Cette version du moteur d'affichage fait planter Neuron quand on colle avec un presse-papiers vide (corrigé en 2.54.2). En attendant, Neuron lit le presse-papiers lui-même. Mets le système à jour, puis redémarre Neuron :",
+  webkitBugToast: "Mets le système à jour (WebKitGTK 2.54.2 ou plus récent), puis redémarre Neuron.",
   crashToastTitle: "Neuron s'est fermé de façon inattendue",
   crashToastBody: "La session lancée {time} ne s'est pas terminée normalement. Son journal est dans le dossier logs.",
-  crashToastWebkit: "Cause probable : le bug de WebKitGTK {version} au collage. Mettez le système à jour.",
+  crashToastWebkit: "Cause probable : le bug de WebKitGTK {version} au collage. Mets le système à jour.",
 } satisfies Record<string, Message>;
 
 export default settings;

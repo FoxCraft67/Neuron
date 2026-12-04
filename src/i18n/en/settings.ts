@@ -11,14 +11,11 @@ const settings: Translation<typeof fr> = {
   // SettingsNav
   navLabel: "Settings sections",
   navGeneral: "General",
-  navBackground: "Background & shortcuts",
-  navAgents: "Agents & MCP",
-  navCosts: "Costs",
+  navAgents: "Agents & CLIs",
+  navContext: "Chats & context",
   navDevices: "Devices",
-  navNotifications: "Notifications",
-  navContext: "Injected context",
-  navGeneric: "Generic CLIs",
-  navUpdates: "Updates",
+  navNotifications: "Notifications & shortcuts",
+  navUpdates: "Updates & pricing",
 
   // SettingsSkeleton
   loadingLabel: "Loading settings",
@@ -63,6 +60,7 @@ const settings: Translation<typeof fr> = {
   keySpace: "Space",
   shortcutAria: "Quick prompt shortcut",
   shortcutRecording: "Press the key combination…",
+  shortcutNeedModifier: "Add Ctrl, Alt or Win (or an F1–F12 key).",
   bgTitle: "Background",
   bgDescription:
     "Neuron stays in the notification area (near the clock): agents keep running, notifications still arrive and the quick prompt stays available.",
@@ -196,7 +194,7 @@ const settings: Translation<typeof fr> = {
   cliUpdatesCheckedAt: "CLI updates checked {when}",
   cliUpdatesNeverChecked: "CLI updates never checked",
   cliUpdateAvailableTitle: "{agent} update available",
-  cliUpdateAvailableBody: "{from} → {to} · Settings → Agents & MCP",
+  cliUpdateAvailableBody: "{from} → {to} · Settings → Agents & CLIs",
   cliUpdateSee: "View",
 
   // GenericClisSection
@@ -371,7 +369,7 @@ const settings: Translation<typeof fr> = {
   updatesNeverChecked: "Not checked yet",
   updatesUpToDate: "Neuron {version} is up to date",
   updatesAvailableTitle: "Neuron {version} is available",
-  updatesAvailableBody: "Install it from Settings → Updates.",
+  updatesAvailableBody: "Install it from Settings → Updates & pricing.",
   updatesInstalled: "Installed: {version}",
   updatesCheckedAgo: "checked {time}",
   updatesCheck: "Check",

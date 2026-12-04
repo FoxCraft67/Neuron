@@ -87,13 +87,10 @@ const EMPTY_PROJECTS: readonly ProjectSummary[] = [];
 
 const SETTINGS_KEYWORDS: Record<SettingsSection, MessageKey> = {
   general: "shell.paletteSettingsGeneralKeywords",
-  background: "shell.paletteSettingsBackgroundKeywords",
   agents: "shell.paletteSettingsAgentsKeywords",
-  costs: "shell.paletteSettingsCostsKeywords",
+  context: "shell.paletteSettingsContextKeywords",
   devices: "shell.paletteSettingsDevicesKeywords",
   notifications: "shell.paletteSettingsNotificationsKeywords",
-  context: "shell.paletteSettingsContextKeywords",
-  generic: "shell.paletteSettingsGenericKeywords",
   updates: "shell.paletteSettingsUpdatesKeywords",
 };
 

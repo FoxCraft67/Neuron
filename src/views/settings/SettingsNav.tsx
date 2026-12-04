@@ -1,14 +1,11 @@
 import { cn } from "cn";
 import {
-  AppWindow,
   Bell,
-  CircleDollarSign,
   Download,
   Layers,
   MonitorSmartphone,
   Plug,
   SlidersHorizontal,
-  SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
 import { t, type MessageKey } from "@/i18n";
@@ -22,13 +19,10 @@ export interface SettingsNavItem {
 
 export const SETTINGS_SECTIONS: readonly SettingsNavItem[] = [
   { id: "general", label: "settings.navGeneral", icon: SlidersHorizontal },
-  { id: "background", label: "settings.navBackground", icon: AppWindow },
   { id: "agents", label: "settings.navAgents", icon: Plug },
-  { id: "costs", label: "settings.navCosts", icon: CircleDollarSign },
+  { id: "context", label: "settings.navContext", icon: Layers },
   { id: "devices", label: "settings.navDevices", icon: MonitorSmartphone },
   { id: "notifications", label: "settings.navNotifications", icon: Bell },
-  { id: "context", label: "settings.navContext", icon: Layers },
-  { id: "generic", label: "settings.navGeneric", icon: SquareTerminal },
   { id: "updates", label: "settings.navUpdates", icon: Download },
 ];
 

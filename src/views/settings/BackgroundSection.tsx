@@ -46,8 +46,17 @@ function shortcutFrom(e: KeyboardEvent): string | null {
   return [...mods, e.code].join("+");
 }
 
-function ShortcutRecorder({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+function ShortcutRecorder({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled?: boolean;
+  onChange: (next: string) => void;
+}) {
   const [recording, setRecording] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!recording) return;
@@ -55,94 +64,121 @@ function ShortcutRecorder({ value, onChange }: { value: string; onChange: (next:
     e.stopPropagation();
     if (e.key === "Escape") {
       setRecording(false);
+      setFeedback(null);
       return;
     }
     const next = shortcutFrom(e);
     if (!next) return;
     // A global shortcut without Ctrl / Alt / Win would swallow that key everywhere (games included).
-    if (!e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.code)) return;
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.code)) {
+      setFeedback(t("settings.shortcutNeedModifier"));
+      return;
+    }
     setRecording(false);
+    setFeedback(null);
     onChange(next);
   };
 
   return (
-    <button
-      type="button"
-      onClick={() => setRecording((r) => !r)}
-      onKeyDown={onKeyDown}
-      onBlur={() => setRecording(false)}
-      aria-label={t("settings.shortcutAria")}
-      className="flex h-8 min-w-40 items-center justify-center gap-1 rounded-lg border bg-background px-2.5 text-sm transition-colors duration-150 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      {recording ? (
-        <span className="text-muted-foreground animate-pulse">{t("settings.shortcutRecording")}</span>
-      ) : (
-        value.split("+").map((part) => (
-          <kbd key={part} className="rounded border bg-muted px-1.5 font-mono text-[11px] font-medium">
-            {prettyKey(part)}
-          </kbd>
-        ))
+    <div className="flex flex-col items-end gap-1">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setFeedback(null);
+          setRecording((r) => !r);
+        }}
+        onKeyDown={onKeyDown}
+        onBlur={() => {
+          setRecording(false);
+          setFeedback(null);
+        }}
+        aria-label={t("settings.shortcutAria")}
+        className="flex h-8 min-w-40 cursor-pointer items-center justify-center gap-1 rounded-lg border bg-background px-2.5 text-sm transition-colors duration-150 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+      >
+        {recording ? (
+          <span className="text-muted-foreground">{t("settings.shortcutRecording")}</span>
+        ) : (
+          value.split("+").map((part) => (
+            <kbd key={part} className="rounded border bg-muted px-1.5 font-mono text-[11px] font-medium">
+              {prettyKey(part)}
+            </kbd>
+          ))
+        )}
+      </button>
+      {feedback && (
+        <span role="alert" className="text-xs text-warn">
+          {feedback}
+        </span>
       )}
-    </button>
+    </div>
   );
 }
 
-/** Background mode (tray, start with Windows) and the system-wide quick prompt shortcut. */
-export function BackgroundSection({ settings }: { settings: AppSettings }) {
+/** Background mode (tray and launch at login). */
+export function BackgroundCard({ settings }: { settings: AppSettings }) {
   const patch = useSettingsPatch();
-  const { background, quickLauncher } = settings;
+  const { background } = settings;
+
+  return (
+    <Card size="sm" className="min-w-0">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <AppWindow className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span>{t("settings.bgTitle")}</span>
+        </CardTitle>
+        <CardDescription className="text-xs">
+          {t("settings.bgDescription")}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex min-w-0 flex-col gap-4">
+        <SettingRow
+          id="bg-close-to-tray"
+          label={t("settings.closeToTray")}
+          description={t("settings.closeToTrayDescription")}
+          control={
+            <SettingSwitch
+              id="bg-close-to-tray"
+              checked={background.closeToTray}
+              onCheckedChange={(closeToTray) =>
+                void patch((s) => ({ ...s, background: { ...s.background, closeToTray } }))
+              }
+              aria-describedby="bg-close-to-tray-desc"
+            />
+          }
+        />
+        <Separator />
+        <SettingRow
+          id="bg-autostart"
+          label={IS_WINDOWS ? t("settings.launchWithWindows") : t("settings.launchAtLogin")}
+          description={
+            import.meta.env.DEV
+              ? t("settings.launchDescriptionDev")
+              : t("settings.launchDescription")
+          }
+          control={
+            <SettingSwitch
+              id="bg-autostart"
+              checked={background.launchAtLogin}
+              onCheckedChange={(launchAtLogin) =>
+                void patch((s) => ({ ...s, background: { ...s.background, launchAtLogin } }))
+              }
+              aria-describedby="bg-autostart-desc"
+            />
+          }
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+/** System-wide quick prompt shortcut and in-app keyboard shortcuts list. */
+export function ShortcutsSection({ settings }: { settings: AppSettings }) {
+  const patch = useSettingsPatch();
+  const { quickLauncher } = settings;
 
   return (
     <div className="flex flex-col gap-4">
-      <Card size="sm" className="min-w-0">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <AppWindow className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span>{t("settings.bgTitle")}</span>
-          </CardTitle>
-          <CardDescription className="text-xs">
-            {t("settings.bgDescription")}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex min-w-0 flex-col gap-4">
-          <SettingRow
-            id="bg-close-to-tray"
-            label={t("settings.closeToTray")}
-            description={t("settings.closeToTrayDescription")}
-            control={
-              <SettingSwitch
-                id="bg-close-to-tray"
-                checked={background.closeToTray}
-                onCheckedChange={(closeToTray) =>
-                  void patch((s) => ({ ...s, background: { ...s.background, closeToTray } }))
-                }
-                aria-describedby="bg-close-to-tray-desc"
-              />
-            }
-          />
-          <Separator />
-          <SettingRow
-            id="bg-autostart"
-            label={IS_WINDOWS ? t("settings.launchWithWindows") : t("settings.launchAtLogin")}
-            description={
-              import.meta.env.DEV
-                ? t("settings.launchDescriptionDev")
-                : t("settings.launchDescription")
-            }
-            control={
-              <SettingSwitch
-                id="bg-autostart"
-                checked={background.launchAtLogin}
-                onCheckedChange={(launchAtLogin) =>
-                  void patch((s) => ({ ...s, background: { ...s.background, launchAtLogin } }))
-                }
-                aria-describedby="bg-autostart-desc"
-              />
-            }
-          />
-        </CardContent>
-      </Card>
-
       <Card size="sm" className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -178,9 +214,10 @@ export function BackgroundSection({ settings }: { settings: AppSettings }) {
             }
             disabled={!quickLauncher.enabled}
             control={
-              <div className="flex items-center gap-1">
+              <div className="flex items-start gap-1">
                 <ShortcutRecorder
                   value={quickLauncher.shortcut}
+                  disabled={!quickLauncher.enabled}
                   onChange={(shortcut) =>
                     void patch((s) => ({ ...s, quickLauncher: { ...s.quickLauncher, shortcut } }))
                   }
@@ -190,6 +227,7 @@ export function BackgroundSection({ settings }: { settings: AppSettings }) {
                     type="button"
                     variant="ghost"
                     size="icon-sm"
+                    disabled={!quickLauncher.enabled}
                     aria-label={t("settings.shortcutReset")}
                     title={t("settings.shortcutDefault", { shortcut: DEFAULT_SHORTCUT })}
                     onClick={() =>

@@ -205,7 +205,7 @@ const shell = {
   outcomePartial: "⚠️ Tâche faite en partie",
   outcomeFailure: "❌ Tâche non effectuée",
   // App
-  notInTauri: "Neuron doit tourner dans Tauri — lancez",
+  notInTauri: "Neuron doit tourner dans Tauri — lance",
   // CommandPalette
   paletteTitle: "Palette de commandes",
   paletteDescription: "Rechercher un chat, un message, un projet ou une action",
@@ -239,23 +239,20 @@ const shell = {
   paletteHomeKeywords: "accueil home dashboard tableau de bord",
   paletteMemorySubtitle: "Mémoire globale partagée par les agents (memory.md, MCP)",
   paletteMemoryKeywords: "mémoire memory souvenirs règles préférences profil mcp",
-  paletteSettingsSubtitle: "Agents inactifs, agents & MCP, notifications, contexte injecté, CLI génériques",
+  paletteSettingsSubtitle: "Général, agents & CLI, chats & contexte, appareils, notifications, mises à jour",
   paletteSettingsKeywords: "paramètres settings préférences options notifications cli générique pty",
-  paletteSettingsGeneralKeywords: "paramètres général langue inactif arrêt settings general language idle stop",
-  paletteSettingsBackgroundKeywords:
-    "paramètres arrière-plan notification tray démarrage windows demande rapide raccourci global raccourcis clavier touches settings background quick launcher keyboard shortcuts hotkeys",
+  paletteSettingsGeneralKeywords:
+    "paramètres général langue inactif arrêt arrière-plan tray démarrage windows settings general language idle stop background startup",
   paletteSettingsAgentsKeywords:
-    "paramètres agents mcp claude codex antigravity agy fournisseurs installer connexion settings providers",
-  paletteSettingsCostsKeywords:
-    "paramètres coûts tarifs prix modèles litellm estimation settings costs pricing prices models",
+    "paramètres agents mcp claude codex antigravity agy fournisseurs installer connexion cli génériques pty ollama aider gemini commande settings providers generic cli",
+  paletteSettingsContextKeywords:
+    "paramètres contexte injecté mémoire git fichiers récents context.md entre chats inter-chat settings injected context memory",
   paletteSettingsDevicesKeywords:
     "paramètres appareils distant réseau appairer code invitation iroh settings devices remote pair",
-  paletteSettingsNotificationsKeywords: "paramètres notifications alertes système autorisation settings alerts",
-  paletteSettingsContextKeywords:
-    "paramètres contexte injecté mémoire git fichiers récents context.md settings injected context memory",
-  paletteSettingsGenericKeywords:
-    "paramètres cli génériques pty ollama aider gemini commande settings generic cli",
-  paletteSettingsUpdatesKeywords: "paramètres mises à jour version github installer settings updates check",
+  paletteSettingsNotificationsKeywords:
+    "paramètres notifications alertes système autorisation demande rapide raccourci global raccourcis clavier touches settings alerts quick launcher keyboard shortcuts hotkeys",
+  paletteSettingsUpdatesKeywords:
+    "paramètres mises à jour version github installer coûts tarifs prix modèles litellm estimation settings updates check costs pricing prices models",
   paletteShortcutsKeywords: "raccourcis clavier shortcuts aide touches",
   paletteDockShow: "Afficher les threads live",
   paletteDockHide: "Masquer les threads live",

@@ -1,11 +1,16 @@
 import { useEffect } from "react";
+import type { AppSettings } from "@/bindings/AppSettings";
 import { useMemory } from "@/stores/memory";
 import { AgentsMcpCard } from "./AgentsMcpCard";
-import { InterChatCard } from "./InterChatCard";
+import { GenericClisSection } from "./GenericClisSection";
 import { ProvidersCard } from "./ProvidersCard";
 
-/** Agents & MCP: install / sign in to each provider, inter-chat access, and how agents reach Neuron's MCP server. */
-export function AgentsSection() {
+interface AgentsSectionProps {
+  settings: AppSettings | null;
+}
+
+/** Agents & CLIs: install / sign in to each provider, custom generic CLIs, and Neuron's MCP server. */
+export function AgentsSection({ settings }: AgentsSectionProps) {
   useEffect(() => {
     const memory = useMemory.getState();
     if (!memory.loaded) void memory.load();
@@ -13,7 +18,7 @@ export function AgentsSection() {
   return (
     <div className="flex flex-col gap-4">
       <ProvidersCard />
-      <InterChatCard />
+      {settings !== null && <GenericClisSection settings={settings} />}
       <AgentsMcpCard />
     </div>
   );

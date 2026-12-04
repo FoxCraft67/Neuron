@@ -65,110 +65,110 @@ export function InterChatCard() {
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <Card
-        size="sm"
-        className="min-w-0 animate-in fade-in-0 slide-in-from-bottom-1 duration-200"
-      >
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span>{t("settings.interChatTitle")}</span>
-          </CardTitle>
-          <CardDescription>{t("settings.interChatDescription")}</CardDescription>
-        </CardHeader>
+    <Card
+      size="sm"
+      className="min-w-0 animate-in fade-in-0 slide-in-from-bottom-1 duration-200"
+    >
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span>{t("settings.interChatTitle")}</span>
+        </CardTitle>
+        <CardDescription className="text-xs">{t("settings.interChatDescription")}</CardDescription>
+      </CardHeader>
 
-        <CardContent className="flex min-w-0 flex-col gap-4">
-          {!settings ? (
-            <div className="flex flex-col gap-3">
-              <Skeleton className="h-9 w-full rounded-lg" />
-              <Skeleton className="h-9 w-full rounded-lg" />
-            </div>
-          ) : (
-            <>
-              <SettingRow
-                id="interchat-mode"
-                label={t("settings.interChatModeLabel")}
-                description={t("settings.interChatModeDescription")}
-                control={
-                  <Select value={mode} onValueChange={handleModeChange}>
-                    <SelectTrigger
-                      id="interchat-mode"
-                      size="sm"
-                      aria-describedby="interchat-mode-desc"
-                      className="min-w-44"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end">
-                      <SelectItem value="off">{t("settings.interChatModeOff")}</SelectItem>
-                      <SelectItem value="read">{t("settings.interChatModeRead")}</SelectItem>
-                      <SelectItem value="send">{t("settings.interChatModeSend")}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                }
-              />
+      <CardContent className="flex min-w-0 flex-col gap-4">
+        {!settings ? (
+          <div className="flex flex-col gap-3">
+            <Skeleton className="h-9 w-full rounded-lg" />
+            <Skeleton className="h-9 w-full rounded-lg" />
+          </div>
+        ) : (
+          <>
+            <SettingRow
+              id="interchat-mode"
+              label={t("settings.interChatModeLabel")}
+              description={t("settings.interChatModeDescription")}
+              control={
+                <Select value={mode} onValueChange={handleModeChange}>
+                  <SelectTrigger
+                    id="interchat-mode"
+                    size="sm"
+                    aria-describedby="interchat-mode-desc"
+                    className="min-w-44"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="off">{t("settings.interChatModeOff")}</SelectItem>
+                    <SelectItem value="read">{t("settings.interChatModeRead")}</SelectItem>
+                    <SelectItem value="send">{t("settings.interChatModeSend")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              }
+            />
 
-              <Separator />
+            <Separator />
 
-              <SettingRow
-                id="interchat-scope"
-                label={t("settings.interChatScopeLabel")}
-                description={t("settings.interChatScopeDescription")}
-                disabled={mode === "off"}
-                control={
-                  <Select value={scope} disabled={mode === "off"} onValueChange={handleScopeChange}>
-                    <SelectTrigger
-                      id="interchat-scope"
-                      size="sm"
-                      aria-describedby="interchat-scope-desc"
-                      className="min-w-52"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end">
-                      <SelectItem value="all">{t("settings.interChatScopeAll")}</SelectItem>
-                      <SelectItem value="project">{t("settings.interChatScopeProject")}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                }
-              />
+            <SettingRow
+              id="interchat-scope"
+              label={t("settings.interChatScopeLabel")}
+              description={t("settings.interChatScopeDescription")}
+              disabled={mode === "off"}
+              control={
+                <Select value={scope} disabled={mode === "off"} onValueChange={handleScopeChange}>
+                  <SelectTrigger
+                    id="interchat-scope"
+                    size="sm"
+                    aria-describedby="interchat-scope-desc"
+                    className="min-w-52"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="all">{t("settings.interChatScopeAll")}</SelectItem>
+                    <SelectItem value="project">{t("settings.interChatScopeProject")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              }
+            />
 
-              {mode === "send" && (
-                <>
-                  <Separator />
-                  <div className="flex min-w-0 flex-col gap-2.5">
-                    <SettingRow
-                      id="interchat-auto-send-cli"
-                      label={t("settings.interChatAutoSendCli")}
-                      description={t("settings.interChatAutoSendCliDesc")}
-                      control={
-                        <SettingSwitch
-                          id="interchat-auto-send-cli"
-                          checked={autoSendCli}
-                          onCheckedChange={handleAutoSendChange}
-                          aria-describedby="interchat-auto-send-cli-desc"
-                        />
-                      }
-                    />
-                    <p className="flex min-w-0 items-start gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
-                      <span>{t("settings.interChatAutoSendCliWarning")}</span>
-                    </p>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-        </CardContent>
-      </Card>
+            {mode === "send" && (
+              <>
+                <Separator />
+                <div className="flex min-w-0 flex-col gap-2.5">
+                  <SettingRow
+                    id="interchat-auto-send-cli"
+                    label={t("settings.interChatAutoSendCli")}
+                    description={t("settings.interChatAutoSendCliDesc")}
+                    control={
+                      <SettingSwitch
+                        id="interchat-auto-send-cli"
+                        checked={autoSendCli}
+                        onCheckedChange={handleAutoSendChange}
+                        aria-describedby="interchat-auto-send-cli-desc"
+                      />
+                    }
+                  />
+                  <p className="flex min-w-0 items-start gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
+                    <span>{t("settings.interChatAutoSendCliWarning")}</span>
+                  </p>
+                </div>
+              </>
+            )}
 
-      <p className="flex min-w-0 items-start gap-2 px-1 text-xs text-muted-foreground">
-        <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span>
-          {t("settings.interChatRestartNote")} {t("settings.interChatDevicesNote")}
-        </span>
-      </p>
-    </div>
+            <Separator />
+
+            <p className="flex min-w-0 items-start gap-2 text-xs text-muted-foreground">
+              <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>
+                {t("settings.interChatRestartNote")} {t("settings.interChatDevicesNote")}
+              </span>
+            </p>
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }

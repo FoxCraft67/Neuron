@@ -12,12 +12,12 @@ import {
   type SettingsSectionTarget,
 } from "@/stores/ui";
 import { AgentsSection } from "./AgentsSection";
-import { BackgroundSection } from "./BackgroundSection";
+import { BackgroundCard, ShortcutsSection } from "./BackgroundSection";
 import { ContextSection } from "./ContextSection";
 import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
+import { InterChatCard } from "./InterChatCard";
 import { PricingCard } from "./PricingCard";
-import { GenericClisSection } from "./GenericClisSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { SettingsNav } from "./SettingsNav";
 import { SettingsSkeleton } from "./SettingsSkeleton";
@@ -78,9 +78,7 @@ export function SettingsView({ section }: SettingsViewProps) {
           className="min-w-0 max-w-3xl animate-in fade-in-0 slide-in-from-bottom-1 duration-200"
         >
           {active === "agents" ? (
-            <AgentsSection />
-          ) : active === "costs" ? (
-            <PricingCard />
+            <AgentsSection settings={settings} />
           ) : active === "devices" ? (
             <DevicesSection />
           ) : loadError !== null && settings === null ? (
@@ -99,17 +97,23 @@ export function SettingsView({ section }: SettingsViewProps) {
           ) : active === "general" ? (
             <div className="flex flex-col gap-4">
               <GeneralSection settings={settings} />
+              <BackgroundCard settings={settings} />
             </div>
-          ) : active === "background" ? (
-            <BackgroundSection settings={settings} />
-          ) : active === "notifications" ? (
-            <NotificationsSection settings={settings} />
           ) : active === "context" ? (
-            <ContextSection settings={settings} />
-          ) : active === "updates" ? (
-            <UpdatesSection settings={settings} />
+            <div className="flex flex-col gap-4">
+              <ContextSection settings={settings} />
+              <InterChatCard />
+            </div>
+          ) : active === "notifications" ? (
+            <div className="flex flex-col gap-4">
+              <NotificationsSection settings={settings} />
+              <ShortcutsSection settings={settings} />
+            </div>
           ) : (
-            <GenericClisSection settings={settings} />
+            <div className="flex flex-col gap-4">
+              <UpdatesSection settings={settings} />
+              <PricingCard />
+            </div>
           )}
         </div>
       </div>

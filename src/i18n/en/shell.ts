@@ -240,23 +240,20 @@ const shell: Translation<typeof fr> = {
   paletteHomeKeywords: "home dashboard overview accueil",
   paletteMemorySubtitle: "Global memory shared by the agents (memory.md, MCP)",
   paletteMemoryKeywords: "memory memories rules preferences profile mcp mémoire",
-  paletteSettingsSubtitle: "Idle agents, agents & MCP, notifications, injected context, generic CLIs",
+  paletteSettingsSubtitle: "General, agents & CLIs, chats & context, devices, notifications, updates",
   paletteSettingsKeywords: "settings preferences options notifications generic cli pty paramètres",
-  paletteSettingsGeneralKeywords: "settings general language idle stop paramètres général",
-  paletteSettingsBackgroundKeywords:
-    "settings background tray startup login quick prompt global shortcut keyboard shortcuts hotkeys keys paramètres arrière-plan raccourcis",
+  paletteSettingsGeneralKeywords:
+    "settings general language idle stop background tray startup login paramètres général arrière-plan",
   paletteSettingsAgentsKeywords:
-    "settings agents mcp claude codex antigravity agy providers install sign in paramètres",
-  paletteSettingsCostsKeywords:
-    "settings costs pricing prices models litellm estimate paramètres coûts tarifs prix",
+    "settings agents mcp claude codex antigravity agy providers install sign in generic cli pty ollama aider gemini command paramètres cli génériques",
+  paletteSettingsContextKeywords:
+    "settings injected context memory git recent files context.md between chats inter-chat paramètres contexte entre chats",
   paletteSettingsDevicesKeywords:
     "settings devices remote network pair code invite iroh paramètres appareils",
-  paletteSettingsNotificationsKeywords: "settings notifications alerts system permission paramètres",
-  paletteSettingsContextKeywords:
-    "settings injected context memory git recent files context.md paramètres contexte",
-  paletteSettingsGenericKeywords:
-    "settings generic cli pty ollama aider gemini command paramètres cli génériques",
-  paletteSettingsUpdatesKeywords: "settings updates version github install check paramètres mises à jour",
+  paletteSettingsNotificationsKeywords:
+    "settings notifications alerts system permission quick prompt global shortcut keyboard shortcuts hotkeys keys paramètres raccourcis",
+  paletteSettingsUpdatesKeywords:
+    "settings updates version github install check costs pricing prices models litellm estimate paramètres mises à jour coûts tarifs prix",
   paletteShortcutsKeywords: "keyboard shortcuts help keys hotkeys",
   paletteDockShow: "Show live threads",
   paletteDockHide: "Hide live threads",

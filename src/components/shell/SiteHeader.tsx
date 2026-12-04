@@ -7,7 +7,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { useLive } from "@/stores/live";
 import { useNav } from "@/stores/nav";
-import { useUi, type View } from "@/stores/ui";
+import { resolveSettingsSection, useUi, type View } from "@/stores/ui";
+import { SETTINGS_SECTIONS } from "@/views/settings/SettingsNav";
 import { WindowControls } from "./WindowControls";
 
 function useViewTitle(view: View): { section: string; title: string; projectId: string | null } {
@@ -46,7 +47,15 @@ function useViewTitle(view: View): { section: string; title: string; projectId: 
   }
   if (view.kind === "project") return { section: t("shell.projects"), title: pageProject ?? t("shell.project"), projectId: null };
   if (view.kind === "memory") return { section: "Neuron", title: t("shell.navMemory"), projectId: null };
-  if (view.kind === "settings") return { section: "Neuron", title: t("shell.navSettings"), projectId: null };
+  if (view.kind === "settings") {
+    const active = resolveSettingsSection(view.section);
+    const sectionItem = SETTINGS_SECTIONS.find((item) => item.id === active);
+    return {
+      section: t("shell.navSettings"),
+      title: sectionItem ? t(sectionItem.label) : t("settings.navGeneral"),
+      projectId: null,
+    };
+  }
   return { section: "Neuron", title: t("shell.navHome"), projectId: null };
 }
 
