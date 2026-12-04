@@ -326,7 +326,7 @@ export function DevicePairingCard() {
                   <div className="grid min-w-0 gap-4 sm:grid-cols-2">
                     {/* Left column: Phone / QR code */}
                     {inviteQrSvg !== null && (
-                      <div className="flex min-w-0 flex-col items-start gap-2 rounded-md border bg-background/60 p-3">
+                      <div className="flex min-w-0 flex-col items-center gap-2 rounded-md border bg-background/60 p-3 text-center">
                         <span className="text-xs font-medium text-foreground">
                           {t("settings.devicesPairPhoneCol")}
                         </span>
@@ -347,12 +347,12 @@ export function DevicePairingCard() {
                     <div
                       className={`flex min-w-0 flex-col justify-between gap-3 rounded-md border bg-background/60 p-3 ${inviteQrSvg === null ? "sm:col-span-2" : ""}`}
                     >
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <span className="text-xs font-medium text-foreground">
-                          {t("settings.devicesPairDesktopCol")}
-                        </span>
+                      <span className="text-center text-xs font-medium text-foreground">
+                        {t("settings.devicesPairDesktopCol")}
+                      </span>
+                      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5 text-center">
                         <span
-                          className="select-all font-mono text-2xl font-semibold tracking-[0.25em] tabular-nums text-foreground"
+                          className="select-all py-2 pl-[0.25em] font-mono text-2xl font-semibold tracking-[0.25em] tabular-nums text-foreground"
                           aria-live="polite"
                         >
                           {formatPairingCode(activePairing.code)}

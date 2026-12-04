@@ -70,7 +70,7 @@ export function SettingsView({ section }: SettingsViewProps) {
         </p>
       </header>
 
-      <div className="grid min-w-0 gap-4 md:gap-6 min-[900px]:grid-cols-[200px_minmax(0,1fr)]">
+      <div className="grid min-w-0 gap-4 md:gap-6 min-[900px]:grid-cols-[224px_minmax(0,1fr)]">
         <SettingsNav active={active} onSelect={handleSelectSection} />
 
         <div
