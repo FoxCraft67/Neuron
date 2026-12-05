@@ -318,25 +318,37 @@ html[data-theme="glass"][data-wallpaper] body {
     var(--glass-wallpaper, none) center / cover no-repeat fixed,
     oklch(0.12 0.02 270);
 }
-/* Windows: the window itself shows what is behind it (blurred by Windows 11, or as is); the page only tints it. */
+/* Windows: the window itself shows what is behind it (blurred by Windows 11, or as is); the page only tints it.
+   A page that isn't opaque gets no CSS `backdrop-filter` at all (Chromium skips it), so nothing in the page blurs
+   what scrolls under the sticky bars or the menus: those are dense tints here, and the panes darker, so white text
+   reads even over a white window behind. */
 html[data-theme="glass"][data-backdrop] {
+  --card: oklch(0.16 0.012 270 / 30%);
+  --popover: oklch(0.17 0.012 270 / 92%);
+  --sidebar: oklch(0.13 0.012 270 / 36%);
+  --glass-bar: oklch(0.15 0.012 270 / 97%);
   background: transparent;
 }
+html[data-theme="glass"][data-backdrop] body {
+  text-shadow: 0 1px 2px oklch(0 0 0 / 50%);
+}
 html[data-theme="glass"][data-backdrop="blur"] body {
-  background: oklch(0.12 0.015 270 / 22%);
+  background: oklch(0.12 0.015 270 / 50%);
+}
+html[data-theme="glass"][data-backdrop] [data-surface="bar"] {
+  background: var(--glass-bar);
+}
+html[data-theme="glass"][data-backdrop] [data-surface="bar-fade"] {
+  background: linear-gradient(to top, var(--glass-bar), transparent);
 }
 /* See-through: nothing blurs the windows behind, so a darker veil and denser panes keep the text readable. */
 html[data-theme="glass"][data-backdrop="clear"] {
   --background: oklch(0.14 0.012 270 / 50%);
   --card: oklch(0.16 0.012 270 / 32%);
-  --popover: oklch(0.17 0.012 270 / 86%);
   --sidebar: oklch(0.13 0.012 270 / 38%);
 }
 html[data-theme="glass"][data-backdrop="clear"] body {
   background: oklch(0.1 0.012 270 / 16%);
-}
-/* Text over see-through glass: a soft shadow keeps it readable on any window behind. */
-html[data-theme="glass"][data-backdrop="clear"] body {
   text-shadow: 0 1px 2px oklch(0 0 0 / 55%);
 }
 /* Layout surfaces let the backdrop through (the sidebar is a glass pane of its own). */

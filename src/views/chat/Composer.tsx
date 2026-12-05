@@ -646,6 +646,7 @@ export const Composer = memo(function Composer({
     <div data-surface="bar" className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
       <div
         aria-hidden
+        data-surface="bar-fade"
         className="pointer-events-none absolute inset-x-0 bottom-full h-6 bg-linear-to-t from-background to-transparent"
       />
       <div className={cn("mx-auto w-full max-w-3xl", timelineGutter && "sm:pl-10")}>
