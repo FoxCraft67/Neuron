@@ -240,12 +240,14 @@ const shell: Translation<typeof fr> = {
   paletteHomeKeywords: "home dashboard overview accueil",
   paletteMemorySubtitle: "Global memory shared by the agents (memory.md, MCP)",
   paletteMemoryKeywords: "memory memories rules preferences profile mcp mémoire",
-  paletteSettingsSubtitle: "General, agents & CLIs, chats & context, devices, notifications, updates",
+  paletteSettingsSubtitle: "General, agents & CLIs, MCP & skills, chats & context, devices, notifications, updates",
   paletteSettingsKeywords: "settings preferences options notifications generic cli pty paramètres",
   paletteSettingsGeneralKeywords:
     "settings general language idle stop background tray startup login paramètres général arrière-plan",
   paletteSettingsAgentsKeywords:
     "settings agents mcp claude codex antigravity agy providers install sign in generic cli pty ollama aider gemini command paramètres cli génériques",
+  paletteSettingsExtensionsKeywords:
+    "settings mcp skills servers plugins tools claude codex antigravity agy extensions commands paramètres serveurs outils",
   paletteSettingsContextKeywords:
     "settings injected context memory git recent files context.md between chats inter-chat paramètres contexte entre chats",
   paletteSettingsDevicesKeywords:

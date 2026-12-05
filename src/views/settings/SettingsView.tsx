@@ -15,6 +15,7 @@ import { AgentsSection } from "./AgentsSection";
 import { BackgroundCard, ShortcutsSection } from "./BackgroundSection";
 import { ContextSection } from "./ContextSection";
 import { DevicesSection } from "./DevicesSection";
+import { ExtensionsSection } from "./ExtensionsSection";
 import { GeneralSection } from "./GeneralSection";
 import { InterChatCard } from "./InterChatCard";
 import { PricingCard } from "./PricingCard";
@@ -79,6 +80,8 @@ export function SettingsView({ section }: SettingsViewProps) {
         >
           {active === "agents" ? (
             <AgentsSection settings={settings} />
+          ) : active === "extensions" ? (
+            <ExtensionsSection />
           ) : active === "devices" ? (
             <DevicesSection />
           ) : loadError !== null && settings === null ? (

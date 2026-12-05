@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::commands::{dashboard, memory, projects, threads};
+use crate::commands::{dashboard, extensions, memory, projects, threads};
 use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 use crate::state::{AppState, Shared};
@@ -47,6 +47,8 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
         | "list_slash_commands"
         | "list_models"
         | "agent_access"
+        | "list_agent_extensions"
+        | "read_skill_file"
         | "agent_images"
         | "project_context"
         | "project_overview"
@@ -301,6 +303,24 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         "read_attachment" => json(read_attachment(state, arg(a, "threadId")?, arg(a, "path")?).await?),
 
         "agent_access" => json(crate::commands::access::agent_access(arg(a, "refresh")?).await?),
+        "list_agent_extensions" => json(
+            extensions::list_agent_extensions_inner(
+                state,
+                arg(a, "projectId")?,
+                arg(a, "threadId")?,
+                arg(a, "agent")?,
+            )
+            .await?,
+        ),
+        "read_skill_file" => json(
+            extensions::read_skill_file_inner(
+                state,
+                arg(a, "path")?,
+                arg(a, "projectId")?,
+                arg(a, "threadId")?,
+            )
+            .await?,
+        ),
 
         "project_context" => json(projects::project_context_inner(state, arg(a, "projectId")?).await?),
         "save_project_context" => {
@@ -379,6 +399,8 @@ mod tests {
     #[test]
     fn levels() {
         assert_eq!(required_level("list_threads", &json!({})), Some(Read));
+        assert_eq!(required_level("list_agent_extensions", &json!({})), Some(Read));
+        assert_eq!(required_level("read_skill_file", &json!({"path": "x"})), Some(Read));
         assert_eq!(required_level("remote_capabilities", &json!({})), Some(Read));
         assert_eq!(required_level("workspace_op", &json!({})), Some(Full));
         assert_eq!(required_level("workspace_op", &json!({"grantId": ""})), Some(Full));
@@ -405,8 +427,21 @@ mod tests {
         assert_eq!(required_level("interchat", &json!({"op": "delete"})), None);
         assert_eq!(required_level("interchat", &json!({})), None);
         // Deny by default, and local-only commands are never reachable.
-        for method in ["open_folder", "update_app_settings", "install_agent", "open_memory_file", "nope", "remote_call"]
-        {
+        for method in [
+            "open_folder",
+            "open_extension_path",
+            "add_mcp_server",
+            "remove_mcp_server",
+            "set_mcp_enabled",
+            "check_mcp_health",
+            "create_skill",
+            "delete_skill",
+            "update_app_settings",
+            "install_agent",
+            "open_memory_file",
+            "nope",
+            "remote_call",
+        ] {
             assert_eq!(required_level(method, &json!({})), None, "{method}");
         }
     }

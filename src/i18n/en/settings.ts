@@ -12,6 +12,7 @@ const settings: Translation<typeof fr> = {
   navLabel: "Settings sections",
   navGeneral: "General",
   navAgents: "Agents & CLIs",
+  navExtensions: "MCP & Skills",
   navContext: "Chats & context",
   navDevices: "Devices",
   navNotifications: "Notifications & shortcuts",

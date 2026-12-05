@@ -13,6 +13,7 @@ pub mod claude;
 pub mod cli_updates;
 pub mod codex;
 pub mod events;
+pub mod extensions;
 pub mod file_changes;
 pub mod generic;
 pub mod oneshot;

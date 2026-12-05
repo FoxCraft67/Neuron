@@ -5,6 +5,7 @@
 import type { Message } from "./index";
 import chatFr from "./fr/chat";
 import commonFr from "./fr/common";
+import extensionsFr from "./fr/extensions";
 import homeFr from "./fr/home";
 import memoryFr from "./fr/memory";
 import mobileFr from "./fr/mobile";
@@ -14,6 +15,7 @@ import settingsFr from "./fr/settings";
 import shellFr from "./fr/shell";
 import chatEn from "./en/chat";
 import commonEn from "./en/common";
+import extensionsEn from "./en/extensions";
 import homeEn from "./en/home";
 import memoryEn from "./en/memory";
 import mobileEn from "./en/mobile";
@@ -24,6 +26,7 @@ import shellEn from "./en/shell";
 
 const fr = {
   common: commonFr,
+  extensions: extensionsFr,
   shell: shellFr,
   home: homeFr,
   project: projectFr,
@@ -41,6 +44,7 @@ export type Translation<T> = { [K in keyof T]: Message };
 
 const en: { [N in keyof Catalog]: Translation<Catalog[N]> } = {
   common: commonEn,
+  extensions: extensionsEn,
   shell: shellEn,
   home: homeEn,
   project: projectEn,

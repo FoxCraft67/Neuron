@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import {
   Bell,
+  Blocks,
   Download,
   Layers,
   MonitorSmartphone,
@@ -20,6 +21,7 @@ export interface SettingsNavItem {
 export const SETTINGS_SECTIONS: readonly SettingsNavItem[] = [
   { id: "general", label: "settings.navGeneral", icon: SlidersHorizontal },
   { id: "agents", label: "settings.navAgents", icon: Plug },
+  { id: "extensions", label: "settings.navExtensions", icon: Blocks },
   { id: "context", label: "settings.navContext", icon: Layers },
   { id: "devices", label: "settings.navDevices", icon: MonitorSmartphone },
   { id: "notifications", label: "settings.navNotifications", icon: Bell },
