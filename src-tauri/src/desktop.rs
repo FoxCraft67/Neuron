@@ -2,7 +2,7 @@
 //! opens the quick prompt window (`quick`) from anywhere.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Window, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::app_settings::{AppSettings, AppearanceSettings, Theme};
+use crate::app_settings::{AppSettings, AppearanceSettings, Theme, WindowBackdropMode};
 
 /// Argument given to the autostart entry: start hidden in the tray.
 pub const BACKGROUND_ARG: &str = "--background";
@@ -29,13 +29,34 @@ pub struct Desktop {
     shortcut: Mutex<Option<Shortcut>>,
     /// Told the user once that closing keeps Neuron running.
     told_background: AtomicBool,
-    /// The main window currently shows the native blurred backdrop (Acrylic) behind a transparent page.
-    native_backdrop: AtomicBool,
+    /// What the main window shows behind the page (`WindowBackdropMode` as `u8`, see `backdrop_mode`).
+    backdrop: AtomicU8,
 }
 
-/// Whether the main window shows the native backdrop (the page then leaves its background transparent).
-pub fn native_backdrop(app: &AppHandle) -> bool {
-    app.try_state::<Desktop>().is_some_and(|d| d.native_backdrop.load(Ordering::Relaxed))
+fn mode_from(value: u8) -> WindowBackdropMode {
+    match value {
+        1 => WindowBackdropMode::Blur,
+        2 => WindowBackdropMode::Clear,
+        _ => WindowBackdropMode::None,
+    }
+}
+
+fn mode_to(mode: WindowBackdropMode) -> u8 {
+    match mode {
+        WindowBackdropMode::None => 0,
+        WindowBackdropMode::Blur => 1,
+        WindowBackdropMode::Clear => 2,
+    }
+}
+
+/// What the main window shows behind the page now (anything but `None`: the page leaves its background transparent).
+pub fn backdrop_mode(app: &AppHandle) -> WindowBackdropMode {
+    app.try_state::<Desktop>().map_or(WindowBackdropMode::None, |d| mode_from(d.backdrop.load(Ordering::Relaxed)))
+}
+
+/// The window can be see-through (created `transparent`: Windows only, see `tauri.linux.conf.json`).
+pub fn see_through_supported() -> bool {
+    cfg!(windows)
 }
 
 /// Opaque window color of the default theme (= `backgroundColor` of `tauri.conf.json`, `--background`).
@@ -55,39 +76,47 @@ pub fn system_backdrop_supported() -> bool {
     false
 }
 
-/// Main window backdrop: glass theme without the user's image = transparent webview over Acrylic, i.e. what is
-/// behind the window blurred by Windows (Windows 11 only; the main window is created `transparent` on Windows, see
-/// `tauri.linux.conf.json` for Linux). Returns whether it is on.
-fn apply_theme(app: &AppHandle, look: &AppearanceSettings) -> bool {
-    let Some(window) = app.get_webview_window(MAIN) else { return false };
-    let wanted = look.theme == Theme::Glass && !look.shows_wallpaper() && system_backdrop_supported();
+/// Main window backdrop, glass theme without the user's image: transparent webview over Acrylic (what is behind the
+/// window, blurred by Windows 11) or over nothing (`see_through`: the windows behind as is). The main window is created
+/// `transparent` on Windows (see `tauri.linux.conf.json` for Linux). Returns what is shown.
+fn apply_theme(app: &AppHandle, look: &AppearanceSettings) -> WindowBackdropMode {
+    let Some(window) = app.get_webview_window(MAIN) else { return WindowBackdropMode::None };
+    let wanted = if look.theme != Theme::Glass || look.shows_wallpaper() {
+        WindowBackdropMode::None
+    } else if look.see_through && see_through_supported() {
+        WindowBackdropMode::Clear
+    } else if system_backdrop_supported() {
+        WindowBackdropMode::Blur
+    } else {
+        WindowBackdropMode::None
+    };
     let desktop = app.state::<Desktop>();
-    if wanted == desktop.native_backdrop.load(Ordering::Relaxed) {
+    if wanted == mode_from(desktop.backdrop.load(Ordering::Relaxed)) {
         return wanted;
     }
-    let result = if wanted {
-        use tauri::window::{Color, Effect, EffectsBuilder};
-        window
+    use tauri::window::{Color, Effect, EffectsBuilder};
+    let result = match wanted {
+        WindowBackdropMode::Blur => window
             .set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
-            .and_then(|()| window.set_background_color(Some(Color(0, 0, 0, 0))))
-    } else {
-        window.set_effects(None).and_then(|()| window.set_background_color(Some(OPAQUE_BACKGROUND)))
-    };
-    match result {
-        Ok(()) => {
-            desktop.native_backdrop.store(wanted, Ordering::Relaxed);
-            wanted
+            .and_then(|()| window.set_background_color(Some(Color(0, 0, 0, 0)))),
+        WindowBackdropMode::Clear => {
+            window.set_effects(None).and_then(|()| window.set_background_color(Some(Color(0, 0, 0, 0))))
         }
+        WindowBackdropMode::None => {
+            window.set_effects(None).and_then(|()| window.set_background_color(Some(OPAQUE_BACKGROUND)))
+        }
+    };
+    let shown = match result {
+        Ok(()) => wanted,
         Err(err) => {
             tracing::warn!(%err, "window backdrop not applied");
-            if wanted {
-                let _ = window.set_effects(None);
-                let _ = window.set_background_color(Some(OPAQUE_BACKGROUND));
-            }
-            desktop.native_backdrop.store(false, Ordering::Relaxed);
-            false
+            let _ = window.set_effects(None);
+            let _ = window.set_background_color(Some(OPAQUE_BACKGROUND));
+            WindowBackdropMode::None
         }
-    }
+    };
+    desktop.backdrop.store(mode_to(shown), Ordering::Relaxed);
+    shown
 }
 
 /// Brings the main window back (tray, notification click, second launch).

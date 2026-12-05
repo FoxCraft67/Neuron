@@ -37,9 +37,11 @@ const settings = {
   themeDefault: "Par défaut",
   themeGlass: "Verre liquide",
   backdrop: "Fond",
-  backdropDescription: "Ce qu'il y a derrière la fenêtre, flouté par Windows, ou ton image, que le verre déforme.",
+  backdropDescription:
+    "Ce qu'il y a derrière la fenêtre (flouté par Windows ou tel quel), ou ton image, que le verre déforme. Windows coupe son flou quand la fenêtre n'est pas active.",
   backdropDescriptionPainted: "Des lueurs colorées peintes par Neuron, ou ton image, que le verre déforme.",
-  backdropWindow: "Derrière la fenêtre",
+  backdropWindow: "Flou Windows",
+  backdropClear: "Transparent",
   backdropPainted: "Lueurs colorées",
   wallpaperCustom: "Ton image",
   wallpaperPick: "Choisir une image…",

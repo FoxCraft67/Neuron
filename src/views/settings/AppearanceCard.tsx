@@ -4,7 +4,7 @@ import type { AppSettings } from "@/bindings/AppSettings";
 import type { AppearanceSettings } from "@/bindings/AppearanceSettings";
 import type { Theme } from "@/bindings/Theme";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { BackdropPicker } from "@/components/theme/BackdropPicker";
+import { BackdropPicker, type BackdropChoice } from "@/components/theme/BackdropPicker";
 import { ThemePicker } from "@/components/theme/ThemePicker";
 import { t } from "@/i18n";
 import { assetUrl, ipc, ipcErrorMessage } from "@/lib/ipc";
@@ -21,14 +21,28 @@ interface AppearanceCardProps {
 export function AppearanceCard({ settings }: AppearanceCardProps) {
   const patch = useSettingsPatch();
   const look = settings.appearance;
-  const [nativeSupported, setNativeSupported] = useState(false);
+  const [support, setSupport] = useState({ blur: false, clear: false });
 
   useEffect(() => {
     void ipc
       .windowBackdrop()
-      .then((b) => setNativeSupported(b.supported))
+      .then((b) => setSupport({ blur: b.blur, clear: b.clear }))
       .catch(() => undefined);
   }, []);
+
+  const choices: BackdropChoice[] = [
+    ...(support.blur ? (["blur"] as const) : (["painted"] as const)),
+    ...(support.clear ? (["clear"] as const) : []),
+    "image",
+  ];
+  const fallback: BackdropChoice = support.blur ? "blur" : "painted";
+  const current: BackdropChoice =
+    look.useWallpaper && look.wallpaper !== null ? "image" : look.seeThrough && support.clear ? "clear" : fallback;
+
+  const choose = (choice: BackdropChoice) => {
+    if (choice === "image") void update({ useWallpaper: true });
+    else void update({ useWallpaper: false, seeThrough: choice === "clear" });
+  };
 
   const update = async (change: Partial<AppearanceSettings>) => {
     const ok = await patch((s) => ({ ...s, appearance: { ...s.appearance, ...change } }));
@@ -65,15 +79,17 @@ export function AppearanceCard({ settings }: AppearanceCardProps) {
             <div className="flex flex-col gap-1">
               <span className="text-sm font-medium">{t("settings.backdrop")}</span>
               <span className="text-xs text-muted-foreground">
-                {nativeSupported ? t("settings.backdropDescription") : t("settings.backdropDescriptionPainted")}
+                {support.blur || support.clear
+                  ? t("settings.backdropDescription")
+                  : t("settings.backdropDescriptionPainted")}
               </span>
             </div>
             <BackdropPicker
-              useImage={look.useWallpaper && look.wallpaper !== null}
+              value={current}
+              choices={choices}
               imageUrl={look.wallpaper ? assetUrl(look.wallpaper) : null}
-              onChange={(useWallpaper) => void update({ useWallpaper })}
+              onChange={choose}
               onPickImage={() => void pickImage()}
-              windowLabel={nativeSupported ? t("settings.backdropWindow") : t("settings.backdropPainted")}
             />
           </div>
         )}

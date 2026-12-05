@@ -12,4 +12,8 @@ useWallpaper: boolean,
 /**
  * The user's image, copied into `<data_dir>/wallpapers/` (`import_wallpaper`).
  */
-wallpaper: string | null, };
+wallpaper: string | null, 
+/**
+ * Glass theme without image (Windows): see the windows behind sharp, without Windows' blur (Acrylic).
+ */
+seeThrough: boolean, };

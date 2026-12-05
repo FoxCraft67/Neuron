@@ -56,6 +56,21 @@ pub struct AppearanceSettings {
     pub use_wallpaper: bool,
     /// The user's image, copied into `<data_dir>/wallpapers/` (`import_wallpaper`).
     pub wallpaper: Option<String>,
+    /// Glass theme without image (Windows): see the windows behind sharp, without Windows' blur (Acrylic).
+    pub see_through: bool,
+}
+
+/// What the main window shows behind a transparent page (glass theme).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum WindowBackdropMode {
+    /// Opaque window: the page paints its own background.
+    None,
+    /// What is behind the window, blurred by Windows 11 (Acrylic).
+    Blur,
+    /// What is behind the window, as is.
+    Clear,
 }
 
 impl AppearanceSettings {

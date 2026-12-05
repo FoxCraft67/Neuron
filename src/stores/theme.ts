@@ -2,17 +2,18 @@
  * Interface theme: `data-theme` on <html> (styles at the end of `styles/index.css`), same layout for every theme.
  *
  * « Verre liquide »: clear glass panes over
- * - what is behind the window, blurred by Windows 11 (`data-backdrop="native"`, Acrylic set by `desktop.rs`);
+ * - what is behind the window, blurred by Windows 11 (`data-backdrop="blur"`, Acrylic set by `desktop.rs`) or as is
+ *   (`data-backdrop="clear"`, see-through window);
  * - or the user's image (`data-wallpaper`, `--glass-wallpaper`), which the panes refract (SVG filter `#neuron-liquid`
  *   in `backdrop-filter`, Chromium: WebView2 / Android);
  * - otherwise (Windows 10, Linux, phone) painted color lights.
  *
- * Desktop: the settings (`appearance`) are the source of truth; `windowBackdrop()` says whether the native backdrop is
- * on. Phone: stored on the device (localStorage). The last look is cached so the next start paints it at once.
+ * Desktop: the settings (`appearance`) are the source of truth; `windowBackdrop()` says what the window shows. Phone: stored on the device (localStorage). The last look is cached so the next start paints it at once.
  */
 import { create } from "zustand";
 import type { AppearanceSettings } from "@/bindings/AppearanceSettings";
 import type { Theme } from "@/bindings/Theme";
+import type { WindowBackdropMode } from "@/bindings/WindowBackdropMode";
 import { assetUrl, ipc } from "@/lib/ipc";
 
 const LOOK_KEY = "neuron.look";
@@ -24,11 +25,11 @@ export interface Look {
   theme: Theme;
   /** Path of the user's image, shown instead of the window's backdrop. */
   wallpaper: string | null;
-  /** The window shows what is behind it, blurred by Windows, behind a transparent page. */
-  nativeBackdrop: boolean;
+  /** What the window shows behind a transparent page (`none`: the page paints its background). */
+  backdrop: WindowBackdropMode;
 }
 
-const DEFAULT_LOOK: Look = { theme: "default", wallpaper: null, nativeBackdrop: false };
+const DEFAULT_LOOK: Look = { theme: "default", wallpaper: null, backdrop: "none" };
 
 function isTheme(value: unknown): value is Theme {
   return value === "default" || value === "glass";
@@ -42,7 +43,7 @@ function cachedLook(): Look {
     return {
       theme: isTheme(r.theme) ? r.theme : DEFAULT_LOOK.theme,
       wallpaper: typeof r.wallpaper === "string" ? r.wallpaper : null,
-      nativeBackdrop: r.nativeBackdrop === true,
+      backdrop: r.backdrop === "blur" || r.backdrop === "clear" ? r.backdrop : "none",
     };
   } catch {
     return DEFAULT_LOOK;
@@ -79,7 +80,7 @@ export function applyLook(look: Look): void {
   const root = document.documentElement;
   root.dataset.theme = look.theme;
   const glass = look.theme === "glass";
-  if (glass && look.nativeBackdrop) root.dataset.backdrop = "native";
+  if (glass && look.backdrop !== "none") root.dataset.backdrop = look.backdrop;
   else delete root.dataset.backdrop;
   if (glass && look.wallpaper) {
     root.dataset.wallpaper = "image";
@@ -104,13 +105,18 @@ export function applyCachedLook(): void {
 
 /** Phone: change the theme (kept on the device). */
 export function setLocalTheme(theme: Theme): void {
-  applyLook({ theme, wallpaper: null, nativeBackdrop: false });
+  applyLook({ theme, wallpaper: null, backdrop: "none" });
 }
 
-/** Desktop main window: the look of the settings, once the backend has applied (or not) the native backdrop. */
+/** Desktop main window: the look of the settings, once the backend has applied the window's backdrop. */
 export async function syncDesktopLook(appearance: AppearanceSettings): Promise<void> {
   const image = appearance.useWallpaper ? appearance.wallpaper : null;
-  const native =
-    appearance.theme === "glass" && !image ? await ipc.windowBackdrop().then((b) => b.active).catch(() => false) : false;
-  applyLook({ theme: appearance.theme, wallpaper: image, nativeBackdrop: native });
+  const backdrop: WindowBackdropMode =
+    appearance.theme === "glass" && !image
+      ? await ipc
+          .windowBackdrop()
+          .then((b) => b.mode)
+          .catch((): WindowBackdropMode => "none")
+      : "none";
+  applyLook({ theme: appearance.theme, wallpaper: image, backdrop });
 }

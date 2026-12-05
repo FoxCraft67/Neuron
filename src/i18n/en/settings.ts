@@ -38,9 +38,11 @@ const settings: Translation<typeof fr> = {
   themeDefault: "Default",
   themeGlass: "Liquid glass",
   backdrop: "Backdrop",
-  backdropDescription: "What is behind the window, blurred by Windows, or your own image, bent by the glass.",
+  backdropDescription:
+    "What is behind the window (blurred by Windows or as is), or your own image, bent by the glass. Windows drops its blur while the window is inactive.",
   backdropDescriptionPainted: "Color lights painted by Neuron, or your own image, bent by the glass.",
-  backdropWindow: "Behind the window",
+  backdropWindow: "Windows blur",
+  backdropClear: "See-through",
   backdropPainted: "Color lights",
   wallpaperCustom: "Your image",
   wallpaperPick: "Choose an image…",

@@ -276,8 +276,8 @@ html.quick-window body {
 
 /* ---- Theme « Verre liquide » (data-theme="glass", src/stores/theme.ts) -----------------------------------------
    Same layout. Clear glass panes (barely tinted, thin bright rim, light top edge) over:
-   - what is behind the window, blurred by Windows 11 (data-backdrop="native", Acrylic set by desktop.rs, page
-     transparent);
+   - what is behind the window, blurred by Windows 11 (data-backdrop="blur", Acrylic set by desktop.rs) or as is
+     (data-backdrop="clear", see-through window) — page transparent;
    - or the user's image (data-wallpaper, `--glass-wallpaper`), which the panes refract;
    - otherwise painted color lights (Windows 10, Linux, phone).
    Refraction = `#neuron-liquid` (SVG filter in `backdrop-filter`, Chromium only: the plain blur stays as the
@@ -318,12 +318,26 @@ html[data-theme="glass"][data-wallpaper] body {
     var(--glass-wallpaper, none) center / cover no-repeat fixed,
     oklch(0.12 0.02 270);
 }
-/* Windows 11: the window itself shows what is behind it, blurred; the page only tints it a little. */
-html[data-theme="glass"][data-backdrop="native"] {
+/* Windows: the window itself shows what is behind it (blurred by Windows 11, or as is); the page only tints it. */
+html[data-theme="glass"][data-backdrop] {
   background: transparent;
 }
-html[data-theme="glass"][data-backdrop="native"] body {
+html[data-theme="glass"][data-backdrop="blur"] body {
   background: oklch(0.12 0.015 270 / 22%);
+}
+/* See-through: nothing blurs the windows behind, so a darker veil and denser panes keep the text readable. */
+html[data-theme="glass"][data-backdrop="clear"] {
+  --background: oklch(0.14 0.012 270 / 50%);
+  --card: oklch(0.16 0.012 270 / 32%);
+  --popover: oklch(0.17 0.012 270 / 86%);
+  --sidebar: oklch(0.13 0.012 270 / 38%);
+}
+html[data-theme="glass"][data-backdrop="clear"] body {
+  background: oklch(0.1 0.012 270 / 16%);
+}
+/* Text over see-through glass: a soft shadow keeps it readable on any window behind. */
+html[data-theme="glass"][data-backdrop="clear"] body {
+  text-shadow: 0 1px 2px oklch(0 0 0 / 55%);
 }
 /* Layout surfaces let the backdrop through (the sidebar is a glass pane of its own). */
 html[data-theme="glass"] [data-slot="sidebar-inset"],
@@ -457,8 +471,15 @@ html.platform-linux[data-theme="glass"] * {
     inset 0 1px 0 0 oklch(1 0 0 / 40%),
     0 0 0 1px oklch(1 0 0 / 28%);
 }
-/* BackdropPicker: « behind the window » tile, a frosted blur of colors. */
-.backdrop-preview-window {
+/* BackdropPicker tiles: a frosted blur of colors, and see-through (sharp shapes behind a light veil). */
+.backdrop-preview-clear {
+  background:
+    linear-gradient(oklch(0.1 0.012 270 / 40%), oklch(0.1 0.012 270 / 40%)),
+    linear-gradient(135deg, transparent 0 30%, oklch(0.65 0.12 250 / 70%) 30% 52%, transparent 52%),
+    linear-gradient(45deg, oklch(0.62 0.14 320 / 60%) 0 22%, transparent 22%),
+    oklch(0.3 0.02 270);
+}
+.backdrop-preview-blur {
   background:
     radial-gradient(circle at 20% 30%, oklch(0.6 0.12 250 / 45%), transparent 55%),
     radial-gradient(circle at 80% 70%, oklch(0.6 0.1 320 / 35%), transparent 55%),

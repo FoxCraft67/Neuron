@@ -46,22 +46,25 @@ pub async fn update_app_settings(
     Err(AppError::Invalid(problems.join(" · ")))
 }
 
-/// Native backdrop of the main window (glass theme on Windows 11), applied with the settings.
+/// What the main window can show behind the page (glass theme), and shows now — applied with the settings.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct WindowBackdrop {
-    /// This system can show the blurred desktop behind Neuron (Windows 11 22H2+).
-    pub supported: bool,
-    /// It is shown now: the page keeps its background transparent.
-    pub active: bool,
+    /// Windows' blur of what is behind (Windows 11 22H2+).
+    pub blur: bool,
+    /// See-through window (Windows).
+    pub clear: bool,
+    /// Shown now: anything but `none` = the page keeps its background transparent.
+    pub mode: app_settings::WindowBackdropMode,
 }
 
 #[tauri::command]
 pub async fn window_backdrop(app: AppHandle) -> AppResult<WindowBackdrop> {
     Ok(WindowBackdrop {
-        supported: crate::desktop::system_backdrop_supported(),
-        active: crate::desktop::native_backdrop(&app),
+        blur: crate::desktop::system_backdrop_supported(),
+        clear: crate::desktop::see_through_supported(),
+        mode: crate::desktop::backdrop_mode(&app),
     })
 }
 
