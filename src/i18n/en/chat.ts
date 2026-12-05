@@ -255,10 +255,13 @@ const chat: Translation<typeof fr> = {
   refresh: "Refresh",
   // SlashMenu
   commandsFor: "Commands · {provider}",
+  subcommandsFor: "/{command} · {provider}",
   slashNavigate: "navigate",
   slashInsert: "insert",
   slashClose: "close",
   slashCommands: "Slash commands",
+  slashKindManage: "manage",
+  slashKindSkill: "skill",
   noCommandsFor: "No commands available for {provider}",
   noMatchingCommand: "No matching command",
 

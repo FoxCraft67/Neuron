@@ -1,12 +1,14 @@
 //! Slash commands of each provider, for the « / » menu of the message box.
 //!
-//! - Claude Code: `initialize` control request → `commands` (built-ins, skills, plugins) with descriptions. Sent
-//!   as-is in the prompt (`/compact`, `/context`, `/<skill>`…), Claude expands them itself.
-//! - Antigravity: `agy acp` → `available_commands_update` (built-ins + skills). Sent as-is: agy expands slash
-//!   commands in print mode. Plus `/quota`, `/usage`, `/credits`, run by Neuron (`antigravity::quota`).
-//! - Codex: `codex exec` has no slash commands. Neuron offers `/review` (→ `codex exec review`) and the Codex
-//!   skills (`~/.codex/skills`, `~/.agents/skills`, `<cwd>/.agents/skills`, `<cwd>/.codex/skills`), rewritten into
-//!   an explicit instruction pointing at the skill file.
+//! - Claude Code: `initialize` control request → `commands` (built-ins, skills, plugins) with descriptions, merged
+//!   with Neuron's local commands (`/skills`, `/plugin`, `/doctor`, `/hooks`, `/agents`, `/status`, `/cost`, `/help`).
+//! - Antigravity: `agy acp` → `available_commands_update` (built-ins + skills), merged with Neuron's local commands
+//!   (`/quota`, `/usage`, `/credits`, `/skills`, `/plugin`, `/mcp`, `/agents`, `/models`, `/changelog`, `/status`,
+//!   `/cost`, `/help`).
+//! - Codex: `codex exec` has no native slash commands. Neuron offers `/review` (→ `codex exec review`), local
+//!   management commands (`/skills`, `/plugin`, `/mcp`, `/doctor`, `/features`, `/usage`, `/status`, `/cost`, `/help`),
+//!   Codex skills (`~/.codex/skills`, `~/.agents/skills`, `<cwd>/.agents/skills`, `<cwd>/.codex/skills`), and custom
+//!   prompts (`~/.codex/prompts/*.md`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,22 +16,51 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use ts_rs::TS;
 
 use crate::agents::events::AgentKind;
+use crate::agents::local_commands;
 use crate::agents::process::command;
 
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SlashCommandKind {
+    /// Built-in or Neuron command (`/compact`, `/status`, `/help`, `/review`…).
+    #[default]
+    Command,
+    /// Management / inspection command (`/skills`, `/plugin`, `/mcp`, `/doctor`, `/hooks`, `/features`…).
+    Manage,
+    /// Skill or custom prompt (`/dataviz`, `/roblox-skills:roblox-luau`…).
+    Skill,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SlashSubcommand {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SlashCommand {
     /// Without the leading slash.
     pub name: String,
     pub description: String,
+    #[serde(default)]
     pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub kind: SlashCommandKind,
+    #[serde(default)]
+    pub subcommands: Vec<SlashSubcommand>,
 }
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(25);
@@ -44,7 +75,20 @@ fn first_line(s: &str, max: usize) -> String {
     if flat.chars().count() > max { format!("{}…", flat.chars().take(max - 1).collect::<String>()) } else { flat }
 }
 
-/// Commands for an agent in a working directory (cached 15 min). Empty when the CLI can't tell.
+/// Drops cached slash command lists (e.g. after installing/toggling a plugin or reloading skills).
+pub fn invalidate(agent: Option<AgentKind>, cwd: Option<&Path>) {
+    let Ok(mut guard) = CACHE.lock() else { return };
+    let Some(map) = guard.as_mut() else { return };
+    let target_cwd = cwd.map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string());
+    map.retain(|(a, dir), _| {
+        let agent_match = agent.is_none_or(|want| want == *a);
+        let cwd_match = target_cwd.as_deref().is_none_or(|want| want == dir);
+        !(agent_match && cwd_match)
+    });
+}
+
+/// Commands for an agent in a working directory (cached 15 min). Local Neuron commands are always included even when
+/// the CLI probe times out or is unavailable.
 pub async fn list(agent: AgentKind, cwd: &Path) -> Vec<SlashCommand> {
     let canon = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let key = (agent, canon.display().to_string());
@@ -55,37 +99,51 @@ pub async fn list(agent: AgentKind, cwd: &Path) -> Vec<SlashCommand> {
             }
         }
     }
-    let result = match agent {
+    let probed = match agent {
         AgentKind::ClaudeCode => tokio::time::timeout(LIST_TIMEOUT, claude(cwd)).await.ok().flatten(),
-        AgentKind::Antigravity => {
-            tokio::time::timeout(LIST_TIMEOUT, antigravity(cwd)).await.ok().flatten().map(|mut list| {
-                // Answered by the CLI itself (not listed by ACP): Neuron runs them with `agy --print`.
-                list.extend(crate::agents::antigravity::quota::LOCAL_COMMANDS.iter().map(|(name, fr, en)| {
-                    SlashCommand {
-                        name: (*name).into(),
-                        description: crate::i18n::pick(fr, en).into(),
-                        argument_hint: None,
-                    }
-                }));
-                list
-            })
-        }
+        AgentKind::Antigravity => tokio::time::timeout(LIST_TIMEOUT, antigravity(cwd)).await.ok().flatten(),
         AgentKind::Codex => Some(codex(cwd)),
         AgentKind::Generic => Some(Vec::new()),
     };
-    let Some(mut list) = result else {
-        tracing::warn!(?agent, "slash commands unavailable");
-        return Vec::new();
-    };
-    list.sort_by(|a, b| a.name.cmp(&b.name));
-    list.dedup_by(|a, b| a.name == b.name);
-    if let Ok(mut guard) = CACHE.lock() {
-        guard.get_or_insert_with(HashMap::new).insert(key, (Instant::now(), list.clone()));
+    let cli_ok = probed.is_some();
+    if !cli_ok {
+        tracing::warn!(?agent, "slash commands probe unavailable; falling back to local commands");
+    }
+
+    // Local commands come first so Neuron overrides (e.g. `/agents`, `/skills`, `/plugin`) win deduplication.
+    let mut by_name: HashMap<String, SlashCommand> = HashMap::new();
+    for c in probed.unwrap_or_default() {
+        by_name.entry(c.name.clone()).or_insert(c);
+    }
+    for c in local_commands::menu_commands(agent) {
+        by_name.insert(c.name.clone(), c);
+    }
+
+    let mut list: Vec<SlashCommand> = by_name.into_values().collect();
+    list.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+
+    // Only cache when the CLI probe succeeded so transient CLI errors retry on the next `/` press.
+    if cli_ok {
+        if let Ok(mut guard) = CACHE.lock() {
+            guard.get_or_insert_with(HashMap::new).insert(key, (Instant::now(), list.clone()));
+        }
     }
     list
 }
 
 // ---- Claude Code ------------------------------------------------------------------------------------
+
+fn classify_claude(name: &str) -> SlashCommandKind {
+    match name {
+        "skills" | "plugin" | "plugins" | "mcp" | "doctor" | "hooks" | "agents" | "list-agents" | "reload-plugins"
+        | "reload-skills" | "skill-doctor" | "config" | "import" | "auto-mode-setup" => SlashCommandKind::Manage,
+        "advisor" | "autocompact" | "clear" | "color" | "compact" | "context" | "cost" | "effort" | "extra-usage"
+        | "fast" | "focus" | "goal" | "heapdump" | "help" | "init" | "insights" | "loop" | "model" | "output-style"
+        | "recap" | "rename" | "schedule" | "security-review" | "status" | "ultrareview" | "usage"
+        | "usage-credits" => SlashCommandKind::Command,
+        _ => SlashCommandKind::Skill,
+    }
+}
 
 async fn claude(cwd: &Path) -> Option<Vec<SlashCommand>> {
     let binary = std::env::var("NEURON_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
@@ -120,10 +178,11 @@ fn parse_claude(cmds: &[Value]) -> Vec<SlashCommand> {
     cmds.iter()
         .filter_map(|c| {
             let name = c.get("name")?.as_str()?.trim_start_matches('/').to_string();
-            // Internal entries (`__remote-workflow`) are not meant for users.
-            if name.starts_with("__") {
+            // Internal entries (`__remote-workflow`, `workflow-launch-exec`) are not meant for users.
+            if name.starts_with("__") || name == "workflow-launch-exec" {
                 return None;
             }
+            let kind = classify_claude(&name);
             Some(SlashCommand {
                 name,
                 description: first_line(c.get("description").and_then(Value::as_str).unwrap_or(""), 160),
@@ -132,12 +191,25 @@ fn parse_claude(cmds: &[Value]) -> Vec<SlashCommand> {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
+                kind,
+                subcommands: Vec::new(),
             })
         })
         .collect()
 }
 
 // ---- Antigravity (ACP) ------------------------------------------------------------------------------
+
+fn classify_acp(name: &str) -> SlashCommandKind {
+    match name {
+        "goal" | "compact" | "schedule" | "browser" | "plan" | "grill-me" | "teamwork" | "learn" | "boost"
+        | "swarm" | "quota" | "usage" | "credits" | "status" | "cost" | "help" | "models" | "changelog" => {
+            SlashCommandKind::Command
+        }
+        "skills" | "plugin" | "plugins" | "mcp" | "agents" => SlashCommandKind::Manage,
+        _ => SlashCommandKind::Skill,
+    }
+}
 
 async fn antigravity(cwd: &Path) -> Option<Vec<SlashCommand>> {
     let binary = std::env::var("NEURON_AGY_BIN").unwrap_or_else(|_| "agy".into());
@@ -182,10 +254,14 @@ async fn antigravity(cwd: &Path) -> Option<Vec<SlashCommand>> {
 fn parse_acp(cmds: &[Value]) -> Vec<SlashCommand> {
     cmds.iter()
         .filter_map(|c| {
+            let name = c.get("name")?.as_str()?.trim_start_matches('/').to_string();
+            let kind = classify_acp(&name);
             Some(SlashCommand {
-                name: c.get("name")?.as_str()?.trim_start_matches('/').to_string(),
+                name,
                 description: first_line(c.get("description").and_then(Value::as_str).unwrap_or(""), 160),
                 argument_hint: c.pointer("/input/hint").and_then(Value::as_str).map(str::to_string),
+                kind,
+                subcommands: Vec::new(),
             })
         })
         .collect()
@@ -193,7 +269,7 @@ fn parse_acp(cmds: &[Value]) -> Vec<SlashCommand> {
 
 // ---- Codex --------------------------------------------------------------------------------------
 
-/// A Codex skill folder (`<dir>/<skill>/SKILL.md`).
+/// A Codex skill folder (`<dir>/<skill>/SKILL.md`) or custom prompt (`~/.codex/prompts/<name>.md`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skill {
     pub name: String,
@@ -240,6 +316,19 @@ pub fn front_matter(text: &str) -> HashMap<String, String> {
     out
 }
 
+/// Strips optional YAML front matter (`---\n...\n---`) from a markdown prompt file.
+fn strip_front_matter(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+        return text;
+    };
+    for marker in ["\n---\n", "\n---\r\n", "\r\n---\r\n", "\r\n---\n"] {
+        if let Some(pos) = rest.find(marker) {
+            return rest[pos + marker.len()..].trim();
+        }
+    }
+    text
+}
+
 pub fn codex_skills(cwd: &Path) -> Vec<Skill> {
     let mut dirs = vec![cwd.join(".agents").join("skills"), cwd.join(".codex").join("skills")];
     if let Some(h) = home() {
@@ -263,6 +352,45 @@ pub fn codex_skills(cwd: &Path) -> Vec<Skill> {
     out
 }
 
+/// Custom Codex slash prompts in `~/.codex/prompts/*.md` (and `<cwd>/.codex/prompts/*.md`).
+pub fn codex_prompts(cwd: &Path) -> Vec<Skill> {
+    let mut dirs = vec![cwd.join(".codex").join("prompts")];
+    if let Some(h) = home() {
+        dirs.push(h.join(".codex").join("prompts"));
+    }
+    let mut out: Vec<Skill> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let file = entry.path();
+            if file.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let fm = front_matter(&text);
+            let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if stem.is_empty() {
+                continue;
+            }
+            let name = fm.get("name").cloned().unwrap_or(stem);
+            if out.iter().any(|p| p.name == name) {
+                continue;
+            }
+            let description = fm.get("description").cloned().unwrap_or_else(|| {
+                strip_front_matter(&text)
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_string()
+            });
+            out.push(Skill { name, description, file });
+        }
+    }
+    out
+}
+
 fn codex(cwd: &Path) -> Vec<SlashCommand> {
     let mut list = vec![SlashCommand {
         name: "review".into(),
@@ -272,11 +400,22 @@ fn codex(cwd: &Path) -> Vec<SlashCommand> {
         )
         .into(),
         argument_hint: Some("[instructions]".into()),
+        kind: SlashCommandKind::Command,
+        subcommands: Vec::new(),
     }];
     list.extend(codex_skills(cwd).into_iter().map(|s| SlashCommand {
         description: first_line(&s.description, 160),
         name: s.name,
         argument_hint: None,
+        kind: SlashCommandKind::Skill,
+        subcommands: Vec::new(),
+    }));
+    list.extend(codex_prompts(cwd).into_iter().map(|p| SlashCommand {
+        description: first_line(&p.description, 160),
+        name: p.name,
+        argument_hint: None,
+        kind: SlashCommandKind::Skill,
+        subcommands: Vec::new(),
     }));
     list
 }
@@ -286,7 +425,7 @@ fn codex(cwd: &Path) -> Vec<SlashCommand> {
 pub enum CodexSlash {
     /// `/review [instructions]` → `codex exec review`.
     Review(Option<String>),
-    /// `/<skill> args` → explicit instruction to apply the skill.
+    /// `/<skill|prompt> args` → explicit instruction or expanded custom prompt.
     Prompt(String),
 }
 
@@ -296,17 +435,29 @@ pub fn codex_rewrite(cwd: &Path, text: &str) -> Option<CodexSlash> {
     if name == "review" {
         return Some(CodexSlash::Review((!args.is_empty()).then(|| args.to_string())));
     }
-    let skill = codex_skills(cwd).into_iter().find(|s| s.name == name)?;
-    let task = if args.is_empty() {
-        crate::i18n::pick("la tâche en cours", "the current task").to_string()
+    if let Some(skill) = codex_skills(cwd).into_iter().find(|s| s.name == name) {
+        let task = if args.is_empty() {
+            crate::i18n::pick("la tâche en cours", "the current task").to_string()
+        } else {
+            args.to_string()
+        };
+        let file = skill.file.display();
+        return Some(CodexSlash::Prompt(crate::tr!(
+            "${name} — Applique le skill « {name} » (instructions : {file}) pour : {task}",
+            "${name} — Apply the « {name} » skill (instructions: {file}) to: {task}"
+        )));
+    }
+    let prompt = codex_prompts(cwd).into_iter().find(|p| p.name == name)?;
+    let raw = std::fs::read_to_string(&prompt.file).ok()?;
+    let body = strip_front_matter(&raw);
+    let expanded = if body.contains("$ARGUMENTS") {
+        body.replace("$ARGUMENTS", args)
+    } else if args.is_empty() {
+        body.to_string()
     } else {
-        args.to_string()
+        format!("{body}\n\n{args}")
     };
-    let file = skill.file.display();
-    Some(CodexSlash::Prompt(crate::tr!(
-        "${name} — Applique le skill « {name} » (instructions : {file}) pour : {task}",
-        "${name} — Apply the « {name} » skill (instructions: {file}) to: {task}"
-    )))
+    Some(CodexSlash::Prompt(expanded))
 }
 
 #[cfg(test)]
@@ -325,28 +476,47 @@ mod tests {
     }
 
     #[test]
-    fn claude_and_acp_lists() {
+    fn claude_and_acp_lists_and_kinds() {
         let c: Vec<Value> = serde_json::from_str(
             r#"[{"name":"compact","description":"Clear history\n but keep a summary","argumentHint":"<instructions>"},
+                {"name":"mcp","description":"Manage MCP servers"},
+                {"name":"roblox-skills:roblox-luau","description":"Luau skill"},
                 {"name":"__remote-workflow","description":"internal"}]"#,
         )
         .unwrap();
         let list = parse_claude(&c);
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].description, "Clear history but keep a summary");
         assert_eq!(list[0].argument_hint.as_deref(), Some("<instructions>"));
-        let a: Vec<Value> =
-            serde_json::from_str(r#"[{"name":"goal","description":"Run until done","input":{"hint":"objectif"}}]"#)
-                .unwrap();
-        assert_eq!(parse_acp(&a)[0].argument_hint.as_deref(), Some("objectif"));
+        assert_eq!(list[0].kind, SlashCommandKind::Command);
+        assert_eq!(list[1].kind, SlashCommandKind::Manage);
+        assert_eq!(list[2].kind, SlashCommandKind::Skill);
+
+        let a: Vec<Value> = serde_json::from_str(
+            r#"[{"name":"goal","description":"Run until done","input":{"hint":"objectif"}},
+                {"name":"run-workflow","description":"Workflow skill"}]"#,
+        )
+        .unwrap();
+        let acp = parse_acp(&a);
+        assert_eq!(acp[0].argument_hint.as_deref(), Some("objectif"));
+        assert_eq!(acp[0].kind, SlashCommandKind::Command);
+        assert_eq!(acp[1].kind, SlashCommandKind::Skill);
     }
 
     #[test]
-    fn codex_review_and_skills() {
+    fn codex_review_skills_and_prompts() {
         let cwd = std::env::temp_dir().join(format!("neuron-slash-{}", uuid::Uuid::new_v4().simple()));
         let skill = cwd.join(".agents").join("skills").join("lint-fix");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: lint-fix\ndescription: Fix lint errors\n---\n").unwrap();
+
+        let prompts = cwd.join(".codex").join("prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+        std::fs::write(
+            prompts.join("explain.md"),
+            "---\ndescription: Explain a symbol\n---\nExplain in detail: $ARGUMENTS",
+        )
+        .unwrap();
 
         assert_eq!(codex_rewrite(&cwd, "/review"), Some(CodexSlash::Review(None)));
         assert_eq!(codex_rewrite(&cwd, "/review  focus perf"), Some(CodexSlash::Review(Some("focus perf".into()))));
@@ -356,9 +526,22 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        assert_eq!(
+            codex_rewrite(&cwd, "/explain AppState"),
+            Some(CodexSlash::Prompt("Explain in detail: AppState".into()))
+        );
         assert_eq!(codex_rewrite(&cwd, "/unknown x"), None);
         assert_eq!(codex_rewrite(&cwd, "pas une commande"), None);
         assert!(codex(&cwd).iter().any(|c| c.name == "lint-fix"));
+        assert!(codex(&cwd).iter().any(|c| c.name == "explain"));
         let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn deserializes_legacy_slash_command() {
+        let legacy = r#"{"name":"compact","description":"Summarize","argumentHint":null}"#;
+        let cmd: SlashCommand = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cmd.kind, SlashCommandKind::Command);
+        assert!(cmd.subcommands.is_empty());
     }
 }

@@ -260,10 +260,13 @@ const chat = {
   refresh: "Actualiser",
   // SlashMenu
   commandsFor: "Commandes · {provider}",
+  subcommandsFor: "/{command} · {provider}",
   slashNavigate: "naviguer",
   slashInsert: "insérer",
   slashClose: "fermer",
   slashCommands: "Commandes slash",
+  slashKindManage: "gestion",
+  slashKindSkill: "skill",
   noCommandsFor: "Aucune commande disponible pour {provider}",
   noMatchingCommand: "Aucune commande ne correspond",
 

@@ -100,32 +100,26 @@ impl Default for AgentRegistry {
 }
 
 /// Run an Antigravity local command (`/quota`…) for a chat: its output becomes a command card.
-async fn run_agy_command(
+/// Runs a local Neuron slash command (`/skills`, `/plugin`, `/doctor`, `/quota`, `/status`, `/cost`…) outside the
+/// model session and persists its output as a `command` card (or an `error` card on failure).
+async fn run_local_command(
     events: Arc<dyn EventSink>,
     db: Db,
     rt: ThreadRuntime,
-    name: &'static str,
+    cmd: crate::agents::local_commands::LocalCommand,
     track_status: bool,
 ) {
-    use crate::agents::antigravity::quota;
-    let cwd = rt.cwd.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
     let id = rt.id.clone();
-    let (outcome, windows) = match quota::run(name, &cwd).await {
-        Ok(result) => {
-            let windows = if name == "credits" { Vec::new() } else { quota::windows(&result) };
-            (Ok(quota::render(name, &result, now_ms())), windows)
-        }
-        Err(err) => (Err(err.to_string()), Vec::new()),
-    };
-    quota::store(&db, events.as_ref(), windows).await;
+    let name = cmd.name.clone();
+    let outcome = crate::agents::local_commands::run(&db, &events, &rt, &cmd).await.map_err(|e| e.to_string());
     let status = if outcome.is_ok() { ThreadStatus::Done } else { ThreadStatus::Error };
     let item_id = uuid::Uuid::new_v4().to_string();
     let saved = {
-        let (tid, mid, outcome) = (id.clone(), item_id.clone(), outcome.clone());
+        let (tid, mid, n, outcome) = (id.clone(), item_id.clone(), name.clone(), outcome.clone());
         db.call(move |c| {
             let now = now_ms();
             match &outcome {
-                Ok(text) => chat::insert_message(c, &mid, &tid, "command", text, Some(&json!({ "name": name })), now)?,
+                Ok(text) => chat::insert_message(c, &mid, &tid, "command", text, Some(&json!({ "name": n })), now)?,
                 Err(message) => {
                     let meta = access::error_meta(access::classify_error(message));
                     chat::insert_message(c, &mid, &tid, "error", message, meta.as_ref(), now)?
@@ -139,12 +133,10 @@ async fn run_agy_command(
         .await
     };
     if let Err(err) = saved {
-        tracing::warn!(thread = %id, %err, "agy command not saved");
+        tracing::warn!(thread = %id, command = %name, %err, "local command not saved");
     }
     match outcome {
-        Ok(text) => {
-            emit(events.as_ref(), &id, AgentEvent::CommandOutput { message_id: item_id, name: name.to_string(), text })
-        }
+        Ok(text) => emit(events.as_ref(), &id, AgentEvent::CommandOutput { message_id: item_id, name, text }),
         Err(message) => {
             let issue = access::classify_error(&message);
             emit(events.as_ref(), &id, AgentEvent::ThreadError { message, fatal: false, issue })
@@ -157,6 +149,23 @@ async fn run_agy_command(
 
 pub(crate) fn emit_event(events: &dyn EventSink, thread_id: &str, event: AgentEvent) {
     emit(events, thread_id, event);
+}
+
+/// CLI error when a resumed conversation/session id no longer exists on disk (Antigravity, Claude Code, Codex).
+fn is_missing_session_error(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    if lower.contains("no conversation found with session id") || lower.contains("no rollout found") {
+        return true;
+    }
+    lower.contains("not found")
+        && (lower.contains("conversation") || lower.contains("session") || lower.contains("thread"))
+}
+
+fn stale_session_reset_message() -> String {
+    crate::tr!(
+        "L'ancienne session de l'agent est introuvable (expirée ou supprimée) et a été réinitialisée. Clique sur « Renvoyer » pour continuer ce chat sur une nouvelle session.",
+        "The agent's previous session could not be found (expired or deleted) and was reset. Click “Resend” to continue this chat on a fresh session."
+    )
 }
 
 /// A sub-agent event for an agent CLI started by the chat's agent (fields not given: unknown / unchanged).
@@ -430,10 +439,14 @@ impl AgentRegistry {
         }
         .ok_or_else(|| AppError::NotFound(format!("thread {thread_id}")))?;
 
-        // Antigravity /quota, /usage, /credits: answered by a separate `agy --print` (refused in a session).
-        let local = (runtime.agent == AgentKind::Antigravity && attachments.is_empty())
-            .then(|| crate::agents::antigravity::quota::local_command(&text))
+        // Local slash commands handled by Neuron itself (/skills, /plugin, /doctor, /hooks, /quota, /status…).
+        let local = attachments
+            .is_empty()
+            .then(|| crate::agents::local_commands::match_command(runtime.agent, &text))
             .flatten();
+        if local.is_none() && crate::agents::local_commands::native_command_invalidates_slash(&text) {
+            crate::agents::slash::invalidate(Some(runtime.agent), None);
+        }
         // A command typed while the agent works must not touch the turn's status.
         let busy = self.lock().get(thread_id).is_some_and(|s| s.busy);
         let track_status = local.is_none() || !busy;
@@ -481,12 +494,12 @@ impl AgentRegistry {
             thread_id,
             AgentEvent::UserMessage { message_id, text: text.clone(), attachments: attachments.clone(), from: origin },
         );
-        if let Some(name) = local {
+        if let Some(cmd) = local {
             if track_status {
                 emit(sink, thread_id, AgentEvent::ThreadStatusChanged { status: ThreadStatus::Starting, detail: None });
             }
             let (events, db, runtime) = (Arc::clone(&state.events), db.clone(), runtime.clone());
-            tauri::async_runtime::spawn(async move { run_agy_command(events, db, runtime, name, track_status).await });
+            tauri::async_runtime::spawn(async move { run_local_command(events, db, runtime, cmd, track_status).await });
             return Ok(());
         }
         // Agents without a system-prompt option get the Neuron intro + project context in front of the first
@@ -1083,6 +1096,8 @@ impl AgentRegistry {
         let db = &state.db;
         let sink = state.events.as_ref();
         let id = rt.id.clone();
+        let resumed_from = rt.session_ref.clone();
+        let mut session_initialized = false;
         let mut model = rt.model.clone();
         let mut cumulative = {
             let tid = id.clone();
@@ -1149,6 +1164,7 @@ impl AgentRegistry {
             }
             match event {
                 AdapterEvent::SessionInit { session_ref, model: m } => {
+                    session_initialized = true;
                     if model.is_none() {
                         model = m.clone();
                         if ctx_compact_percent.is_none() {
@@ -1685,6 +1701,20 @@ impl AgentRegistry {
                             s.turn_started.take().map(|t| i64::try_from(t.elapsed().as_millis()).unwrap_or(i64::MAX));
                         dangling_subs = s.subagents.finish_all();
                     }
+                    let mut error = error;
+                    let stale_resume = !stopped
+                        && resumed_from.is_some()
+                        && !session_initialized
+                        && error.as_deref().is_some_and(is_missing_session_error);
+                    if stale_resume {
+                        tracing::warn!(thread = %id, session = ?resumed_from, "resumed session not found; clearing session_ref");
+                        if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation) {
+                            s.stale = true;
+                        }
+                        let tid = id.clone();
+                        persist!(move |c| threads::clear_session(c, &tid));
+                        error = Some(stale_session_reset_message());
+                    }
                     // Total time of the request as the user lived it (send → answer, approvals included);
                     // the CLI's own figure when Neuron didn't see the start (resumed process).
                     let duration_ms = wall_ms.or(duration_ms);
@@ -2002,8 +2032,17 @@ impl AgentRegistry {
                         );
                     } else if was_active && !shutdown {
                         let tail = stderr_tail.trim();
-                        let issue = access::classify_error(tail);
-                        let message = if tail.is_empty() {
+                        let stale_resume =
+                            resumed_from.is_some() && !session_initialized && is_missing_session_error(tail);
+                        if stale_resume {
+                            tracing::warn!(thread = %id, session = ?resumed_from, "resumed session not found on exit; clearing session_ref");
+                            let tid = id.clone();
+                            persist!(move |c| threads::clear_session(c, &tid));
+                        }
+                        let issue = if stale_resume { None } else { access::classify_error(tail) };
+                        let message = if stale_resume {
+                            stale_session_reset_message()
+                        } else if tail.is_empty() {
                             let code = code.map_or("?".into(), |c| c.to_string());
                             crate::tr!(
                                 "Le processus de l'agent s'est arrêté (code {code}).",
@@ -2733,5 +2772,15 @@ mod tests {
         assert!(marks_agent_working(&AdapterEvent::Status { status: ThreadStatus::Thinking, detail: None }));
         assert!(!marks_agent_working(&AdapterEvent::Status { status: ThreadStatus::Done, detail: None }));
         assert!(!marks_agent_working(&AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }));
+    }
+
+    #[test]
+    fn detects_missing_session_errors() {
+        assert!(is_missing_session_error(r#"conversation "e259c72d-20c9-47d8-9cfa-8529e971f8bf" not found"#));
+        assert!(is_missing_session_error("No conversation found with session ID: 1234"));
+        assert!(is_missing_session_error("thread abc not found"));
+        assert!(is_missing_session_error("no rollout found for session"));
+        assert!(!is_missing_session_error("working folder not found: /tmp/foo"));
+        assert!(!is_missing_session_error("file not found"));
     }
 }

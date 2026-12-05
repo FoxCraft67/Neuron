@@ -117,8 +117,14 @@ interface ComposerProps {
 const MARKDOWN_KEYS: Partial<Record<string, string>> = { b: "**", i: "*", e: "`" };
 const SHIFT_MARKDOWN_KEYS: Partial<Record<string, string>> = { x: "~~" };
 
-/** Max rows in the « / » menu. */
-const SLASH_LIMIT = 50;
+/** Safety cap on rows in the « / » menu (the list scrolls; 200 covers all built-ins + skills). */
+const SLASH_LIMIT = 200;
+
+const KIND_ORDER: Record<SlashCommand["kind"], number> = {
+  command: 0,
+  manage: 1,
+  skill: 2,
+};
 
 function rankCommands(commands: SlashCommand[], query: string): SlashCommand[] {
   if (!query) return commands.slice(0, SLASH_LIMIT);
@@ -126,7 +132,7 @@ function rankCommands(commands: SlashCommand[], query: string): SlashCommand[] {
   return commands
     .map((c) => ({ c, score: fuzzyScore(q, normalize(c.name)) }))
     .filter((r): r is { c: SlashCommand; score: number } => r.score !== null)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || KIND_ORDER[a.c.kind] - KIND_ORDER[b.c.kind] || a.c.name.localeCompare(b.c.name))
     .slice(0, SLASH_LIMIT)
     .map((r) => r.c);
 }
@@ -173,32 +179,63 @@ export const Composer = memo(function Composer({
     }
   }, [device]);
 
-  // « / » menu: provider commands while the message is a single « /word ».
+  // « / » menu: top-level commands while typing `/word`, and subcommands while typing `/cmd sub` for commands
+  // that advertise subcommands (`/plugin `, `/mcp `, `/features `, `/doctor `).
   const liveAgent = useLive((st) => (threadId ? st.threads[threadId]?.agent : undefined));
   const liveCwd = useLive((st) => (threadId ? (st.threads[threadId]?.cwd ?? null) : null));
   const agent = slashAgent ?? liveAgent;
   const cwd = slashCwd !== undefined ? slashCwd : liveCwd;
-  const slashQuery = /^\/\S*$/.test(value) ? value.slice(1) : null;
-  const [slashDismissedAt, setSlashDismissedAt] = useState<string | null>(null);
-  const [slashIndex, setSlashIndex] = useState(0);
-  const slashOpen = slashQuery !== null && agent !== undefined && agent !== "generic" && slashDismissedAt !== value;
   const slashEntry = useSlash((st) => (agent ? st.entries[slashKey(agent, cwd, device)] : undefined));
   const slashCommands = slashEntry?.commands ?? EMPTY_COMMANDS;
+  const topSlashMatch = /^\/(\S*)$/.exec(value);
+  const subSlashMatch = !topSlashMatch ? /^\/(\S+)\s+(\S*)$/.exec(value) : null;
+  const subSlashCmd = subSlashMatch?.[1] ?? null;
+  const slashParent = useMemo(() => {
+    if (!subSlashCmd) return null;
+    const raw = subSlashCmd.toLowerCase();
+    const canonical = raw === "plugins" ? "plugin" : raw;
+    const cmd = slashCommands.find((c) => c.name.toLowerCase() === canonical);
+    return cmd && cmd.subcommands.length > 0 ? cmd : null;
+  }, [subSlashCmd, slashCommands]);
+  const slashQuery = topSlashMatch ? topSlashMatch[1] : slashParent && subSlashMatch ? subSlashMatch[2] : null;
+  const [slashDismissedAt, setSlashDismissedAt] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const slashOpen = slashQuery !== null && agent !== undefined && slashDismissedAt !== value;
+  const slashSource = useMemo<SlashCommand[]>(() => {
+    if (!slashParent) return slashCommands;
+    return slashParent.subcommands.map((s) => ({
+      name: s.name,
+      description: s.description,
+      argumentHint: s.argumentHint,
+      kind: "command",
+      subcommands: [],
+    }));
+  }, [slashParent, slashCommands]);
   const slashFiltered = useMemo(
-    () => (slashOpen ? rankCommands(slashCommands, slashQuery ?? "") : EMPTY_COMMANDS),
-    [slashOpen, slashCommands, slashQuery],
+    () => (slashOpen ? rankCommands(slashSource, slashQuery ?? "") : EMPTY_COMMANDS),
+    [slashOpen, slashSource, slashQuery],
   );
+  const slashActivePrefix = topSlashMatch !== null || subSlashMatch !== null;
   useEffect(() => {
-    if (slashOpen && agent) useSlash.getState().load(agent, cwd, device);
-  }, [slashOpen, agent, cwd, device]);
-  useEffect(() => setSlashIndex(0), [slashQuery]);
+    if (slashActivePrefix && agent) useSlash.getState().load(agent, cwd, device);
+  }, [slashActivePrefix, agent, cwd, device]);
+  useEffect(() => setSlashIndex(0), [slashQuery, slashParent?.name]);
 
   // Stable: the menu rows are memoized.
-  const pickSlash = useCallback((command: SlashCommand) => {
-    pendingCaretEndRef.current = true;
-    setValue(`/${command.name} `);
-    textareaRef.current?.focus();
-  }, []);
+  const slashParentName = slashParent?.name ?? null;
+  const pickSlash = useCallback(
+    (command: SlashCommand) => {
+      pendingCaretEndRef.current = true;
+      if (slashParentName) {
+        const suffix = command.argumentHint ? " " : "";
+        setValue(`/${slashParentName} ${command.name}${suffix}`);
+      } else {
+        setValue(`/${command.name} `);
+      }
+      textareaRef.current?.focus();
+    },
+    [slashParentName],
+  );
 
   const historyRef = useRef<string[] | null>(null);
   const historyProjectRef = useRef<string | null>(projectId);
@@ -590,8 +627,9 @@ export const Composer = memo(function Composer({
         setSlashIndex((i) => (e.key === "ArrowDown" ? (i + 1) % n : (i - 1 + n) % n));
         return;
       }
-      // Tab completes; Entrée completes too, unless the command is already fully typed (then it sends).
-      if (active && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && value !== `/${active.name}`))) {
+      // Tab completes; Entrée completes too, unless the command (or subcommand) is already fully typed (then it sends).
+      const exactMatch = slashParentName ? value === `/${slashParentName} ${active?.name}` : value === `/${active?.name}`;
+      if (active && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !exactMatch))) {
         e.preventDefault();
         pickSlash(active);
         return;
@@ -662,6 +700,7 @@ export const Composer = memo(function Composer({
                 activeIndex={slashIndex}
                 loading={slashEntry?.loading ?? true}
                 providerLabel={AGENTS[agent].label}
+                parentCommand={slashParentName}
                 onPick={pickSlash}
                 onHover={setSlashIndex}
               />

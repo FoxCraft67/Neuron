@@ -12,6 +12,7 @@ import { useChat } from "@/stores/chat";
 import { useDashboard } from "@/stores/dashboard";
 import { type Attention, attentionFor, useLive } from "@/stores/live";
 import { useSettings } from "@/stores/settings";
+import { useSlash } from "@/stores/slash";
 import { useNav } from "@/stores/nav";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
@@ -29,6 +30,16 @@ function approvalTitle(toolName: string | null | undefined, fallback: string): s
   if (toolName === "ExitPlanMode") return t("shell.notifyPlanReady");
   return fallback;
 }
+
+/** Commands whose output may alter the provider's slash command list (refresh `/` menu cache). */
+const SLASH_INVALIDATING_COMMANDS = new Set([
+  "plugin",
+  "plugins",
+  "mcp",
+  "features",
+  "reload-plugins",
+  "reload-skills",
+]);
 
 /** Last summary written by the agent, per chat (TurnSummary arrives just before the final status). */
 const summaries = new Map<string, TurnSummaryEvent>();
@@ -153,6 +164,12 @@ export function useAgentEventBridge(): void {
         if (envelope.event.kind === "TurnSummary") summaries.set(envelope.threadId, envelope.event);
         if (envelope.event.kind === "ThreadTitleChanged") {
           useNav.getState().setChatTitle(envelope.threadId, envelope.event.title);
+        }
+        if (
+          envelope.event.kind === "CommandOutput" &&
+          SLASH_INVALIDATING_COMMANDS.has(envelope.event.name.toLowerCase())
+        ) {
+          useSlash.getState().invalidate(useLive.getState().threads[envelope.threadId]?.agent);
         }
         useChat.getState().enqueue(envelope);
         useActivity.getState().apply(envelope);

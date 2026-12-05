@@ -108,8 +108,14 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
                 Chat
             }
         }
-        "send_message"
-        | "paste_attachment"
+        "send_message" => {
+            if crate::agents::local_commands::is_mutating_slash(str_at("/text").unwrap_or("")) {
+                Full
+            } else {
+                Chat
+            }
+        }
+        "paste_attachment"
         | "stop_thread"
         | "rename_thread"
         | "restore_thread"

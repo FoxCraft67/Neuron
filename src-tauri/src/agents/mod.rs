@@ -15,6 +15,7 @@ pub mod codex;
 pub mod events;
 pub mod file_changes;
 pub mod generic;
+pub mod local_commands;
 pub mod oneshot;
 pub mod proc_watch;
 pub mod process;

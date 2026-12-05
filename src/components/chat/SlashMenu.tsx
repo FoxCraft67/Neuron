@@ -7,9 +7,9 @@ import { highlightParts } from "./slashHighlight";
 import { t } from "@/i18n";
 
 export interface SlashMenuProps {
-  /** Already filtered and ranked by parent (max ~50). */
+  /** Already filtered and ranked by parent. */
   commands: SlashCommand[];
-  /** Text typed after "/" (used for highlighting). */
+  /** Text typed after "/" (or after "/cmd " in subcommand mode, used for highlighting). */
   query: string;
   /** Highlighted row index; parent handles keyboard navigation. */
   activeIndex: number;
@@ -17,6 +17,8 @@ export interface SlashMenuProps {
   loading: boolean;
   /** Display label of the current provider ("Claude Code", "Codex", "Antigravity"). */
   providerLabel: string;
+  /** When set, the menu displays subcommands of `/<parentCommand>` (no leading `/` on rows). */
+  parentCommand?: string | null;
   onPick: (command: SlashCommand) => void;
   onHover: (index: number) => void;
 }
@@ -60,6 +62,7 @@ interface SlashMenuRowProps {
   index: number;
   active: boolean;
   query: string;
+  isSubcommand: boolean;
   onPick: (command: SlashCommand) => void;
   onHover: (index: number) => void;
 }
@@ -69,11 +72,18 @@ const SlashMenuRow = memo(function SlashMenuRow({
   index,
   active,
   query,
+  isSubcommand,
   onPick,
   onHover,
 }: SlashMenuRowProps) {
   const segments = useMemo(() => buildNameSegments(command.name, query), [command.name, query]);
   const hasDescription = command.description.trim().length > 0;
+  const badge =
+    isSubcommand || command.kind === "command"
+      ? null
+      : command.kind === "manage"
+        ? t("chat.slashKindManage")
+        : t("chat.slashKindSkill");
 
   return (
     <li
@@ -95,7 +105,7 @@ const SlashMenuRow = memo(function SlashMenuRow({
     >
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="max-w-full shrink-0 truncate font-mono text-[13px]">
-          <span className="text-muted-foreground">/</span>
+          {!isSubcommand && <span className="text-muted-foreground">/</span>}
           {segments.map((seg, i) => (
             <span
               key={i}
@@ -116,6 +126,11 @@ const SlashMenuRow = memo(function SlashMenuRow({
             {command.argumentHint}
           </span>
         )}
+        {badge && (
+          <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            {badge}
+          </span>
+        )}
       </div>
       {hasDescription && (
         <div className="truncate text-xs text-muted-foreground" title={command.description}>
@@ -132,6 +147,7 @@ export const SlashMenu = memo(function SlashMenu({
   activeIndex,
   loading,
   providerLabel,
+  parentCommand = null,
   onPick,
   onHover,
 }: SlashMenuProps) {
@@ -145,11 +161,16 @@ export const SlashMenu = memo(function SlashMenu({
 
   const showSkeleton = loading && commands.length === 0;
   const showEmpty = !loading && commands.length === 0;
+  const isSubcommand = parentCommand !== null;
 
   return (
     <div className="animate-in fade-in-0 slide-in-from-bottom-1 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg duration-150">
       <div className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
-        <span className="truncate">{t("chat.commandsFor", { provider: providerLabel })}</span>
+        <span className="truncate">
+          {parentCommand
+            ? t("chat.subcommandsFor", { command: parentCommand, provider: providerLabel })
+            : t("chat.commandsFor", { provider: providerLabel })}
+        </span>
         <div className="flex shrink-0 items-center gap-3">
           <span className="inline-flex items-center gap-1.5">
             <Kbd>↑↓</Kbd>
@@ -203,6 +224,7 @@ export const SlashMenu = memo(function SlashMenu({
               index={index}
               active={index === activeIndex}
               query={query}
+              isSubcommand={isSubcommand}
               onPick={onPick}
               onHover={onHover}
             />

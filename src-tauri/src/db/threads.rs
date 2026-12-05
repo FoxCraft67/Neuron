@@ -295,6 +295,12 @@ pub fn set_session(conn: &Connection, id: &str, session_ref: &str, model: Option
     Ok(())
 }
 
+/// Drops a stale `session_ref` (e.g. when a resumed CLI session no longer exists on disk) so the next turn starts fresh.
+pub fn clear_session(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("UPDATE threads SET session_ref = NULL WHERE id = ?1 AND deleted_at IS NULL", [id])?;
+    Ok(())
+}
+
 /// Persist the latest context window usage (and optional compaction timestamp) for a chat.
 pub fn set_context_usage(
     conn: &Connection,
