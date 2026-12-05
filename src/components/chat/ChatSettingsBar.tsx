@@ -11,8 +11,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { effectiveEffort, pickModelChoice } from "@/lib/modelEffort";
 import { type ChatSettings, PERMISSION_MODES, permissionLabel } from "@/lib/models";
-import { resolveModelId, useDeviceProviders } from "@/stores/models";
+import { useDeviceProviders } from "@/stores/models";
 import { EffortPicker } from "./EffortPicker";
 import { ModeSwitch, TOGGLE_PLAN_EVENT } from "./ModeSwitch";
 import { ModelPicker } from "./ModelPicker";
@@ -73,14 +74,10 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
         lockAgent={lockAgent}
         disabled={disabled}
         onChange={(agent, next) => {
-          if (!next) {
-            onChange({ ...value, agent, model: null, effort: null });
-            return;
-          }
-          // Keep the effort only if the new model supports it.
-          const keep = value.effort && (next.efforts.length === 0 || next.efforts.includes(value.effort));
-          const effort = keep ? value.effort : null;
-          onChange({ ...value, agent, model: resolveModelId(next, effort), effort });
+          // Keep the effort only if the new model explicitly supports it.
+          const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
+          const { model, effort } = pickModelChoice(next, currentEffort);
+          onChange({ ...value, agent, model, effort });
         }}
       />
 

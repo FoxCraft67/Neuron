@@ -130,10 +130,16 @@ fn build_args_with_settings(spec: &SessionSpec, user_settings: Option<&Path>) ->
             _ => {} // manual → agy default ("request-review")
         }
     }
-    if let Some(model) = spec.model.as_deref().filter(|m| !m.trim().is_empty()) {
-        args.extend(["--model".into(), model.trim().into()]);
+    let model = spec.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
     }
-    if let Some(effort) = spec.effort.as_deref().filter(|e| EFFORT_LEVELS.contains(e)) {
+    // Concrete Antigravity model ids either already encode their effort (`gemini-4-neon-high`,
+    // where a different `--effort` conflicts) or do not support `--effort` (`gemini-pro-orchestrator-*`).
+    // Only pass `--effort` when letting `agy` pick its default model (no `--model` flag).
+    if model.is_none()
+        && let Some(effort) = spec.effort.as_deref().filter(|e| EFFORT_LEVELS.contains(e))
+    {
         args.extend(["--effort".into(), effort.into()]);
     }
     if let Some(conv) = spec.resume.as_deref().filter(|s| !s.is_empty()) {
@@ -247,7 +253,7 @@ mod tests {
         assert!(joined.starts_with("--input-format stream-json --output-format stream-json"));
         assert!(joined.contains("--mode accept-edits"));
         assert!(joined.contains("--model gemini-4-neon-high"));
-        assert!(joined.contains("--effort max"));
+        assert!(!joined.contains("--effort"), "concrete model ids must not pass --effort");
         assert!(joined.contains("--conversation conv-1"));
         assert!(joined.contains("read_file(C:/Users/alice/AppData/Roaming/dev.neuron.app/attachments/)"));
         assert_eq!(&args[args.len() - 2..], ["-p".to_string(), String::new()]);
@@ -257,6 +263,22 @@ mod tests {
             read_file_dir_rule(Path::new("/home/alice/.local/share/neuron/attachments/")),
             "read_file(/home/alice/.local/share/neuron/attachments/)"
         );
+
+        // Non-effort concrete model (e.g. existing thread with stale effort): never passes `--effort`.
+        let mut orchestrator_spec = spec.clone();
+        orchestrator_spec.model = Some("gemini-pro-orchestrator-neon".into());
+        orchestrator_spec.effort = Some("high".into());
+        let orch_joined = build_args(&orchestrator_spec).join(" ");
+        assert!(orch_joined.contains("--model gemini-pro-orchestrator-neon"));
+        assert!(!orch_joined.contains("--effort"));
+
+        // Default model (no `--model`): `--effort` is forwarded.
+        let mut default_spec = spec;
+        default_spec.model = None;
+        default_spec.effort = Some("high".into());
+        let default_joined = build_args(&default_spec).join(" ");
+        assert!(!default_joined.contains("--model"));
+        assert!(default_joined.contains("--effort high"));
     }
 
     #[test]
