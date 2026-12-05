@@ -374,12 +374,13 @@ html[data-theme="glass"] :is([data-slot="sidebar-inner"], [data-surface="panel"]
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim), var(--glass-depth);
 }
-/* Its box keeps the dock's size (width set inline, `h-full`): the margins come out of it, so the bottom edge stays in
-   the window and the page's scrollbar doesn't touch the plate. */
+/* Its box keeps the dock's size (width set inline, `h-full`): the margins come out of it. The main area
+   (`sidebar-inset`) already has 0.5rem around it, so only the top (under the title bar) and the left (off the page's
+   scrollbar) get one: same 0.5rem to the window's edges as the sidebar. */
 html[data-theme="glass"] [data-surface="panel"] {
-  width: calc(100% - 1rem) !important;
-  height: calc(100% - 1rem);
-  margin: 0.5rem;
+  width: calc(100% - 0.5rem) !important;
+  height: calc(100% - 0.5rem);
+  margin: 0.5rem 0 0 0.5rem;
   border-width: 0;
   background: var(--sidebar);
   -webkit-backdrop-filter: var(--glass-frost);
