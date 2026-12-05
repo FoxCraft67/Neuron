@@ -143,7 +143,7 @@ const shell = {
   permPlan: "Plan",
   permPlanHint: "Lecture seule : l'agent propose un plan.",
   permBypass: "Tout autoriser",
-  permBypassHint: "Aucune confirmation — dossiers jetables uniquement.",
+  permBypassHint: "Aucune confirmation : à réserver aux dossiers de test.",
   // lib/status
   statusIdle: "Inactif",
   statusStarting: "Démarrage",
