@@ -94,7 +94,8 @@ function DockInner() {
 
   return (
     <>
-      <header className="flex h-11 shrink-0 select-none items-center gap-2 pl-4 pr-2">
+      {/* Same height as the chat header (ThreadHeader: 36px row + py-3): their bottom lines meet across the window. */}
+      <header className="flex h-15 shrink-0 select-none items-center gap-2 pl-4 pr-2">
         <Activity className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <h2 className="min-w-0 truncate text-sm font-medium">{t("shell.liveThreads")}</h2>
         {activeCount > 0 && (
