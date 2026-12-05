@@ -468,6 +468,19 @@ html[data-theme="glass"][data-wallpaper]
 html[data-theme="glass"][data-wallpaper] body {
   text-shadow: 0 1px 2px oklch(0 0 0 / 40%);
 }
+/* Composer over the image: no dark band under it, the input card floats on the plate. The card is dense glass of
+   its own, so the chat scrolling behind never reads through it (a blur inside the refracting plate isn't reliable). */
+html[data-theme="glass"][data-wallpaper] [data-surface="bar"]:not(header) {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-theme="glass"][data-wallpaper] [data-surface="bar-fade"] {
+  display: none;
+}
+html[data-theme="glass"][data-wallpaper] [data-surface="bar"] [data-slot="input-group"] {
+  background-color: oklch(0.17 0.014 270 / 95%);
+}
 /* Code and command output: a dark well, whatever is behind (red / grey text on light clouds otherwise). */
 html[data-theme="glass"] pre {
   background-color: oklch(0.13 0.012 270 / 62%);

@@ -681,8 +681,10 @@ export const Composer = memo(function Composer({
             </div>
           )}
           <TaskPlanBar threadId={threadId} active={active} />
+          {/* `has-disabled` reset: the only control ever disabled in here is the send button (empty prompt), which
+              must not dim the whole card nor make it see-through (the chat then read through it). */}
           <InputGroup
-            className="rounded-xl bg-card shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-snappy dark:bg-card"
+            className="rounded-xl bg-card shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-snappy dark:bg-card has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card"
           >
             <button
               type="button"
