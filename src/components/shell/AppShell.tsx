@@ -141,30 +141,34 @@ export function AppShell() {
           <SiteHeader />
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <ScrollRootContext.Provider value={scrollRoot}>
-              <div ref={setScrollRoot} data-surface="main" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-                <div
-                  key={viewKey}
-                  className={cn(
-                    "flex min-h-full min-w-0 flex-col *:flex-1",
-                    view.kind === "thread" ? "view-fade" : "view-enter",
-                  )}
-                >
-                  <Suspense fallback={null}>
-                    {view.kind === "home" && <MissionControl />}
-                    {view.kind === "draft" && (
-                      <DraftChat
-                        key={`draft-${view.projectId ?? view.device ?? ""}`}
-                        projectId={view.projectId}
-                        agent={view.agent}
-                        device={view.device}
-                      />
+              {/* The content's frame: drawn above it (glass theme), so the sticky bars don't cover its edges. */}
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                <div ref={setScrollRoot} data-surface="main" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+                  <div
+                    key={viewKey}
+                    className={cn(
+                      "flex min-h-full min-w-0 flex-col *:flex-1",
+                      view.kind === "thread" ? "view-fade" : "view-enter",
                     )}
-                    {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
-                    {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
-                    {view.kind === "memory" && <MemoryView />}
-                    {view.kind === "settings" && <SettingsView section={view.section} />}
-                  </Suspense>
+                  >
+                    <Suspense fallback={null}>
+                      {view.kind === "home" && <MissionControl />}
+                      {view.kind === "draft" && (
+                        <DraftChat
+                          key={`draft-${view.projectId ?? view.device ?? ""}`}
+                          projectId={view.projectId}
+                          agent={view.agent}
+                          device={view.device}
+                        />
+                      )}
+                      {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
+                      {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
+                      {view.kind === "memory" && <MemoryView />}
+                      {view.kind === "settings" && <SettingsView section={view.section} />}
+                    </Suspense>
+                  </div>
                 </div>
+                <div aria-hidden data-surface="main-frame" className="pointer-events-none absolute inset-0 hidden" />
               </div>
             </ScrollRootContext.Provider>
             <LiveDock />

@@ -497,6 +497,11 @@ html[data-theme="glass"][data-wallpaper] {
 }
 html[data-theme="glass"][data-wallpaper] [data-surface="main"] {
   background: var(--sidebar);
+}
+/* Its rim lies on a layer above the content (AppShell's `main-frame`): the opaque chat header would hide it. */
+html[data-theme="glass"][data-wallpaper] [data-surface="main-frame"] {
+  display: block;
+  border-radius: var(--radius-xl);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim);
 }
 /* The three plates (chats, content, Threads live): same tint, same glass. */
