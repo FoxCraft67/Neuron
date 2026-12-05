@@ -4,7 +4,7 @@ pkgname=neuron-desktop
 # Until 0.2.16 the package was `neuron`, also the AUR's NEURON simulator (8.x), offered by AUR helpers as an
 # « update » of Neuron (issue #15). Install with `pacman -U --ask=4` to remove that former package in the same go.
 conflicts=('neuron<1.0')
-pkgver=0.2.19
+pkgver=0.2.20
 pkgrel=1
 pkgdesc="Desktop cockpit for command-line AI agents (Claude Code, Codex, Antigravity)"
 arch=('x86_64' 'aarch64')
