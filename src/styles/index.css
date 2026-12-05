@@ -326,7 +326,7 @@ html[data-theme="glass"][data-wallpaper] body {
    reads even over a white window behind. */
 html[data-theme="glass"][data-backdrop] {
   --popover: oklch(0.17 0.012 270 / 92%);
-  --glass-bar: oklch(0.15 0.012 270 / 97%);
+  --glass-bar: oklch(0.15 0.012 270);
   background: transparent;
 }
 html[data-theme="glass"][data-backdrop] body {
@@ -335,7 +335,7 @@ html[data-theme="glass"][data-backdrop] body {
 /* Windows blur: the light grey of the Acrylic, barely tinted; bars and menus in the same grey. */
 html[data-theme="glass"][data-backdrop="blur"] {
   --popover: oklch(0.34 0.006 270 / 95%);
-  --glass-bar: oklch(0.34 0.006 270 / 98%);
+  --glass-bar: oklch(0.34 0.006 270);
 }
 html[data-theme="glass"][data-backdrop="blur"] body {
   background: oklch(0.12 0.015 270 / 22%);
@@ -346,20 +346,59 @@ html[data-theme="glass"][data-backdrop] [data-surface="bar"] {
 html[data-theme="glass"][data-backdrop] [data-surface="bar-fade"] {
   background: linear-gradient(to top, var(--glass-bar), transparent);
 }
-/* Chat header: no band nor border, the same fade as above the composer, downwards. */
-html[data-theme="glass"][data-backdrop] header[data-surface="bar"] {
+/* Chat header: no border, the same fade as above the composer, downwards. Over the user's image too: a blur inside
+   the refracting plate isn't reliable. The bars are opaque: WebView2 lets the chat scrolling under a sticky bar read
+   through far more than its alpha says (a 96% bar showed the text at ~60%), only an opaque one hides it. */
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) {
   --glass-bar-soft: color-mix(in oklab, var(--glass-bar) 70%, transparent);
-  border-bottom-width: 0;
-  background: linear-gradient(to bottom, var(--glass-bar) 45%, var(--glass-bar-soft));
 }
-html[data-theme="glass"][data-backdrop] header[data-surface="bar"]::after {
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) header[data-surface="bar"] {
+  border-bottom-width: 0;
+  background: var(--glass-bar);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* The scrollbar's track is outside the content, so the bars stop short of it: an empty strip between them and the
+   panel on the right. The track gets the same tints (header fade at the top, the composer bar at the bottom over a
+   window backdrop, `--composer-h` set by the Composer). Custom scrollbar: `scrollbar-*` back to auto. */
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) [data-surface="main"]:has(header[data-surface="bar"]) {
+  --glass-track-top:
+    var(--glass-bar) 0, var(--glass-bar) 60px, var(--glass-bar-soft) calc(60px + 0.6rem), transparent calc(60px + 2.5rem);
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper])
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar {
+  width: 10px;
+}
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper])
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background: var(--muted) padding-box;
+}
+html[data-theme="glass"][data-wallpaper]
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-track {
+  background: linear-gradient(to bottom, var(--glass-track-top));
+}
+html[data-theme="glass"][data-backdrop]
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-track {
+  background: linear-gradient(
+    to bottom,
+    var(--glass-track-top),
+    transparent calc(100% - var(--composer-h, 0px) - 1.5rem),
+    var(--glass-bar) calc(100% - var(--composer-h, 0px)),
+    var(--glass-bar) 100%
+  );
+}
+html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) header[data-surface="bar"]::after {
   content: "";
   position: absolute;
   inset-inline: 0;
   top: 100%;
-  height: 2rem;
+  height: 2.5rem;
   pointer-events: none;
-  background: linear-gradient(to bottom, var(--glass-bar-soft), transparent);
+  background: linear-gradient(to bottom, var(--glass-bar), var(--glass-bar-soft) 25%, transparent);
 }
 /* See-through: nothing blurs the windows behind, so a darker veil and denser panes keep the text readable. */
 html[data-theme="glass"][data-backdrop="clear"] {
@@ -452,6 +491,7 @@ html[data-theme="glass"] [data-surface="main"] {
    image again (one refraction for the whole content, not one per card). */
 html[data-theme="glass"][data-wallpaper] {
   --sidebar: oklch(0.14 0.014 270 / 46%);
+  --glass-bar: oklch(0.12 0.014 270);
   --glass-plate-frost: blur(18px) saturate(150%);
   --glass-plate: url(#neuron-liquid) blur(18px) saturate(150%);
 }
@@ -468,8 +508,8 @@ html[data-theme="glass"][data-wallpaper]
 html[data-theme="glass"][data-wallpaper] body {
   text-shadow: 0 1px 2px oklch(0 0 0 / 40%);
 }
-/* Composer over the image: no dark band under it, the input card floats on the plate. The card is dense glass of
-   its own, so the chat scrolling behind never reads through it (a blur inside the refracting plate isn't reliable). */
+/* Composer over the image: no dark band under it, the input card floats on the plate. The card is opaque, so the
+   chat scrolling behind never reads through it (see the bars above: a translucent one lets it through). */
 html[data-theme="glass"][data-wallpaper] [data-surface="bar"]:not(header) {
   background: transparent;
   -webkit-backdrop-filter: none;
@@ -479,7 +519,7 @@ html[data-theme="glass"][data-wallpaper] [data-surface="bar-fade"] {
   display: none;
 }
 html[data-theme="glass"][data-wallpaper] [data-surface="bar"] [data-slot="input-group"] {
-  background-color: oklch(0.17 0.014 270 / 95%);
+  background-color: oklch(0.17 0.014 270);
 }
 /* Code and command output: a dark well, whatever is behind (red / grey text on light clouds otherwise). */
 html[data-theme="glass"] pre {

@@ -159,6 +159,20 @@ export const Composer = memo(function Composer({
   const composerHeight = useLayout((s) => s.composerHeight);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  // The bar's height, for the page's scroll container (`--composer-h`): the glass theme tints the scrollbar's
+  // track beside it the same way, so no empty strip shows between the bar and the panel on its right.
+  useEffect(() => {
+    const bar = barRef.current;
+    const scroller = bar?.closest<HTMLElement>('[data-surface="main"]');
+    if (!bar || !scroller) return;
+    const observer = new ResizeObserver(() => scroller.style.setProperty("--composer-h", `${bar.offsetHeight}px`));
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      scroller.style.removeProperty("--composer-h");
+    };
+  }, []);
   const resizeDragRef = useRef<{ y: number; height: number; moved: boolean } | null>(null);
 
   const device = slashDevice !== undefined ? slashDevice : threadId ? deviceOfThread(threadId) : null;
@@ -643,7 +657,7 @@ export const Composer = memo(function Composer({
 
   return (
     // Opaque from the input card down: the chat never shows through it. Only a short fade above it.
-    <div data-surface="bar" className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
+    <div ref={barRef} data-surface="bar" className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
       <div
         aria-hidden
         data-surface="bar-fade"
