@@ -5,9 +5,7 @@ use std::path::PathBuf;
 use tauri::State;
 
 use crate::agents::events::AgentKind;
-use crate::agents::extensions::manage::{
-    self, AddMcpServerInput, CreateSkillInput, McpHealthResult,
-};
+use crate::agents::extensions::manage::{self, AddMcpServerInput, CreateSkillInput, McpHealthResult};
 use crate::agents::extensions::{self, AgentExtensionsSnapshot, ExtensionScope, SkillDocument};
 use crate::db::{projects, threads};
 use crate::error::{AppError, AppResult};
@@ -129,10 +127,7 @@ pub async fn open_extension_path(
     let target = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
         if !target.exists() {
-            return Err(AppError::NotFound(crate::tr!(
-                "fichier ou dossier introuvable",
-                "file or folder not found"
-            )));
+            return Err(AppError::NotFound(crate::tr!("fichier ou dossier introuvable", "file or folder not found")));
         }
         if !extensions::is_allowed_open_path(&target, &home, &cwds) {
             return Err(AppError::Invalid(crate::tr!(
@@ -149,8 +144,11 @@ pub async fn open_extension_path(
 /// Add an MCP server via the target CLI's official `mcp add` command (local only).
 #[tauri::command]
 pub async fn add_mcp_server(state: State<'_, Shared>, input: AddMcpServerInput) -> AppResult<()> {
+    let agent = input.agent;
     let cwd = resolve_cwd(&state, input.project_id.clone(), None).await?;
-    manage::add_mcp_server(input, cwd.as_deref()).await
+    manage::add_mcp_server(input, cwd.as_deref()).await?;
+    crate::agents::slash::invalidate(Some(agent), None);
+    Ok(())
 }
 
 /// Remove an MCP server via the target CLI's official `mcp remove` command (local only).
@@ -163,7 +161,9 @@ pub async fn remove_mcp_server(
     project_id: Option<String>,
 ) -> AppResult<()> {
     let cwd = resolve_cwd(&state, project_id, None).await?;
-    manage::remove_mcp_server(agent, name, scope, cwd.as_deref()).await
+    manage::remove_mcp_server(agent, name, scope, cwd.as_deref()).await?;
+    crate::agents::slash::invalidate(Some(agent), None);
+    Ok(())
 }
 
 /// Enable or disable an MCP server (Antigravity global via CLI, or Claude Code per project). Local only.
@@ -180,7 +180,9 @@ pub async fn set_mcp_enabled(
         return Err(AppError::Other(crate::tr!("dossier personnel introuvable", "home directory not found")));
     };
     let cwd = resolve_cwd(&state, project_id, None).await?;
-    manage::set_mcp_enabled(agent, name, scope, enabled, cwd.as_deref(), &home).await
+    manage::set_mcp_enabled(agent, name, scope, enabled, cwd.as_deref(), &home).await?;
+    crate::agents::slash::invalidate(Some(agent), None);
+    Ok(())
 }
 
 /// Opt-in health check for a single MCP server (local only).
@@ -205,20 +207,20 @@ pub async fn create_skill(state: State<'_, Shared>, input: CreateSkillInput) -> 
         return Err(AppError::Other(crate::tr!("dossier personnel introuvable", "home directory not found")));
     };
     let cwd = resolve_cwd(&state, input.project_id.clone(), None).await?;
-    tokio::task::spawn_blocking(move || manage::create_skill(&input, &home, cwd.as_deref())).await?
+    let path = tokio::task::spawn_blocking(move || manage::create_skill(&input, &home, cwd.as_deref())).await??;
+    crate::agents::slash::invalidate(None, None);
+    Ok(path)
 }
 
 /// Delete a user/project skill folder (or unlink a symlink/junction without deleting its external target). Local only.
 #[tauri::command]
-pub async fn delete_skill(
-    state: State<'_, Shared>,
-    file_path: String,
-    project_id: Option<String>,
-) -> AppResult<()> {
+pub async fn delete_skill(state: State<'_, Shared>, file_path: String, project_id: Option<String>) -> AppResult<()> {
     let Some(home) = extensions::home_dir() else {
         return Err(AppError::Other(crate::tr!("dossier personnel introuvable", "home directory not found")));
     };
     let cwds = known_project_cwds(&state, project_id, None).await?;
     let target = PathBuf::from(file_path);
-    tokio::task::spawn_blocking(move || manage::delete_skill(&target, &home, &cwds)).await?
+    tokio::task::spawn_blocking(move || manage::delete_skill(&target, &home, &cwds)).await??;
+    crate::agents::slash::invalidate(None, None);
+    Ok(())
 }

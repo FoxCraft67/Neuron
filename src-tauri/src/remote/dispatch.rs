@@ -310,22 +310,12 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
 
         "agent_access" => json(crate::commands::access::agent_access(arg(a, "refresh")?).await?),
         "list_agent_extensions" => json(
-            extensions::list_agent_extensions_inner(
-                state,
-                arg(a, "projectId")?,
-                arg(a, "threadId")?,
-                arg(a, "agent")?,
-            )
-            .await?,
+            extensions::list_agent_extensions_inner(state, arg(a, "projectId")?, arg(a, "threadId")?, arg(a, "agent")?)
+                .await?,
         ),
         "read_skill_file" => json(
-            extensions::read_skill_file_inner(
-                state,
-                arg(a, "path")?,
-                arg(a, "projectId")?,
-                arg(a, "threadId")?,
-            )
-            .await?,
+            extensions::read_skill_file_inner(state, arg(a, "path")?, arg(a, "projectId")?, arg(a, "threadId")?)
+                .await?,
         ),
 
         "project_context" => json(projects::project_context_inner(state, arg(a, "projectId")?).await?),

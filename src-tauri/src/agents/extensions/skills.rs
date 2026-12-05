@@ -99,11 +99,7 @@ pub(crate) fn locations_for(agent: AgentKind, home: &Path, cwd: Option<&Path>) -
 
 /// Optional subdirectories present beside `SKILL.md` (`scripts`, `references`, `examples`, `resources`).
 pub(crate) fn detect_extra_dirs(dir: &Path) -> Vec<String> {
-    EXTRA_SUBDIRS
-        .iter()
-        .filter(|sub| dir.join(sub).is_dir())
-        .map(|s| (*s).to_string())
-        .collect()
+    EXTRA_SUBDIRS.iter().filter(|sub| dir.join(sub).is_dir()).map(|s| (*s).to_string()).collect()
 }
 
 /// Collect skills across `agents`, annotating shared files and per-agent name overrides.
@@ -128,8 +124,7 @@ pub(crate) fn collect(agents: &[AgentKind], home: &Path, cwd: Option<&Path>) -> 
         .into_iter()
         .map(|(canon, mut entry)| {
             if let Some(all_agents) = agents_by_canon.get(&canon) {
-                let mut others: Vec<AgentKind> =
-                    all_agents.iter().copied().filter(|&a| a != entry.agent).collect();
+                let mut others: Vec<AgentKind> = all_agents.iter().copied().filter(|&a| a != entry.agent).collect();
                 others.sort_by_key(|&a| agent_rank(a));
                 entry.shared_with = others;
             }
@@ -154,18 +149,72 @@ fn collect_for_agent(agent: AgentKind, home: &Path, cwd: Option<&Path>) -> Vec<(
     match agent {
         AgentKind::ClaudeCode => {
             if let Some(dir) = cwd {
-                scan_skill_dir(agent, &dir.join(".claude").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
-                scan_commands_dir(agent, &dir.join(".claude").join("commands"), ExtensionScope::Project, &mut seen_canon, &mut out);
-                scan_skill_dir(agent, &dir.join(".agents").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".claude").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
+                scan_commands_dir(
+                    agent,
+                    &dir.join(".claude").join("commands"),
+                    ExtensionScope::Project,
+                    &mut seen_canon,
+                    &mut out,
+                );
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".agents").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
             }
-            scan_skill_dir(agent, &home.join(".claude").join("skills"), ExtensionScope::User, None, &mut seen_canon, &mut out);
-            scan_commands_dir(agent, &home.join(".claude").join("commands"), ExtensionScope::User, &mut seen_canon, &mut out);
-            scan_skill_dir(agent, &home.join(".agents").join("skills"), ExtensionScope::User, None, &mut seen_canon, &mut out);
+            scan_skill_dir(
+                agent,
+                &home.join(".claude").join("skills"),
+                ExtensionScope::User,
+                None,
+                &mut seen_canon,
+                &mut out,
+            );
+            scan_commands_dir(
+                agent,
+                &home.join(".claude").join("commands"),
+                ExtensionScope::User,
+                &mut seen_canon,
+                &mut out,
+            );
+            scan_skill_dir(
+                agent,
+                &home.join(".agents").join("skills"),
+                ExtensionScope::User,
+                None,
+                &mut seen_canon,
+                &mut out,
+            );
         }
         AgentKind::Antigravity => {
             if let Some(dir) = cwd {
-                scan_skill_dir(agent, &dir.join(".agents").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
-                scan_skill_dir(agent, &dir.join(".agent").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".agents").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".agent").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
                 for rel in [".agents", ".agent"] {
                     scan_plugin_skills(agent, &dir.join(rel).join("plugins"), &mut seen_canon, &mut out);
                 }
@@ -197,13 +246,41 @@ fn collect_for_agent(agent: AgentKind, home: &Path, cwd: Option<&Path>) -> Vec<(
         }
         AgentKind::Codex => {
             if let Some(dir) = cwd {
-                scan_skill_dir(agent, &dir.join(".agents").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
-                scan_skill_dir(agent, &dir.join(".codex").join("skills"), ExtensionScope::Project, None, &mut seen_canon, &mut out);
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".agents").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
+                scan_skill_dir(
+                    agent,
+                    &dir.join(".codex").join("skills"),
+                    ExtensionScope::Project,
+                    None,
+                    &mut seen_canon,
+                    &mut out,
+                );
             }
             let codex_user = home.join(".codex").join("skills");
             scan_skill_dir(agent, &codex_user, ExtensionScope::User, None, &mut seen_canon, &mut out);
-            scan_skill_dir(agent, &home.join(".agents").join("skills"), ExtensionScope::User, None, &mut seen_canon, &mut out);
-            scan_skill_dir(agent, &codex_user.join(".system"), ExtensionScope::Builtin, None, &mut seen_canon, &mut out);
+            scan_skill_dir(
+                agent,
+                &home.join(".agents").join("skills"),
+                ExtensionScope::User,
+                None,
+                &mut seen_canon,
+                &mut out,
+            );
+            scan_skill_dir(
+                agent,
+                &codex_user.join(".system"),
+                ExtensionScope::Builtin,
+                None,
+                &mut seen_canon,
+                &mut out,
+            );
         }
         AgentKind::Generic => {}
     }
@@ -261,11 +338,7 @@ fn scan_skill_dir(
             continue;
         };
         let fm = front_matter(&text);
-        let name = fm
-            .get("name")
-            .cloned()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| folder_name.to_string());
+        let name = fm.get("name").cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| folder_name.to_string());
         let description = fm
             .get("description")
             .cloned()
@@ -432,13 +505,17 @@ mod tests {
         // Shared user skill in `~/.agents/skills/common-skill` (discovered by Claude & Codex).
         let shared = home.join(".agents").join("skills").join("common-skill");
         std::fs::create_dir_all(shared.join("references")).unwrap();
-        std::fs::write(shared.join("SKILL.md"), "---\nname: common-skill\ndescription: Global skill\n---\nBody").unwrap();
+        std::fs::write(shared.join("SKILL.md"), "---\nname: common-skill\ndescription: Global skill\n---\nBody")
+            .unwrap();
 
         // Project override in `<repo>/.codex/skills/common-skill` (overrides user for Codex).
         let proj_override = repo.join(".codex").join("skills").join("common-skill");
         std::fs::create_dir_all(&proj_override).unwrap();
-        std::fs::write(proj_override.join("SKILL.md"), "---\nname: common-skill\ndescription: Project skill\n---\nBody")
-            .unwrap();
+        std::fs::write(
+            proj_override.join("SKILL.md"),
+            "---\nname: common-skill\ndescription: Project skill\n---\nBody",
+        )
+        .unwrap();
 
         // Codex builtin `.system` skill.
         let codex_sys = home.join(".codex").join("skills").join(".system").join("sys-tool");

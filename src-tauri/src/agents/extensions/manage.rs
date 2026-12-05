@@ -112,9 +112,7 @@ fn validate_mcp_name(raw: &str) -> AppResult<String> {
             "MCP server name is too long (80 chars max)"
         )));
     }
-    if name.starts_with('-')
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
+    if name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err(AppError::Invalid(crate::tr!(
             "nom invalide : utilise uniquement lettres, chiffres, « - », « _ » ou « . » (sans commencer par « - »)",
             "invalid name: use only letters, digits, “-”, “_”, or “.” (not starting with “-”)"
@@ -123,10 +121,7 @@ fn validate_mcp_name(raw: &str) -> AppResult<String> {
     if name.eq_ignore_ascii_case(crate::memory::mcp::SERVER_NAME)
         || name.eq_ignore_ascii_case(crate::remote::mcp::SERVER_NAME)
     {
-        return Err(AppError::Invalid(crate::tr!(
-            "ce nom est réservé par Neuron",
-            "this name is reserved by Neuron"
-        )));
+        return Err(AppError::Invalid(crate::tr!("ce nom est réservé par Neuron", "this name is reserved by Neuron")));
     }
     Ok(name.to_string())
 }
@@ -208,17 +203,8 @@ fn cli_binary(agent: AgentKind) -> AppResult<String> {
     }
 }
 
-async fn run_cli_checked(
-    binary: &str,
-    args: &[String],
-    cwd: &Path,
-    timeout: Duration,
-) -> AppResult<String> {
-    let child = command(binary, args, cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+async fn run_cli_checked(binary: &str, args: &[String], cwd: &Path, timeout: Duration) -> AppResult<String> {
+    let child = command(binary, args, cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
 
     let output = match tokio::time::timeout(timeout, child).await {
         Ok(Ok(out)) => out,
@@ -295,14 +281,7 @@ pub(crate) fn build_add_mcp_args(input: &AddMcpServerInput) -> AppResult<Vec<Str
                     )));
                 }
             };
-            let mut args = vec![
-                "mcp".into(),
-                "add".into(),
-                "-s".into(),
-                scope_flag.into(),
-                "-t".into(),
-                kind.clone(),
-            ];
+            let mut args = vec!["mcp".into(), "add".into(), "-s".into(), scope_flag.into(), "-t".into(), kind.clone()];
             if kind == "stdio" {
                 let cmd = input.command.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
                     AppError::Invalid(crate::tr!("la commande est requise pour stdio", "command is required for stdio"))
@@ -537,9 +516,8 @@ pub(crate) fn toggle_claude_project_mcp(
         json!({})
     };
 
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| AppError::Other("~/.claude.json: root is not a JSON object".into()))?;
+    let root_obj =
+        root.as_object_mut().ok_or_else(|| AppError::Other("~/.claude.json: root is not a JSON object".into()))?;
     let projects = root_obj
         .entry("projects")
         .or_insert_with(|| Value::Object(Map::new()))
@@ -547,17 +525,13 @@ pub(crate) fn toggle_claude_project_mcp(
         .ok_or_else(|| AppError::Other("~/.claude.json: projects is not an object".into()))?;
 
     let target_norm = normalize_path_key(&cwd.display().to_string());
-    let target_canon = std::fs::canonicalize(cwd)
-        .ok()
-        .map(|p| normalize_path_key(&p.display().to_string()));
+    let target_canon = std::fs::canonicalize(cwd).ok().map(|p| normalize_path_key(&p.display().to_string()));
 
     let existing_key = projects.keys().find(|k| {
         let kn = normalize_path_key(k);
         kn == target_norm || target_canon.as_deref() == Some(kn.as_str())
     });
-    let proj_key = existing_key
-        .cloned()
-        .unwrap_or_else(|| cwd.display().to_string().replace('\\', "/"));
+    let proj_key = existing_key.cloned().unwrap_or_else(|| cwd.display().to_string().replace('\\', "/"));
 
     let proj_obj = projects
         .entry(proj_key)
@@ -566,10 +540,7 @@ pub(crate) fn toggle_claude_project_mcp(
         .ok_or_else(|| AppError::Other("~/.claude.json: project entry is not an object".into()))?;
 
     let add_to = |obj: &mut Map<String, Value>, field: &str, item: &str| {
-        let arr = obj
-            .entry(field)
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut();
+        let arr = obj.entry(field).or_insert_with(|| Value::Array(Vec::new())).as_array_mut();
         if let Some(arr) = arr
             && !arr.iter().any(|v| v.as_str() == Some(item))
         {
@@ -664,16 +635,17 @@ pub async fn check_mcp_health(
             // Inspect the server config and verify command availability or HTTP endpoint reachability.
             let snap = super::snapshot(cwd.map(Path::to_path_buf), Some(agent), false).await;
             let _ = home;
-            let Some(entry) = snap
-                .mcps
-                .into_iter()
-                .find(|m| m.agent == agent && m.name == name && m.overridden_by.is_none())
+            let Some(entry) =
+                snap.mcps.into_iter().find(|m| m.agent == agent && m.name == name && m.overridden_by.is_none())
             else {
                 return Ok(McpHealthResult {
                     agent,
                     name,
                     status: McpHealthStatus::Unknown,
-                    summary: crate::tr!("serveur introuvable dans la configuration", "server not found in configuration"),
+                    summary: crate::tr!(
+                        "serveur introuvable dans la configuration",
+                        "server not found in configuration"
+                    ),
                     latency_ms: elapsed_ms(),
                 });
             };
@@ -735,20 +707,12 @@ async fn probe_transport(entry: &McpServerEntry) -> (McpHealthStatus, String) {
             let cmd_owned = cmd.clone();
             let resolved = tokio::task::spawn_blocking(move || resolve_executable(&cmd_owned)).await.ok().flatten();
             match resolved {
-                Some(path) => (
-                    McpHealthStatus::Ok,
-                    crate::tr!(
-                        "exécutable trouvé ({})",
-                        "executable found ({})",
-                        path.display()
-                    ),
-                ),
+                Some(path) => {
+                    (McpHealthStatus::Ok, crate::tr!("exécutable trouvé ({})", "executable found ({})", path.display()))
+                }
                 None => (
                     McpHealthStatus::Error,
-                    crate::tr!(
-                        "exécutable introuvable dans le PATH : {cmd}",
-                        "executable not found in PATH: {cmd}"
-                    ),
+                    crate::tr!("exécutable introuvable dans le PATH : {cmd}", "executable not found in PATH: {cmd}"),
                 ),
             }
         }
@@ -811,11 +775,7 @@ pub(crate) fn resolve_executable(cmd: &str) -> Option<PathBuf> {
 
     for dir in std::env::split_paths(&path_var) {
         for ext in &exts {
-            let candidate = if ext.is_empty() {
-                dir.join(trimmed)
-            } else {
-                dir.join(format!("{trimmed}{ext}"))
-            };
+            let candidate = if ext.is_empty() { dir.join(trimmed) } else { dir.join(format!("{trimmed}{ext}")) };
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -826,7 +786,12 @@ pub(crate) fn resolve_executable(cmd: &str) -> Option<PathBuf> {
 
 // ---- Create & delete skills -------------------------------------------------------------------------
 
-fn skill_target_root(target: SkillTarget, scope: ExtensionScope, home: &Path, cwd: Option<&Path>) -> AppResult<PathBuf> {
+fn skill_target_root(
+    target: SkillTarget,
+    scope: ExtensionScope,
+    home: &Path,
+    cwd: Option<&Path>,
+) -> AppResult<PathBuf> {
     match scope {
         ExtensionScope::User => Ok(match target {
             SkillTarget::Shared => home.join(".agents").join("skills"),
@@ -855,7 +820,7 @@ fn skill_target_root(target: SkillTarget, scope: ExtensionScope, home: &Path, cw
 }
 
 fn yaml_scalar(s: &str) -> String {
-    let flat = s.replace('\r', " ").replace('\n', " ").trim().to_string();
+    let flat = s.replace(['\r', '\n'], " ").trim().to_string();
     let escaped = flat.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
@@ -880,11 +845,7 @@ pub fn create_skill(input: &CreateSkillInput, home: &Path, cwd: Option<&Path>) -
     }
 
     let body = input.body.trim();
-    let body_section = if body.is_empty() {
-        format!("# {name}\n\n{desc}\n")
-    } else {
-        format!("{body}\n")
-    };
+    let body_section = if body.is_empty() { format!("# {name}\n\n{desc}\n") } else { format!("{body}\n") };
     let content = format!("---\nname: {name}\ndescription: {}\n---\n\n{body_section}", yaml_scalar(desc));
 
     std::fs::create_dir_all(&skill_dir)?;
@@ -915,10 +876,8 @@ fn mutable_skill_roots(home: &Path, extra_cwds: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Delete a user or project skill (or unlink a symlink/junction without touching its external target).
 pub fn delete_skill(file_path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> AppResult<()> {
-    let is_skill_md = file_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+    let is_skill_md =
+        file_path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
 
     // For folder skills (`<root>/<name>/SKILL.md`), the removable unit is `<root>/<name>`.
     // For single-file Claude commands (`<root>/.../cmd.md`), the removable unit is the `.md` file itself.
@@ -948,20 +907,19 @@ pub fn delete_skill(file_path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> Ap
         )));
     }
 
-    let roots: Vec<PathBuf> = mutable_skill_roots(home, extra_cwds)
-        .into_iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok())
-        .collect();
+    let roots: Vec<PathBuf> =
+        mutable_skill_roots(home, extra_cwds).into_iter().filter_map(|r| std::fs::canonicalize(r).ok()).collect();
 
     let allowed = if is_skill_md {
         // Must be a direct child of an allowed mutable skill root (never nested inside `.system` or `builtin`).
-        roots.iter().any(|r| canon_parent == *r)
+        roots.contains(&canon_parent)
     } else {
         // Must be a `.md` file inside a `.claude/commands` root.
         let is_md = target.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md"));
-        is_md && roots.iter().any(|r| {
-            r.file_name().and_then(|n| n.to_str()) == Some("commands") && canon_parent.starts_with(r)
-        })
+        is_md
+            && roots
+                .iter()
+                .any(|r| r.file_name().and_then(|n| n.to_str()) == Some("commands") && canon_parent.starts_with(r))
     };
 
     if !allowed {
@@ -1020,7 +978,24 @@ mod tests {
             project_id: Some("p1".into()),
         };
         let args = build_add_mcp_args(&claude_in).unwrap();
-        assert_eq!(args, vec!["mcp", "add", "-s", "project", "-t", "stdio", "-e", "API_KEY=secret", "my-tool", "--", "npx", "-y", "@org/mcp"]);
+        assert_eq!(
+            args,
+            vec![
+                "mcp",
+                "add",
+                "-s",
+                "project",
+                "-t",
+                "stdio",
+                "-e",
+                "API_KEY=secret",
+                "my-tool",
+                "--",
+                "npx",
+                "-y",
+                "@org/mcp"
+            ]
+        );
 
         // Antigravity HTTP with header (flags MUST precede name)
         let agy_in = AddMcpServerInput {
@@ -1037,7 +1012,10 @@ mod tests {
             project_id: None,
         };
         let agy_args = build_add_mcp_args(&agy_in).unwrap();
-        assert_eq!(agy_args, vec!["mcp", "add", "-t", "http", "-H", "Authorization: Bearer tok", "api", "https://example.com/mcp"]);
+        assert_eq!(
+            agy_args,
+            vec!["mcp", "add", "-t", "http", "-H", "Authorization: Bearer tok", "api", "https://example.com/mcp"]
+        );
 
         // Codex HTTP with bearer token env var
         let codex_in = AddMcpServerInput {
@@ -1054,7 +1032,10 @@ mod tests {
             project_id: None,
         };
         let codex_args = build_add_mcp_args(&codex_in).unwrap();
-        assert_eq!(codex_args, vec!["mcp", "add", "--url", "https://api.example.com/mcp", "--bearer-token-env-var", "MY_TOKEN", "remote"]);
+        assert_eq!(
+            codex_args,
+            vec!["mcp", "add", "--url", "https://api.example.com/mcp", "--bearer-token-env-var", "MY_TOKEN", "remote"]
+        );
 
         // Reserved name rejected
         let mut bad = claude_in.clone();
@@ -1088,7 +1069,8 @@ mod tests {
 
         // Disable `.mcp.json` server `srv-a`
         toggle_claude_project_mcp(&home, &repo, "srv-a", ExtensionScope::Project, false).unwrap();
-        let after_disable: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        let after_disable: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(after_disable["userID"], "keep-me");
         assert_eq!(after_disable["projects"][&repo_key]["customField"], 42);
         assert_eq!(after_disable["projects"][&repo_key]["disabledMcpjsonServers"], json!(["srv-a"]));
@@ -1096,7 +1078,8 @@ mod tests {
 
         // Re-enable `srv-a`
         toggle_claude_project_mcp(&home, &repo, "srv-a", ExtensionScope::Project, true).unwrap();
-        let after_enable: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        let after_enable: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(after_enable["projects"][&repo_key]["enabledMcpjsonServers"], json!(["srv-a"]));
         assert_eq!(after_enable["projects"][&repo_key]["disabledMcpjsonServers"], json!([]));
 

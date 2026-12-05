@@ -228,11 +228,7 @@ pub async fn snapshot(
     let want_codex_mcp = agents.contains(&AgentKind::Codex);
     let cwd_for_codex = cwd.clone();
     let codex_future = async move {
-        if want_codex_mcp {
-            mcp::codex_cli_list(cwd_for_codex.as_deref()).await
-        } else {
-            Ok(Vec::new())
-        }
+        if want_codex_mcp { mcp::codex_cli_list(cwd_for_codex.as_deref()).await } else { Ok(Vec::new()) }
     };
 
     let home_bg = home.clone();
@@ -255,9 +251,7 @@ pub async fn snapshot(
     let (codex_res, fs_res) = tokio::join!(codex_future, fs_future);
     let (mut mcps, skill_list, locations, mut warnings) = match fs_res {
         Ok(v) => v,
-        Err(err) => {
-            warnings_only_snapshot(cwd.as_deref(), format!("extensions scan failed: {err}"))
-        }
+        Err(err) => warnings_only_snapshot(cwd.as_deref(), format!("extensions scan failed: {err}")),
     };
 
     if want_codex_mcp {
@@ -294,13 +288,7 @@ pub async fn snapshot(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
-    AgentExtensionsSnapshot {
-        cwd: cwd.map(|p| p.display().to_string()),
-        mcps,
-        skills: skill_list,
-        locations,
-        warnings,
-    }
+    AgentExtensionsSnapshot { cwd: cwd.map(|p| p.display().to_string()), mcps, skills: skill_list, locations, warnings }
 }
 
 fn warnings_only_snapshot(
@@ -355,9 +343,7 @@ fn allowed_canonical_skill_paths(home: &Path, extra_cwds: &[PathBuf]) -> Vec<Pat
                 for sys in sys_entries.flatten() {
                     push_canon(&sys.path());
                 }
-            } else if is_plugins_root
-                && let Ok(skill_entries) = std::fs::read_dir(p.join("skills"))
-            {
+            } else if is_plugins_root && let Ok(skill_entries) = std::fs::read_dir(p.join("skills")) {
                 for sk in skill_entries.flatten() {
                     push_canon(&sk.path());
                 }
@@ -403,9 +389,8 @@ pub(crate) fn is_allowed_open_path(target: &Path, home: &Path, extra_cwds: &[Pat
 
 /// Read a skill Markdown document after verifying it lies inside an allowed skill root.
 pub fn read_skill_document(path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> AppResult<SkillDocument> {
-    let canon = std::fs::canonicalize(path).map_err(|_| {
-        AppError::NotFound(crate::tr!("fichier de skill introuvable", "skill file not found"))
-    })?;
+    let canon = std::fs::canonicalize(path)
+        .map_err(|_| AppError::NotFound(crate::tr!("fichier de skill introuvable", "skill file not found")))?;
     if !canon.is_file() {
         return Err(AppError::Invalid(crate::tr!("ce chemin n'est pas un fichier", "path is not a file")));
     }
@@ -433,11 +418,12 @@ pub fn read_skill_document(path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> 
 
     let canon_dir = canon.parent().unwrap_or(&canon);
     let display_dir = path.parent().unwrap_or(path);
-    let fallback_name = if canon.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")) {
-        display_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        canon.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    };
+    let fallback_name =
+        if canon.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")) {
+            display_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            canon.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        };
     let name = fm.get("name").cloned().filter(|s| !s.is_empty()).unwrap_or(fallback_name);
     let description = fm.get("description").cloned().unwrap_or_default();
     let extra_dirs = skills::detect_extra_dirs(canon_dir);

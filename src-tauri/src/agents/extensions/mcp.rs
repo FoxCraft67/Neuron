@@ -18,9 +18,7 @@ const CODEX_LIST_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Virtual entry describing Neuron's per-session injected `neuron` MCP server (Claude Code & Codex).
 pub(crate) fn neuron_injected_entry(agent: AgentKind) -> McpServerEntry {
-    let exe = crate::util::neuron_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "neuron".into());
+    let exe = crate::util::neuron_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "neuron".into());
     McpServerEntry {
         agent,
         name: crate::memory::mcp::SERVER_NAME.into(),
@@ -55,8 +53,8 @@ pub(crate) fn apply_capabilities(entry: &mut McpServerEntry, has_cwd: bool) {
             entry.can_remove = entry.scope == ExtensionScope::User;
         }
         AgentKind::ClaudeCode => {
-            entry.can_toggle =
-                has_cwd && matches!(entry.scope, ExtensionScope::Project | ExtensionScope::Local | ExtensionScope::User);
+            entry.can_toggle = has_cwd
+                && matches!(entry.scope, ExtensionScope::Project | ExtensionScope::Local | ExtensionScope::User);
             entry.can_remove = matches!(entry.scope, ExtensionScope::User)
                 || (has_cwd && matches!(entry.scope, ExtensionScope::Project | ExtensionScope::Local));
         }
@@ -216,10 +214,8 @@ fn read_json_file(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
 }
 
 fn sorted_object_keys(v: Option<&Value>) -> Vec<String> {
-    let mut keys: Vec<String> = v
-        .and_then(Value::as_object)
-        .map(|obj| obj.keys().cloned().collect())
-        .unwrap_or_default();
+    let mut keys: Vec<String> =
+        v.and_then(Value::as_object).map(|obj| obj.keys().cloned().collect()).unwrap_or_default();
     keys.sort();
     keys
 }
@@ -242,20 +238,15 @@ fn parse_json_server(
         .filter(|s| !s.is_empty());
 
     let transport = if let Some(u) = url {
-        if kind == "sse" {
-            McpTransport::Sse { url: u.to_string() }
-        } else {
-            McpTransport::Http { url: u.to_string() }
-        }
-    } else if let Some(cmd) = obj.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if kind == "sse" { McpTransport::Sse { url: u.to_string() } } else { McpTransport::Http { url: u.to_string() } }
+    } else {
+        let cmd = obj.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
         let args: Vec<String> = obj
             .get("args")
             .and_then(Value::as_array)
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
         McpTransport::Stdio { command: cmd.to_string(), args }
-    } else {
-        return None;
     };
 
     let disabled = obj.get("disabled").and_then(Value::as_bool);
@@ -327,9 +318,7 @@ fn collect_claude(home: &Path, cwd: Option<&Path>, warnings: &mut Vec<String>) -
         // Per-project local config in `~/.claude.json` → `projects[cwd]`.
         if let Some(dir) = cwd {
             let target = normalize_path_key(&dir.display().to_string());
-            let target_canon = std::fs::canonicalize(dir)
-                .ok()
-                .map(|p| normalize_path_key(&p.display().to_string()));
+            let target_canon = std::fs::canonicalize(dir).ok().map(|p| normalize_path_key(&p.display().to_string()));
             if let Some(projects) = root.get("projects").and_then(Value::as_object) {
                 for (raw_key, proj_val) in projects {
                     let key_norm = normalize_path_key(raw_key);
@@ -499,11 +488,8 @@ pub(crate) async fn codex_cli_list(cwd: Option<&Path>) -> Result<Vec<McpServerEn
     let run_dir = cwd.filter(|d| d.is_dir()).map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
     let args = vec!["mcp".to_string(), "list".to_string(), "--json".to_string()];
 
-    let child = command(&binary, &args, &run_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
+    let child =
+        command(&binary, &args, &run_dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).output();
 
     let output = match tokio::time::timeout(CODEX_LIST_TIMEOUT, child).await {
         Ok(Ok(out)) => out,
@@ -539,11 +525,8 @@ pub(crate) fn parse_codex_list_json(raw: &str) -> Result<Vec<McpServerEntry>, St
             continue;
         };
         let enabled = item.get("enabled").and_then(Value::as_bool).or(Some(true));
-        let disabled_reason = item
-            .get("disabled_reason")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string);
+        let disabled_reason =
+            item.get("disabled_reason").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
 
         let Some(tr) = item.get("transport").and_then(Value::as_object) else {
             continue;
@@ -622,9 +605,7 @@ pub(crate) fn tag_codex_scopes(entries: &mut [McpServerEntry], cwd: Option<&Path
     let user_path = user_toml.is_file().then(|| user_toml.display().to_string());
 
     for entry in entries.iter_mut() {
-        let in_project = project_text
-            .as_deref()
-            .is_some_and(|txt| toml_declares_mcp(txt, &entry.name));
+        let in_project = project_text.as_deref().is_some_and(|txt| toml_declares_mcp(txt, &entry.name));
         if in_project {
             entry.scope = ExtensionScope::Project;
             entry.source_path = project_toml.as_ref().map(|p| p.display().to_string());
