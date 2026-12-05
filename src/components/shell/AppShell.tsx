@@ -141,7 +141,7 @@ export function AppShell() {
           <SiteHeader />
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <ScrollRootContext.Provider value={scrollRoot}>
-              <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+              <div ref={setScrollRoot} data-surface="main" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
                 <div
                   key={viewKey}
                   className={cn(

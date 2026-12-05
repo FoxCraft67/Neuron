@@ -426,6 +426,10 @@ html[data-theme="glass"] [data-slot="sidebar-inset"] {
 html[data-theme="glass"] [data-slot="sidebar-inset"] > header {
   border-bottom-color: transparent;
 }
+/* The content (and its bars' tints) is a rounded plate too, matching the corners of the panels beside it. */
+html[data-theme="glass"] [data-surface="main"] {
+  border-radius: var(--radius-xl);
+}
 html[data-theme="glass"] [data-surface="panel"] {
   border-width: 0;
   background: var(--sidebar);
