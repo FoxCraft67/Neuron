@@ -137,7 +137,9 @@ export function AppShell() {
     <TooltipProvider delayDuration={300}>
       <SidebarProvider style={providerStyle} className="h-svh min-h-0 overflow-hidden">
         <AppSidebar variant="inset" collapsible="icon" />
-        <SidebarInset className="min-w-0 overflow-hidden">
+        {/* `isolate`: the sticky chat bars' z-index stays inside the main area, so the sidebar's resize rail (which
+            reaches over its left edge) stays above them, hover included. */}
+        <SidebarInset className="isolate min-w-0 overflow-hidden">
           <SiteHeader />
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <ScrollRootContext.Provider value={scrollRoot}>

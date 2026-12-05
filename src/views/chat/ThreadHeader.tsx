@@ -242,6 +242,39 @@ export const ThreadHeader = memo(function ThreadHeader({
               canOpenLocalFolder={Boolean(localFolderPath)}
             />
           </div>
+          {/* Conversation / Agents: two icons on the title's line (labels in the tooltips), the header keeps its
+              height whether the chat has sub-agents or not. */}
+          {subagentCount > 0 && onViewTabChange && (
+            <Tabs
+              value={viewTab}
+              onValueChange={(v) => {
+                if (v === "chat" || v === "agents") onViewTabChange(v);
+              }}
+              className="shrink-0"
+            >
+              <TabsList className="group-data-horizontal/tabs:h-7 p-0.5">
+                <TabsTrigger
+                  value="chat"
+                  className="size-6 px-0"
+                  aria-label={t("chat.tabConversation")}
+                  title={t("chat.tabConversation")}
+                >
+                  <MessageSquare className="size-3.5" aria-hidden />
+                </TabsTrigger>
+                <TabsTrigger
+                  value="agents"
+                  className="relative size-6 px-0"
+                  aria-label={`${t("chat.tabAgents")} (${subagentCount})`}
+                  title={`${t("chat.tabAgents")} (${subagentCount})`}
+                >
+                  <Network className="size-3.5" aria-hidden />
+                  {runningSubagents > 0 && (
+                    <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-live" aria-hidden />
+                  )}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
@@ -337,31 +370,6 @@ export const ThreadHeader = memo(function ThreadHeader({
           </DropdownMenu>
         </div>
       </div>
-      {subagentCount > 0 && onViewTabChange && (
-        <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl items-center pb-2">
-          <Tabs
-            value={viewTab}
-            onValueChange={(v) => {
-              if (v === "chat" || v === "agents") onViewTabChange(v);
-            }}
-          >
-            <TabsList className="group-data-horizontal/tabs:h-7 p-0.5">
-              <TabsTrigger value="chat" className="h-6 gap-1.5 px-2.5 text-xs">
-                <MessageSquare className="size-3.5" aria-hidden />
-                <span>{t("chat.tabConversation")}</span>
-              </TabsTrigger>
-              <TabsTrigger value="agents" className="h-6 gap-1.5 px-2.5 text-xs">
-                <Network className="size-3.5" aria-hidden />
-                <span>{t("chat.tabAgents")}</span>
-                {runningSubagents > 0 && <span className="size-1.5 rounded-full bg-live" aria-hidden />}
-                <span className="rounded-full bg-muted px-1.5 py-0 font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
-                  {subagentCount}
-                </span>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
-      )}
     </header>
   );
 });
