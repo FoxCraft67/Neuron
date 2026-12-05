@@ -374,9 +374,12 @@ html[data-theme="glass"] :is([data-slot="sidebar-inner"], [data-surface="panel"]
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim), var(--glass-depth);
 }
+/* Its box keeps the dock's size (width set inline, `h-full`): the margins come out of it, so the bottom edge stays in
+   the window and the page's scrollbar doesn't touch the plate. */
 html[data-theme="glass"] [data-surface="panel"] {
-  width: calc(100% - 0.5rem) !important;
-  margin: 0.5rem 0.5rem 0.5rem 0;
+  width: calc(100% - 1rem) !important;
+  height: calc(100% - 1rem);
+  margin: 0.5rem;
   border-width: 0;
   background: var(--sidebar);
   -webkit-backdrop-filter: var(--glass-frost);
