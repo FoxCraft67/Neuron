@@ -347,7 +347,7 @@ html[data-theme="glass"][data-backdrop] [data-surface="bar-fade"] {
 /* Chat header: no band nor border, the same fade as above the composer, downwards. */
 html[data-theme="glass"][data-backdrop] header[data-surface="bar"] {
   --glass-bar-soft: color-mix(in oklab, var(--glass-bar) 70%, transparent);
-  border-bottom-color: transparent;
+  border-bottom-width: 0;
   background: linear-gradient(to bottom, var(--glass-bar) 45%, var(--glass-bar-soft));
 }
 html[data-theme="glass"][data-backdrop] header[data-surface="bar"]::after {
@@ -418,13 +418,15 @@ html[data-theme="glass"] :is([data-slot="sidebar-inner"], [data-surface="panel"]
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim), var(--glass-depth);
 }
-/* Its box keeps the dock's size (width set inline, `h-full`): the margins come out of it. The main area
-   (`sidebar-inset`) already has 0.5rem around it, so only the top (under the title bar) and the left (off the page's
-   scrollbar) get one: same 0.5rem to the window's edges as the sidebar. */
+/* Threads live: right against the content and the title bar (no gap, no line), the main area's 0.5rem keeping it
+   off the window's edges like the sidebar. Only the plates draw edges: no title bar line nor main area outline. */
+html[data-theme="glass"] [data-slot="sidebar-inset"] {
+  box-shadow: none;
+}
+html[data-theme="glass"] [data-slot="sidebar-inset"] > header {
+  border-bottom-color: transparent;
+}
 html[data-theme="glass"] [data-surface="panel"] {
-  width: calc(100% - 0.5rem) !important;
-  height: calc(100% - 0.5rem);
-  margin: 0.5rem 0 0 0.5rem;
   border-width: 0;
   background: var(--sidebar);
   -webkit-backdrop-filter: var(--glass-frost);
