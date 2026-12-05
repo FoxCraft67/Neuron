@@ -93,7 +93,6 @@ const shell: Translation<typeof fr> = {
   winMaximize: "Maximize",
   winRestore: "Restore",
   // DockCard
-  attentionDone: "Done",
   attentionApproval: "To review",
   dockCardAria: "{title} — {agent}, {status}. Press Enter to open the chat",
   subagentCount: (v) => (Number(v.n) === 1 ? `${v.n} subagent` : `${v.n} subagents`),

@@ -15,14 +15,13 @@ import { formatRelative, formatTokens } from "@/lib/format";
 import { STATUS, TONE_TEXT } from "@/lib/status";
 import { EMPTY_SUBAGENTS, useActivity } from "@/stores/activity";
 import { useChat } from "@/stores/chat";
-import { type Attention, useLive } from "@/stores/live";
+import { type Attention, attentionFor, useLive } from "@/stores/live";
 import { useUi } from "@/stores/ui";
 import { DockTerminal } from "./DockTerminal";
 import { orderedSubagents } from "./subagentMeta";
 import { SubagentTerminal } from "./SubagentTerminal";
 
-const ATTENTION_LABEL: Record<Attention, { text: MessageKey; className: string }> = {
-  done: { text: "shell.attentionDone", className: "border-ok/40 text-ok" },
+const ATTENTION_LABEL: Partial<Record<Attention, { text: MessageKey; className: string }>> = {
   approval: { text: "shell.attentionApproval", className: "border-warn/40 text-warn" },
   error: { text: "common.error", className: "border-destructive/40 text-destructive" },
 };
@@ -43,7 +42,7 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
   const meta = STATUS[thread.status];
   const showBgTasks = !meta.active && thread.backgroundTasks > 0;
   const statusLabel = showBgTasks ? t("chat.backgroundTaskCount", { n: thread.backgroundTasks }) : meta.label;
-  const attn = attention ? ATTENTION_LABEL[attention] : null;
+  const attn = attention && attentionFor(thread.status) === attention ? (ATTENTION_LABEL[attention] ?? null) : null;
   const title = thread.title || t("common.untitledChat");
   const agentLabel = AGENTS[thread.agent].label;
   const device = deviceOfThread(id);
