@@ -39,7 +39,8 @@ const PACKAGES: &[(&str, &str)] = &[
     ("@github/copilot", "copilot"),
 ];
 
-/// First arguments that make a CLI call a quick utility, not an agent at work.
+/// First arguments (or slash commands passed to `--print` / `-p`) that make a CLI call a quick utility,
+/// not an agent at work.
 const UTILITY_ARGS: &[&str] = &[
     "--version",
     "-v",
@@ -53,7 +54,17 @@ const UTILITY_ARGS: &[&str] = &[
     "login",
     "logout",
     "config",
+    "model",
     "models",
+    "context",
+    "quota",
+    "usage",
+    "cost",
+    "credits",
+    "effort",
+    "permissions",
+    "skills",
+    "hooks",
     "update",
     "upgrade",
     "doctor",
@@ -68,15 +79,138 @@ const UTILITY_ARGS: &[&str] = &[
     "agents",
     "plugin",
     "plugins",
+    "stats",
+    "memory",
+    "clear",
+    "compact",
 ];
 
-/// Whether `args` (after the program) make an agent CLI call a quick utility (`--version`, `mcp list`…): the first
-/// argument that is a word or a utility flag decides.
+/// Agent CLI option flags that consume the next argument as a value (not the subcommand or prompt).
+const CLI_VALUE_FLAGS: &[&str] = &[
+    "-m",
+    "--model",
+    "--effort",
+    "--conversation",
+    "--resume",
+    "-r",
+    "--session-id",
+    "--output-format",
+    "--input-format",
+    "--mode",
+    "--permission-mode",
+    "--approval-mode",
+    "--settings",
+    "--cwd",
+    "-C",
+    "--cd",
+    "-d",
+    "--add-dir",
+    "--profile",
+    "--sandbox",
+    "-s",
+    "-a",
+    "--ask-for-approval",
+    "-c",
+    "--config",
+    "-f",
+    "--file",
+    "-i",
+    "--image",
+    "-o",
+    "--output-last-message",
+    "--color",
+    "--max-turns",
+    "--max-budget-usd",
+    "--mcp-config",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--allowedTools",
+    "--allowed-tools",
+    "--disallowedTools",
+    "--disallowed-tools",
+    "--agents",
+    "--fallback-model",
+    "--betas",
+];
+
+/// Returns `true` when `token` is a CLI slash command (e.g. `/help`, `/model`, `/context`, `/plugin list`)
+/// rather than a natural-language task prompt or a filesystem path (`/tmp/prompt.txt`).
+fn is_slash_utility(token: &str) -> bool {
+    let trimmed = token.trim();
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let first = rest.split_whitespace().next().unwrap_or("");
+    if first.is_empty() || first.contains('/') {
+        return false;
+    }
+    let lower = first.to_ascii_lowercase();
+    UTILITY_ARGS.contains(&lower.as_str()) || first.len() == rest.len()
+}
+
+/// Whether `args` (after the program) make an agent CLI call a quick utility (`--version`, `mcp list`,
+/// `agy --print /model`…), not an agent at work.
 pub fn is_utility_call<S: AsRef<str>>(args: &[S]) -> bool {
-    args.iter()
-        .map(AsRef::as_ref)
-        .find(|a| !a.starts_with('-') || UTILITY_ARGS.contains(a))
-        .is_some_and(|a| UTILITY_ARGS.contains(&a))
+    let mut first_positional: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_ref();
+        if a == "--" {
+            if first_positional.is_none()
+                && let Some(next) = args.get(i + 1)
+            {
+                first_positional = Some(next.as_ref());
+            }
+            break;
+        }
+        if matches!(a, "--help" | "-h" | "--version" | "-V") {
+            return true;
+        }
+        if a == "-v" && first_positional.is_none() {
+            return true;
+        }
+        if let Some(val) =
+            a.strip_prefix("--print=").or_else(|| a.strip_prefix("-p=")).or_else(|| a.strip_prefix("--prompt="))
+        {
+            if is_slash_utility(val) {
+                return true;
+            }
+            if first_positional.is_none() {
+                first_positional = Some(val);
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(a, "-p" | "--print" | "--prompt") {
+            if args.get(i + 1).is_some_and(|next| is_slash_utility(next.as_ref())) {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if CLI_VALUE_FLAGS.contains(&a) {
+            i += 1;
+            if args.get(i).is_some_and(|v| !v.as_ref().starts_with('-')) {
+                i += 1;
+            }
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if first_positional.is_none() {
+            first_positional = Some(a);
+        }
+        i += 1;
+    }
+    first_positional.is_some_and(|a| {
+        let lower = a.to_ascii_lowercase();
+        UTILITY_ARGS.contains(&lower.as_str()) || is_slash_utility(a)
+    })
 }
 
 /// Commands that run the next word as the program.
@@ -869,9 +1003,32 @@ mod tests {
             "cat <<\"END\"\ncodex exec \"not run\"\nEND",
             "cat <<-EOF\n\tagy -p \"indented heredoc\"\n\tEOF",
             "p='scripts/neon-bridge.sh' && echo \"$p\"",
+            // Antigravity / Claude slash utility commands (including with flags before `--print`).
+            "agy --print /help --output-format json; Write-Output \"---\"; agy --version",
+            "agy models --output-format json; Write-Output \"---\"; agy --print /model --output-format json",
+            "git show --stat d8da16b; Write-Output \"---\"; agy models --help; Write-Output \"---\"; agy --print /context --output-format json; Write-Output \"---\"; agy --print /status --output-format json",
+            "agy --conversation 7d472600-5676-440c-8ed3-eafa6655f639 --print /context --output-format json",
+            "agy --effort max --print /model --output-format json 2>&1; Write-Output \"---\"; agy --effort low --print /model --output-format json 2>&1",
+            "agy --model gemini-4-neon-high --effort high --print /model --output-format json",
+            "agy --print /models --output-format json",
+            "agy --print /quota --output-format json",
+            "agy --print=/help --output-format=json",
+            "agy --print \"/plugin list\" --output-format json",
+            "claude -p /status",
+            "claude --model sonnet -p /context",
+            "claude --model sonnet --help",
+            "codex exec --help",
+            "codex -m gpt-5.4 login status",
         ] {
             assert_eq!(key(cmd), None, "{cmd}");
         }
+        // Still recognise real prompts that merely mention slash commands or flags.
+        assert_eq!(
+            key("agy --model gemini-4-neon-high --effort high -p \"inspect /model output\""),
+            Some("antigravity")
+        );
+        assert_eq!(key("claude -p \"explain --help and --version flags\""), Some("claude"));
+        assert_eq!(key("agy --print /model --output-format json; agy -p \"fix parser bug\""), Some("antigravity"));
     }
 
     #[test]

@@ -175,9 +175,22 @@ mod tests {
             p(6, 1, "node.exe", "node C:/Users/me/AppData/npm/node_modules/@google/gemini-cli/dist/index.js -p hi"),
             p(7, 1, "neuron.exe", "neuron --mcp-memory"),
             p(8, 1, "codex-linux-sandbox", "codex-linux-sandbox"),
-            // A quick version check, not an agent at work.
+            // A quick version check or slash-command probe, not an agent at work.
             p(10, 1, "agy.exe", r"C:\Users\me\AppData\Local\agy\bin\agy.exe --version"),
             p(11, 1, "codex.exe", "codex login status"),
+            p(12, 1, "agy.exe", r"C:\Users\me\AppData\Local\agy\bin\agy.exe --print /model --output-format json"),
+            p(
+                13,
+                1,
+                "agy.exe",
+                r"C:\Users\me\AppData\Local\agy\bin\agy.exe --model gemini-4-neon-high --effort high --print /model --output-format json",
+            ),
+            p(
+                14,
+                1,
+                "agy.exe",
+                r"C:\Users\me\AppData\Local\agy\bin\agy.exe --conversation abc --print /context --output-format json",
+            ),
             // Not under the chat.
             p(9, 100, "codex", "codex exec x"),
         ];
