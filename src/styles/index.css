@@ -301,6 +301,8 @@ html[data-theme="glass"] {
   --glass-depth: 0 10px 30px -12px oklch(0 0 0 / 50%);
   --glass-frost: blur(10px) saturate(170%) brightness(1.06);
   --glass-liquid: url(#neuron-liquid) blur(5px) saturate(170%) brightness(1.06);
+  /* Red reads from afar over any backdrop: lighter than the solid theme's. */
+  --destructive: oklch(0.78 0.16 22);
   background: oklch(0.12 0.02 270);
 }
 /* Painted lights (no native backdrop, no image). */
@@ -429,6 +431,22 @@ html[data-theme="glass"] [data-slot="sidebar-inset"] > header {
 /* The content (and its bars' tints) is a rounded plate too, matching the corners of the panels beside it. */
 html[data-theme="glass"] [data-surface="main"] {
   border-radius: var(--radius-xl);
+}
+/* Over the user's image, the content is a liquid glass plate of its own (tinted, frosted, refracting): the text
+   never sits on the bare image. A backdrop-filter is a backdrop root, so the cards inside bend the plate, not the
+   image again (one refraction for the whole content, not one per card). */
+html[data-theme="glass"][data-wallpaper] [data-surface="main"] {
+  background: oklch(0.14 0.014 270 / 46%);
+  box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: url(#neuron-liquid) blur(18px) saturate(150%);
+}
+html[data-theme="glass"][data-wallpaper] body {
+  text-shadow: 0 1px 2px oklch(0 0 0 / 40%);
+}
+/* Code and command output: a dark well, whatever is behind (red / grey text on light clouds otherwise). */
+html[data-theme="glass"] pre {
+  background-color: oklch(0.13 0.012 270 / 62%);
 }
 html[data-theme="glass"] [data-surface="panel"] {
   border-width: 0;
