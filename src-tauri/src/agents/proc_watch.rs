@@ -22,6 +22,15 @@ pub struct ProcInfo {
     pub cmd: Vec<String>,
 }
 
+/// Another Neuron among the chat's processes (a dev build started from the chat, its MCP helpers): its agents
+/// belong to its own chats, and it checks the CLIs in the background (`agy --print /quota`), so its subtree is not
+/// looked into.
+fn is_neuron(p: &ProcInfo) -> bool {
+    let base = p.name.rsplit(['/', '\\']).next().unwrap_or(&p.name).to_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(base, "neuron" | "neuron-desktop")
+}
+
 fn runtime(name: &str) -> bool {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
     let base = base.strip_suffix(".exe").unwrap_or(&base);
@@ -86,6 +95,7 @@ pub fn agents_under(procs: &[ProcInfo], roots: &[u32]) -> Vec<ProcAgent> {
                 Some(key) if root_keys.get(&pid) != Some(&key) => {
                     found.push(ProcAgent { pid: child.pid, key, command: child.cmd.join(" ") })
                 }
+                _ if is_neuron(child) => {}
                 _ => stack.push(child.pid),
             }
         }
@@ -175,6 +185,25 @@ mod tests {
         let keys: Vec<(u32, &str)> = found.iter().map(|a| (a.pid, a.key)).collect();
         assert_eq!(keys, vec![(4, "antigravity"), (6, "gemini")]);
         assert!(agents_under(&procs, &[]).is_empty());
+    }
+
+    /// A Neuron dev build started from the chat (`npm run dev:isolated`): its quota checks and its own chats' agents
+    /// are not this chat's sub-agents.
+    #[test]
+    fn another_neuron_is_not_looked_into() {
+        let procs = vec![
+            p(1, 0, "claude.exe", "claude -p"),
+            p(2, 1, "node.exe", "node scripts/dev-isolated.mjs"),
+            p(3, 2, "neuron.exe", r"C:\repo\src-tauri\target\debug\neuron.exe"),
+            p(4, 3, "agy.exe", "agy --print /quota --output-format json"),
+            p(5, 3, "claude.exe", "claude -p --input-format stream-json"),
+            p(6, 1, "neuron", "/usr/bin/neuron --mcp-memory"),
+            p(7, 6, "codex", "codex exec x"),
+            // Still found next to it.
+            p(8, 1, "agy.exe", "agy --model gemini"),
+        ];
+        let keys: Vec<(u32, &str)> = agents_under(&procs, &[1]).iter().map(|a| (a.pid, a.key)).collect();
+        assert_eq!(keys, vec![(8, "antigravity")]);
     }
 
     /// A Codex chat on Linux: npm wrapper → native binary → sandbox helpers and shells (seen with codex-cli 0.172).
