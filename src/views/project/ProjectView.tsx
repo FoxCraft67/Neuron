@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ExtensionsBrowser } from "@/components/extensions/ExtensionsBrowser";
+import { isProjectScope } from "@/components/extensions/extensionMeta";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
+import { deviceOfProject } from "@/lib/deviceRouting";
+import { extensionsCacheKey, useExtensions } from "@/stores/extensions";
 import { useNav } from "@/stores/nav";
-import { useUi } from "@/stores/ui";
+import { type ProjectTab, useUi } from "@/stores/ui";
 import { ContextEditor } from "./ContextEditor";
 import { GitCard } from "./GitCard";
 import { ProjectChats } from "./ProjectChats";
 import { ProjectHeader } from "./ProjectHeader";
 import { RecentFilesCard } from "./RecentFilesCard";
 import { useProjectData } from "./useProjectData";
-
-type ProjectTab = "context" | "chats";
 
 interface ProjectViewProps {
   projectId: string;
@@ -48,18 +50,33 @@ export function ProjectView({ projectId, tab }: ProjectViewProps) {
   );
 
   const [activeTab, setActiveTab] = useState<ProjectTab>(tab ?? "context");
+  const projectDevice = deviceOfProject(projectId);
+  const extCacheKey = extensionsCacheKey({ projectId, device: projectDevice });
+  const extSnapshot = useExtensions((s) => s.entries[extCacheKey]?.snapshot ?? null);
 
   useEffect(() => {
     setActiveTab(tab ?? "context");
   }, [projectId, tab]);
 
+  useEffect(() => {
+    void useExtensions.getState().load({ projectId, device: projectDevice });
+  }, [projectId, projectDevice]);
+
+  const projectExtensionCount = useMemo(() => {
+    if (!extSnapshot) return 0;
+    const mcpCount = extSnapshot.mcps.filter((m) => isProjectScope(m.scope)).length;
+    const skillCount = extSnapshot.skills.filter((s) => isProjectScope(s.scope)).length;
+    return mcpCount + skillCount;
+  }, [extSnapshot]);
+
   const handleRefresh = useCallback(() => {
     reloadOverview();
     void useNav.getState().load();
-  }, [reloadOverview]);
+    void useExtensions.getState().load({ projectId, device: projectDevice }, true);
+  }, [reloadOverview, projectId, projectDevice]);
 
   const handleTabChange = (value: string) => {
-    if (value === "context" || value === "chats") {
+    if (value === "context" || value === "chats" || value === "extensions") {
       setActiveTab(value);
     }
   };
@@ -110,6 +127,14 @@ export function ProjectView({ projectId, tab }: ProjectViewProps) {
               {chatCount}
             </span>
           </TabsTrigger>
+          <TabsTrigger value="extensions">
+            <span>{t("extensions.tabLabel")}</span>
+            {projectExtensionCount > 0 && (
+              <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                {projectExtensionCount}
+              </span>
+            )}
+          </TabsTrigger>
         </TabsList>
 
         {/* Kept mounted: an unsaved draft must survive a detour through the Chats tab. */}
@@ -138,6 +163,10 @@ export function ProjectView({ projectId, tab }: ProjectViewProps) {
 
         <TabsContent value="chats" className="mt-2">
           <ProjectChats projectId={projectId} />
+        </TabsContent>
+
+        <TabsContent value="extensions" className="mt-2">
+          <ExtensionsBrowser mode="project" projectId={projectId} device={projectDevice} />
         </TabsContent>
       </Tabs>
     </div>

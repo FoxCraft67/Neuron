@@ -9,18 +9,21 @@ import type { AgentKind } from "@/bindings/AgentKind";
  * - memory: global memory (~/.neuron/memory.md) and its MCP server
  * - settings: Paramètres
  */
+export type ProjectTab = "context" | "chats" | "extensions";
+
 export type View =
   | { kind: "home" }
   /** `device`: paired computer preselected for a chat outside any project (phone app). */
   | { kind: "draft"; projectId: string | null; agent?: AgentKind; device?: string }
   | { kind: "thread"; id: string }
-  | { kind: "project"; id: string; tab?: "context" | "chats" }
+  | { kind: "project"; id: string; tab?: ProjectTab }
   | { kind: "memory" }
   | { kind: "settings"; section?: SettingsSectionTarget };
 
 export type SettingsSection =
   | "general"
   | "agents"
+  | "extensions"
   | "context"
   | "devices"
   | "notifications"
@@ -81,7 +84,7 @@ interface UiState {
    *  the chat is created on send. */
   startChat: (projectId?: string | null, agent?: AgentKind, device?: string) => void;
   /** Open a project page. */
-  openProject: (id: string, tab?: "context" | "chats") => void;
+  openProject: (id: string, tab?: ProjectTab) => void;
   /** Open an existing chat (null = back to Accueil). */
   focusThread: (id: string | null) => void;
   selectProject: (id: string | null) => void;

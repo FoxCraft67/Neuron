@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { useScrollerHeightVar } from "@/hooks/useScrollerHeightVar";
 import { ContextMeter } from "@/components/chat/ContextMeter";
 import { ContextIndicator } from "@/components/context/ContextIndicator";
+import { ExtensionsIndicator } from "@/components/extensions/ExtensionsIndicator";
 import {
   Archive,
   ArchiveRestore,
@@ -310,6 +311,12 @@ export const ThreadHeader = memo(function ThreadHeader({
             />
           )}
           <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} />
+          <ExtensionsIndicator
+            threadId={threadId}
+            agent={live.agent}
+            projectId={linkedProjectId}
+            device={device}
+          />
           {live.hasContext && <ContextIndicator threadId={threadId} projectId={live.projectId} />}
           {statusMeta.active && (
             <Button

@@ -8,8 +8,14 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
+import type { AddMcpServerInput } from "@/bindings/AddMcpServerInput";
 import type { AgentAccess } from "@/bindings/AgentAccess";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
+import type { AgentExtensionsSnapshot } from "@/bindings/AgentExtensionsSnapshot";
+import type { CreateSkillInput } from "@/bindings/CreateSkillInput";
+import type { ExtensionScope } from "@/bindings/ExtensionScope";
+import type { McpHealthResult } from "@/bindings/McpHealthResult";
+import type { SkillDocument } from "@/bindings/SkillDocument";
 import type { CliUpdateInfo } from "@/bindings/CliUpdateInfo";
 import type { AppInfo } from "@/bindings/AppInfo";
 import type { ChatItem } from "@/bindings/ChatItem";
@@ -478,6 +484,62 @@ export const ipc = {
   cliUpdates: (refresh = false) => invoke<CliUpdateInfo[]>("cli_updates", { refresh }),
   /** Opens a terminal running the CLI's own updater (`claude update`, `codex update`, `agy update`). */
   updateCli:(agent: AgentKind) => invoke<void>("update_cli", { agent }),
+  /** MCP servers, skills, and config paths (global, per-project, or per-thread; routes to paired hosts). */
+  listAgentExtensions: (opts?: {
+    projectId?: string | null;
+    threadId?: string | null;
+    agent?: AgentKind | null;
+    device?: string | null;
+  }): Promise<AgentExtensionsSnapshot> => {
+    const projectId = opts?.projectId ?? null;
+    const threadId = opts?.threadId ?? null;
+    const agent = opts?.agent ?? null;
+    const device =
+      opts?.device ?? (threadId ? deviceOfThread(threadId) : projectId ? deviceOfProject(projectId) : null);
+    return call<AgentExtensionsSnapshot>(device, "list_agent_extensions", { projectId, threadId, agent });
+  },
+  /** Read a skill Markdown file for in-app preview (restricted to allowed skill roots). */
+  readSkillFile: (
+    path: string,
+    opts?: { projectId?: string | null; threadId?: string | null; device?: string | null },
+  ): Promise<SkillDocument> => {
+    const projectId = opts?.projectId ?? null;
+    const threadId = opts?.threadId ?? null;
+    const device =
+      opts?.device ?? (threadId ? deviceOfThread(threadId) : projectId ? deviceOfProject(projectId) : null);
+    return call<SkillDocument>(device, "read_skill_file", { path, projectId, threadId });
+  },
+  /** Open a local MCP config file or skill file/folder with the OS default application (local only). */
+  openExtensionPath: (path: string, projectId: string | null = null, threadId: string | null = null): Promise<void> =>
+    invoke<void>("open_extension_path", { path, projectId, threadId }),
+  /** Add an MCP server via the agent CLI's official `mcp add` command (local only). */
+  addMcpServer: (input: AddMcpServerInput): Promise<void> => invoke<void>("add_mcp_server", { input }),
+  /** Remove an MCP server via the agent CLI's official `mcp remove` command (local only). */
+  removeMcpServer: (
+    agent: AgentKind,
+    name: string,
+    scope: ExtensionScope,
+    projectId: string | null = null,
+  ): Promise<void> => invoke<void>("remove_mcp_server", { agent, name, scope, projectId }),
+  /** Enable or disable an MCP server (Antigravity global or Claude Code per project; local only). */
+  setMcpEnabled: (
+    agent: AgentKind,
+    name: string,
+    scope: ExtensionScope,
+    enabled: boolean,
+    projectId: string | null = null,
+  ): Promise<void> => invoke<void>("set_mcp_enabled", { agent, name, scope, enabled, projectId }),
+  /** Run an opt-in health check on a single MCP server (local only). */
+  checkMcpHealth: (
+    agent: AgentKind,
+    name: string,
+    projectId: string | null = null,
+  ): Promise<McpHealthResult> => invoke<McpHealthResult>("check_mcp_health", { agent, name, projectId }),
+  /** Create a new `<root>/<name>/SKILL.md` file (local only). Returns the created file path. */
+  createSkill: (input: CreateSkillInput): Promise<string> => invoke<string>("create_skill", { input }),
+  /** Delete a user/project skill folder, or unlink a symlink/junction safely (local only). */
+  deleteSkill: (filePath: string, projectId: string | null = null): Promise<void> =>
+    invoke<void>("delete_skill", { filePath, projectId }),
   /** Native folder picker; resolves to null when cancelled. */
   pickDirectory: async (defaultPath?: string): Promise<string | null> => {
     const picked = await openDialog({ directory: true, multiple: false, ...(defaultPath ? { defaultPath } : {}) });
