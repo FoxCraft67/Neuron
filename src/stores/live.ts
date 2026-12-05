@@ -5,11 +5,21 @@
  */
 import { create } from "zustand";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
-import type { ThreadStatus } from "@/bindings/ThreadStatus";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
 import { ipc } from "@/lib/ipc";
 import { keepIfSame } from "@/lib/sameValue";
 import { STATUS } from "@/lib/status";
+import { useUi } from "@/stores/ui";
+import {
+  type Attention,
+  attentionFor,
+  clearThreadAttention,
+  reconcileAttentionOnHydrate,
+  reconcileAttentionOnStatus,
+} from "./liveAttention";
+
+export type { Attention };
+export { attentionFor };
 
 export interface LiveThread extends ThreadSummary {
   detail: string | null;
@@ -20,9 +30,6 @@ export interface LiveThread extends ThreadSummary {
   /** Background tasks currently running in this chat's live session (0 when none). */
   backgroundTasks: number;
 }
-
-/** Why a background thread wants attention. */
-export type Attention = "done" | "approval" | "error";
 
 /** Finished threads stay visible in the dock for this long. */
 export const DOCK_LINGER_MS = 15 * 60_000;
@@ -55,13 +62,30 @@ function writeDismissed(map: Record<string, number>) {
   }
 }
 
+/** Live-relevant events (high-frequency / timeline-only events never change any `LiveThread` field). */
+function isLiveRelevant(event: AgentEventEnvelope["event"]): boolean {
+  switch (event.kind) {
+    case "MessageDelta":
+    case "MessageCompleted":
+    case "CommandOutput":
+    case "ToolCallStart":
+    case "ToolCallResult":
+    case "TaskNotification":
+    case "SubagentUpdate":
+    case "TurnSummary":
+      return false;
+    default:
+      return true;
+  }
+}
+
 interface LiveState {
   threads: Record<string, LiveThread>;
   attention: Record<string, Attention>;
   /** Threads manually closed from the Live threads dock (`id -> dismissedAtMs`). */
   dockDismissed: Record<string, number>;
 
-  hydrate: (summaries: ThreadSummary[]) => void;
+  hydrate: (summaries: ThreadSummary[], focusedThreadId?: string | null) => void;
   applyEvent: (envelope: AgentEventEnvelope, focusedThreadId: string | null) => void;
   setTitle: (threadId: string, title: string) => void;
   markSeen: (id: string) => void;
@@ -90,27 +114,22 @@ function fromSummary(s: ThreadSummary, previous?: LiveThread): LiveThread {
   };
 }
 
-export function attentionFor(status: ThreadStatus): Attention | null {
-  if (status === "done") return "done";
-  if (status === "awaiting_approval") return "approval";
-  if (status === "error") return "error";
-  return null;
-}
-
-/** Threads whose metadata is being fetched, to avoid duplicate `get_thread` calls. */
-const pending = new Set<string>();
+/** Events buffered per unhydrated thread while its `getThread` call is in flight. */
+const pendingEvents = new Map<string, AgentEventEnvelope[]>();
+const MAX_QUEUED_EVENTS = 64;
 
 export const useLive = create<LiveState>((set, get) => ({
   threads: {},
   attention: {},
   dockDismissed: readDismissed(),
 
-  hydrate: (summaries) =>
+  hydrate: (summaries, focusedThreadId = useUi.getState().focusedThreadId) =>
     set((state) => {
       // Periodic refreshes mostly bring unchanged rows: keep those objects (and the map itself when nothing
       // changed), otherwise every chat in the sidebar, dock and header re-renders at each refresh.
       let threads: Record<string, LiveThread> | null = null;
       let dockDismissed: Record<string, number> | null = null;
+      let attention = state.attention;
       for (const s of summaries) {
         const prev = state.threads[s.id];
         // Never let an older DB snapshot overwrite fresher live state (status, tokens, timers)…
@@ -141,6 +160,7 @@ export const useLive = create<LiveState>((set, get) => ({
           threads ??= { ...state.threads };
           threads[s.id] = kept;
         }
+        attention = reconcileAttentionOnHydrate(attention, s.id, prev?.status, next.status, focusedThreadId);
         // A dismissed thread re-enters the dock when a new run starts after it was closed.
         const dismissedAt = state.dockDismissed[s.id];
         if (
@@ -154,23 +174,66 @@ export const useLive = create<LiveState>((set, get) => ({
         }
       }
       if (dockDismissed) writeDismissed(dockDismissed);
-      if (!threads && !dockDismissed) return state;
+      if (!threads && !dockDismissed && attention === state.attention) return state;
       return {
         ...(threads ? { threads } : {}),
         ...(dockDismissed ? { dockDismissed } : {}),
+        ...(attention !== state.attention ? { attention } : {}),
       };
     }),
 
-  applyEvent: ({ threadId, ts, event }, focusedThreadId) => {
+  applyEvent: (envelope, focusedThreadId) => {
+    const { threadId, ts, event } = envelope;
     const current = get().threads[threadId];
     if (!current) {
-      if (!pending.has(threadId)) {
-        pending.add(threadId);
+      const isFirst = !pendingEvents.has(threadId);
+      let queue = pendingEvents.get(threadId);
+      if (!queue) {
+        queue = [];
+        pendingEvents.set(threadId, queue);
+      }
+      if (isLiveRelevant(event)) {
+        if (queue.length >= MAX_QUEUED_EVENTS) queue.shift();
+        queue.push(envelope);
+      }
+      if (isFirst) {
         ipc
           .getThread(threadId)
-          .then((summary) => get().hydrate([summary]))
-          .catch(() => undefined)
-          .finally(() => pending.delete(threadId));
+          .then((summary) => {
+            const queued = pendingEvents.get(threadId) ?? [];
+            pendingEvents.delete(threadId);
+            get().hydrate([summary], useUi.getState().focusedThreadId);
+            let latestQueuedAttention: Attention | null = null;
+            for (const item of queued) {
+              const ev = item.event;
+              if (ev.kind === "ThreadStatusChanged") latestQueuedAttention = attentionFor(ev.status);
+              else if (ev.kind === "PermissionRequest") latestQueuedAttention = "approval";
+              else if (ev.kind === "PermissionResolved" && latestQueuedAttention === "approval") {
+                latestQueuedAttention = null;
+              } else if (ev.kind === "ThreadError" && ev.fatal) latestQueuedAttention = "error";
+              else if (ev.kind === "UserMessage") latestQueuedAttention = null;
+
+              if (item.ts > summary.updatedAt) {
+                get().applyEvent(item, useUi.getState().focusedThreadId);
+              }
+            }
+            const after = get().threads[threadId];
+            const currentFocused = useUi.getState().focusedThreadId;
+            if (
+              after &&
+              latestQueuedAttention !== null &&
+              attentionFor(after.status) === latestQueuedAttention &&
+              threadId !== currentFocused &&
+              !(threadId in get().attention)
+            ) {
+              set((state) => ({
+                attention: reconcileAttentionOnStatus(state.attention, threadId, after.status, currentFocused),
+              }));
+            }
+          })
+          .catch(() => {
+            pendingEvents.delete(threadId);
+          });
       }
       return;
     }
@@ -180,21 +243,8 @@ export const useLive = create<LiveState>((set, get) => ({
       return;
     }
 
-    // High-frequency / timeline-only events never change any `LiveThread` field (or SQLite `threads.updated_at`).
     // Returning before `set` avoids cloning `threads` and re-rendering the shell/sidebar/header on every token.
-    switch (event.kind) {
-      case "MessageDelta":
-      case "MessageCompleted":
-      case "CommandOutput":
-      case "ToolCallStart":
-      case "ToolCallResult":
-      case "TaskNotification":
-      case "SubagentUpdate":
-      case "TurnSummary":
-        return;
-      default:
-        break;
-    }
+    if (!isLiveRelevant(event)) return;
 
     set((state) => {
       const t = state.threads[threadId];
@@ -219,8 +269,7 @@ export const useLive = create<LiveState>((set, get) => ({
             delete dockDismissed[threadId];
             writeDismissed(dockDismissed);
           }
-          const why = attentionFor(event.status);
-          if (why && threadId !== focusedThreadId) attention = { ...attention, [threadId]: why };
+          attention = reconcileAttentionOnStatus(attention, threadId, event.status, focusedThreadId);
           break;
         }
         case "TokenUsageUpdate":
@@ -245,16 +294,15 @@ export const useLive = create<LiveState>((set, get) => ({
             errorMessage: event.message,
             ...(event.fatal ? { status: "error" as const, detail: null, endedAt: ts } : {}),
           };
-          if (event.fatal && threadId !== focusedThreadId) attention = { ...attention, [threadId]: "error" };
+          if (event.fatal) attention = reconcileAttentionOnStatus(attention, threadId, "error", focusedThreadId);
           break;
         case "PermissionRequest":
           next = { ...next, status: "awaiting_approval", detail: event.toolName };
-          if (threadId !== focusedThreadId) attention = { ...attention, [threadId]: "approval" };
+          attention = reconcileAttentionOnStatus(attention, threadId, "awaiting_approval", focusedThreadId);
           break;
         case "PermissionResolved":
           if (attention[threadId] === "approval") {
-            attention = { ...attention };
-            delete attention[threadId];
+            attention = clearThreadAttention(attention, threadId);
           }
           break;
         case "PermissionModeChanged":
@@ -267,6 +315,7 @@ export const useLive = create<LiveState>((set, get) => ({
           next = { ...next, taskPlan: event.tasks };
           break;
         case "UserMessage":
+          attention = clearThreadAttention(attention, threadId);
           break;
       }
       return { threads: { ...state.threads, [threadId]: next }, attention, dockDismissed };

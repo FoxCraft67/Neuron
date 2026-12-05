@@ -92,7 +92,6 @@ const shell = {
   winMaximize: "Agrandir",
   winRestore: "Restaurer",
   // DockCard
-  attentionDone: "Terminé",
   attentionApproval: "À valider",
   dockCardAria: "{title} — {agent}, {status}. Entrée pour ouvrir le chat",
   subagentCount: (v) => (Number(v.n) <= 1 ? `${v.n} sous-agent` : `${v.n} sous-agents`),
