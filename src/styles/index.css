@@ -274,6 +274,35 @@ html.quick-window body {
   background: transparent;
 }
 
+/* Chat scroll container: its scrollbar lies outside the content, so the sticky bars (chat header, composer) stop
+   short of it and leave a gap next to the panel on the right. A custom scrollbar whose background continues them:
+   here the header's bottom line, in the glass theme their tints. Heights published by ThreadHeader / Composer
+   (`--chat-header-h`, `--composer-h`). `scrollbar-*` back to auto, otherwise `::-webkit-scrollbar` is ignored. */
+[data-surface="main"]:has(header[data-surface="bar"]) {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+[data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar {
+  width: 10px;
+  background: linear-gradient(
+    to bottom,
+    transparent calc(var(--chat-header-h, 61px) - 1px),
+    var(--border) calc(var(--chat-header-h, 61px) - 1px) var(--chat-header-h, 61px),
+    transparent var(--chat-header-h, 61px)
+  );
+}
+[data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background: var(--muted) padding-box;
+}
+[data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground) padding-box;
+}
+
 /* ---- Theme « Verre liquide » (data-theme="glass", src/stores/theme.ts) -----------------------------------------
    Same layout. Clear glass panes (barely tinted, thin bright rim, light top edge) over:
    - what is behind the window, blurred by Windows 11 (data-backdrop="blur", Acrylic set by desktop.rs) or as is
@@ -358,31 +387,18 @@ html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) header[data-surfa
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-/* The scrollbar's track is outside the content, so the bars stop short of it: an empty strip between them and the
-   panel on the right. The track gets the same tints (header fade at the top, the composer bar at the bottom over a
-   window backdrop, `--composer-h` set by the Composer). Custom scrollbar: `scrollbar-*` back to auto. */
+/* Scrollbar beside the chat bars: painted like them (see the chat scroll container, before this theme). */
 html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) [data-surface="main"]:has(header[data-surface="bar"]) {
   --glass-track-top:
-    var(--glass-bar) 0, var(--glass-bar) 60px, var(--glass-bar-soft) calc(60px + 0.6rem), transparent calc(60px + 2.5rem);
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-html[data-theme="glass"]:is([data-backdrop], [data-wallpaper])
-  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar {
-  width: 10px;
-}
-html[data-theme="glass"]:is([data-backdrop], [data-wallpaper])
-  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 9999px;
-  background: var(--muted) padding-box;
+    var(--glass-bar) 0, var(--glass-bar) var(--chat-header-h, 60px),
+    var(--glass-bar-soft) calc(var(--chat-header-h, 60px) + 0.625rem), transparent calc(var(--chat-header-h, 60px) + 2.5rem);
 }
 html[data-theme="glass"][data-wallpaper]
-  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-track {
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar {
   background: linear-gradient(to bottom, var(--glass-track-top));
 }
 html[data-theme="glass"][data-backdrop]
-  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar-track {
+  [data-surface="main"]:has(header[data-surface="bar"])::-webkit-scrollbar {
   background: linear-gradient(
     to bottom,
     var(--glass-track-top),
@@ -390,6 +406,10 @@ html[data-theme="glass"][data-backdrop]
     var(--glass-bar) calc(100% - var(--composer-h, 0px)),
     var(--glass-bar) 100%
   );
+}
+/* Rounded content: the thumb stays clear of the corners (the scrollbar isn't clipped by the radius). */
+html[data-theme="glass"] [data-surface="main"]::-webkit-scrollbar-track {
+  margin-block: 0.5rem;
 }
 html[data-theme="glass"]:is([data-backdrop], [data-wallpaper]) header[data-surface="bar"]::after {
   content: "";

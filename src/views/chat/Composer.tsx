@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { useScrollerHeightVar } from "@/hooks/useScrollerHeightVar";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { Attachment } from "@/bindings/Attachment";
@@ -159,20 +160,8 @@ export const Composer = memo(function Composer({
   const composerHeight = useLayout((s) => s.composerHeight);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-  // The bar's height, for the page's scroll container (`--composer-h`): the glass theme tints the scrollbar's
-  // track beside it the same way, so no empty strip shows between the bar and the panel on its right.
-  useEffect(() => {
-    const bar = barRef.current;
-    const scroller = bar?.closest<HTMLElement>('[data-surface="main"]');
-    if (!bar || !scroller) return;
-    const observer = new ResizeObserver(() => scroller.style.setProperty("--composer-h", `${bar.offsetHeight}px`));
-    observer.observe(bar);
-    return () => {
-      observer.disconnect();
-      scroller.style.removeProperty("--composer-h");
-    };
-  }, []);
+  // The bar's height (`--composer-h`): the scrollbar's track beside it is painted the same way, no empty strip.
+  const barRef = useScrollerHeightVar("--composer-h");
   const resizeDragRef = useRef<{ y: number; height: number; moved: boolean } | null>(null);
 
   const device = slashDevice !== undefined ? slashDevice : threadId ? deviceOfThread(threadId) : null;
