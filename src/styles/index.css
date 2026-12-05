@@ -407,7 +407,7 @@ html[data-theme="glass"][data-backdrop]
     var(--glass-bar) 100%
   );
 }
-/* Rounded content: the thumb stays clear of the corners (the scrollbar isn't clipped by the radius). */
+/* Rounded content: the thumb stays clear of the corners; `[data-surface="main-wrap"]` clips the track itself. */
 html[data-theme="glass"] [data-surface="main"]::-webkit-scrollbar-track {
   margin-block: 0.5rem;
 }
@@ -502,7 +502,14 @@ html[data-theme="glass"] [data-slot="sidebar-inset"] {
 html[data-theme="glass"] [data-slot="sidebar-inset"] > header {
   border-bottom-color: transparent;
 }
-/* The content (and its bars' tints) is a rounded plate too, matching the corners of the panels beside it. */
+/* The content (and its bars' tints) is a rounded plate too, matching the corners of the panels beside it.
+   Clipped on the wrapper so Chromium/WebView2 also rounds `[data-surface="main"]`'s custom scrollbar at the
+   top-right and bottom-right corners (a scroll container's own `border-radius` does not clip its scrollbar). */
+html[data-theme="glass"] [data-surface="main-wrap"] {
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  overflow: clip;
+}
 html[data-theme="glass"] [data-surface="main"] {
   border-radius: var(--radius-xl);
 }

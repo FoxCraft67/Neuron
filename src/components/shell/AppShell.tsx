@@ -144,7 +144,7 @@ export function AppShell() {
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <ScrollRootContext.Provider value={scrollRoot}>
               {/* The content's frame: drawn above it (glass theme), so the sticky bars don't cover its edges. */}
-              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+              <div data-surface="main-wrap" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
                 <div ref={setScrollRoot} data-surface="main" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
                   <div
                     key={viewKey}
