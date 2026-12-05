@@ -8,13 +8,13 @@ import { installPasteGuard } from "@/lib/pasteGuard";
 import { getLang, setLang } from "@/i18n";
 import { diagnostics, ipc, isTauri, quickWindow, windowLabel } from "@/lib/ipc";
 import { IS_LINUX } from "@/lib/platform";
-import { applyCachedTheme, syncDesktopTheme } from "@/stores/theme";
+import { applyCachedLook, syncDesktopLook } from "@/stores/theme";
 
 // Linux (WebKitGTK): lighter effects, see the end of styles/index.css.
 if (IS_LINUX) document.documentElement.classList.add("platform-linux");
 // Themes dress the main window only (the quick prompt keeps its own floating card).
 const themed = windowLabel() === "main";
-if (themed) applyCachedTheme();
+if (themed) applyCachedLook();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root element missing");
@@ -42,7 +42,7 @@ if (isTauri()) {
       .getAppSettings()
       .then((s) => {
         if (s.language) setLang(s.language);
-        if (themed) void syncDesktopTheme(s.appearance.theme);
+        if (themed) void syncDesktopLook(s.appearance);
       })
       .catch(() => undefined);
   syncLanguage();

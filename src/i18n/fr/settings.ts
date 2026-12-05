@@ -36,8 +36,15 @@ const settings = {
   themeDescription: "Habillage de l'interface, la disposition ne change pas.",
   themeDefault: "Par défaut",
   themeGlass: "Verre liquide",
-  themeGlassNative: "Le bureau apparaît flouté derrière Neuron (Windows 11).",
-  themeGlassPainted: "Fond coloré peint derrière les surfaces en verre.",
+  backdrop: "Fond",
+  backdropDescription: "Ce qu'il y a derrière la fenêtre, flouté par Windows, ou ton image, que le verre déforme.",
+  backdropDescriptionPainted: "Des lueurs colorées peintes par Neuron, ou ton image, que le verre déforme.",
+  backdropWindow: "Derrière la fenêtre",
+  backdropPainted: "Lueurs colorées",
+  wallpaperCustom: "Ton image",
+  wallpaperPick: "Choisir une image…",
+  wallpaperChange: "Changer d'image…",
+  wallpaperImportFailed: "Image non importée",
 
   // GeneralSection
   idleTitle: "Arrêt des agents inactifs",

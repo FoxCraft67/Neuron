@@ -4,4 +4,12 @@ import type { Theme } from "./Theme";
 /**
  * Look of the interface (the layout never changes, only the surfaces).
  */
-export type AppearanceSettings = { theme: Theme, };
+export type AppearanceSettings = { theme: Theme, 
+/**
+ * Glass theme: the user's image as the backdrop (refracted by the glass) instead of what is behind the window.
+ */
+useWallpaper: boolean, 
+/**
+ * The user's image, copied into `<data_dir>/wallpapers/` (`import_wallpaper`).
+ */
+wallpaper: string | null, };

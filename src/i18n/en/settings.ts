@@ -37,8 +37,15 @@ const settings: Translation<typeof fr> = {
   themeDescription: "Look of the interface; the layout stays the same.",
   themeDefault: "Default",
   themeGlass: "Liquid glass",
-  themeGlassNative: "Your desktop shows blurred behind Neuron (Windows 11).",
-  themeGlassPainted: "A painted color backdrop behind the glass surfaces.",
+  backdrop: "Backdrop",
+  backdropDescription: "What is behind the window, blurred by Windows, or your own image, bent by the glass.",
+  backdropDescriptionPainted: "Color lights painted by Neuron, or your own image, bent by the glass.",
+  backdropWindow: "Behind the window",
+  backdropPainted: "Color lights",
+  wallpaperCustom: "Your image",
+  wallpaperPick: "Choose an image…",
+  wallpaperChange: "Change image…",
+  wallpaperImportFailed: "Image not imported",
 
   // GeneralSection
   idleTitle: "Stop idle agents",

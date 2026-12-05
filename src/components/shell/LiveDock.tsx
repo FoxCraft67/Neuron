@@ -68,6 +68,7 @@ export function LiveDock() {
     >
       {rendered && (
         <aside
+          data-surface="panel"
           className={cn(
             "flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
             "transition-[opacity,transform] duration-200 ease-snappy",

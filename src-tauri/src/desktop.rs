@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Window, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::app_settings::{AppSettings, Theme};
+use crate::app_settings::{AppSettings, AppearanceSettings, Theme};
 
 /// Argument given to the autostart entry: start hidden in the tray.
 pub const BACKGROUND_ARG: &str = "--background";
@@ -42,25 +42,25 @@ pub fn native_backdrop(app: &AppHandle) -> bool {
 const OPAQUE_BACKGROUND: tauri::window::Color = tauri::window::Color(10, 10, 10, 255);
 
 /// Windows 11 22H2+ (build 22523+): Acrylic is a DWM system backdrop. Before that, `window-vibrancy` falls back to
-/// the old blur-behind, which lags while moving or resizing the window: the theme stays CSS-only there.
+/// the old blur-behind, which lags while moving or resizing the window: no desktop backdrop there.
 #[cfg(windows)]
-fn system_backdrop_supported() -> bool {
+pub fn system_backdrop_supported() -> bool {
     sysinfo::System::kernel_version()
         .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok()).max())
         .is_some_and(|build| build >= 22523)
 }
 
-/// Main window backdrop for the theme: « Verre » = transparent webview over Acrylic (Windows 11 only; the main window
-/// is created `transparent` on Windows, see `tauri.linux.conf.json` for Linux). Returns whether it is active.
-fn apply_theme(app: &AppHandle, theme: Theme) -> bool {
+#[cfg(not(windows))]
+pub fn system_backdrop_supported() -> bool {
+    false
+}
+
+/// Main window backdrop: glass theme without the user's image = transparent webview over Acrylic, i.e. what is
+/// behind the window blurred by Windows (Windows 11 only; the main window is created `transparent` on Windows, see
+/// `tauri.linux.conf.json` for Linux). Returns whether it is on.
+fn apply_theme(app: &AppHandle, look: &AppearanceSettings) -> bool {
     let Some(window) = app.get_webview_window(MAIN) else { return false };
-    #[cfg(windows)]
-    let wanted = theme == Theme::Glass && system_backdrop_supported();
-    #[cfg(not(windows))]
-    let wanted = {
-        let _ = theme;
-        false
-    };
+    let wanted = look.theme == Theme::Glass && !look.shows_wallpaper() && system_backdrop_supported();
     let desktop = app.state::<Desktop>();
     if wanted == desktop.native_backdrop.load(Ordering::Relaxed) {
         return wanted;
@@ -249,7 +249,7 @@ fn sync_autostart_setting(app: &AppHandle, settings: &AppSettings) -> AppSetting
 /// Applies the desktop part of the settings (startup and after each save). Returns the problems to show.
 pub fn apply(app: &AppHandle, settings: &AppSettings) -> Vec<String> {
     app.state::<Desktop>().close_to_tray.store(settings.background.close_to_tray, Ordering::Relaxed);
-    apply_theme(app, settings.appearance.theme);
+    apply_theme(app, &settings.appearance);
     [apply_shortcut(app, settings), apply_autostart(app, settings)]
         .into_iter()
         .filter_map(Result::err)

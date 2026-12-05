@@ -46,11 +46,57 @@ pub async fn update_app_settings(
     Err(AppError::Invalid(problems.join(" · ")))
 }
 
-/// Whether the main window shows the native blurred backdrop (« Verre » theme on Windows 11): the page then keeps its
-/// background transparent. Applied with the settings (`desktop::apply`).
+/// Native backdrop of the main window (glass theme on Windows 11), applied with the settings.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowBackdrop {
+    /// This system can show the blurred desktop behind Neuron (Windows 11 22H2+).
+    pub supported: bool,
+    /// It is shown now: the page keeps its background transparent.
+    pub active: bool,
+}
+
 #[tauri::command]
-pub async fn window_backdrop(app: AppHandle) -> AppResult<bool> {
-    Ok(crate::desktop::native_backdrop(&app))
+pub async fn window_backdrop(app: AppHandle) -> AppResult<WindowBackdrop> {
+    Ok(WindowBackdrop {
+        supported: crate::desktop::system_backdrop_supported(),
+        active: crate::desktop::native_backdrop(&app),
+    })
+}
+
+/// Largest image accepted as a wallpaper.
+const MAX_WALLPAPER_BYTES: u64 = 40 * 1024 * 1024;
+const WALLPAPER_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp"];
+
+/// Copies the user's image into `<data_dir>/wallpapers/` (served by the asset protocol) and returns the copy's path,
+/// to store in `appearance.wallpaper`. The previous image is removed.
+#[tauri::command]
+pub async fn import_wallpaper(state: State<'_, Shared>, path: String) -> AppResult<String> {
+    let source = std::path::PathBuf::from(&path);
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| WALLPAPER_EXTENSIONS.contains(&e.as_str()))
+        .ok_or_else(|| {
+            AppError::Invalid(crate::tr!("format d'image non pris en charge", "unsupported image format"))
+        })?;
+    let meta = tokio::fs::metadata(&source).await?;
+    if !meta.is_file() || meta.len() > MAX_WALLPAPER_BYTES {
+        return Err(AppError::Invalid(crate::tr!("image trop lourde (40 Mo max)", "image too large (40 MB max)")));
+    }
+    let dir = app_settings::wallpapers_dir(&state.paths.data_dir);
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut entries = tokio::fs::read_dir(&dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_name().to_string_lossy().starts_with("custom-") {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+    let target = dir.join(format!("custom-{}.{ext}", uuid::Uuid::new_v4()));
+    tokio::fs::copy(&source, &target).await?;
+    Ok(target.to_string_lossy().into_owned())
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

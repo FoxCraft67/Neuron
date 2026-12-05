@@ -84,6 +84,13 @@ pub fn run() {
             }) {
                 tracing::warn!(%err, "attachments folder not served");
             }
+            // The user's wallpaper (glass theme), same protocol, limited to its folder.
+            let wallpapers_dir = app_settings::wallpapers_dir(&state.paths.data_dir);
+            if let Err(err) = std::fs::create_dir_all(&wallpapers_dir).map_err(|e| e.to_string()).and_then(|()| {
+                app.asset_protocol_scope().allow_directory(&wallpapers_dir, true).map_err(|e| e.to_string())
+            }) {
+                tracing::warn!(%err, "wallpapers folder not served");
+            }
             // The identity (name + icon in the registry) belongs to the installed app.
             if !isolated_dev {
                 let handle = app.handle().clone();
@@ -169,6 +176,7 @@ pub fn run() {
             commands::settings::get_app_settings,
             commands::settings::update_app_settings,
             commands::settings::window_backdrop,
+            commands::settings::import_wallpaper,
             commands::settings::test_generic_cli,
             commands::pricing::pricing_status,
             commands::pricing::refresh_prices,

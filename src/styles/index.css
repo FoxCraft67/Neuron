@@ -275,53 +275,65 @@ html.quick-window body {
 }
 
 /* ---- Theme « Verre liquide » (data-theme="glass", src/stores/theme.ts) -----------------------------------------
-   Same layout, translucent surfaces with a light edge over a colored backdrop: the desktop blurred by Windows 11
-   (data-backdrop="native", Acrylic set by desktop.rs on a transparent page) or painted gradients (phone, Linux,
-   Windows 10). The quick prompt window is never themed. Unlayered rules: they win over the Tailwind utilities. */
+   Same layout. Clear glass panes (barely tinted, thin bright rim, light top edge) over:
+   - what is behind the window, blurred by Windows 11 (data-backdrop="native", Acrylic set by desktop.rs, page
+     transparent);
+   - or the user's image (data-wallpaper, `--glass-wallpaper`), which the panes refract;
+   - otherwise painted color lights (Windows 10, Linux, phone).
+   Refraction = `#neuron-liquid` (SVG filter in `backdrop-filter`, Chromium only: the plain blur stays as the
+   fallback): always on floating panes (menus, dialogs over the content), on cards and the sidebar only over an image.
+   The quick prompt window is never themed. Unlayered rules: they win over the Tailwind utilities. */
 html[data-theme="glass"] {
-  --background: oklch(0.15 0.015 275 / 58%);
-  --card: oklch(0.3 0.014 275 / 28%);
-  --popover: oklch(0.19 0.014 275 / 80%);
-  --secondary: oklch(1 0 0 / 8%);
-  --muted: oklch(1 0 0 / 8%);
-  --accent: oklch(1 0 0 / 10%);
-  --border: oklch(1 0 0 / 13%);
-  --input: oklch(1 0 0 / 16%);
-  --muted-foreground: oklch(0.78 0.012 275);
-  --sidebar: oklch(0.15 0.015 275 / 32%);
-  --sidebar-accent: oklch(1 0 0 / 9%);
-  --sidebar-border: oklch(1 0 0 / 11%);
-  /* Top edge catching the light, and the blur of floating glass. */
-  --glass-edge: oklch(1 0 0 / 14%);
-  --glass-blur: blur(24px) saturate(170%);
-  --glass-lights:
+  --background: oklch(0.17 0.012 270 / 40%);
+  --card: oklch(1 0 0 / 6%);
+  --popover: oklch(0.2 0.012 270 / 50%);
+  --secondary: oklch(1 0 0 / 10%);
+  --muted: oklch(1 0 0 / 10%);
+  --accent: oklch(1 0 0 / 13%);
+  --border: oklch(1 0 0 / 20%);
+  --input: oklch(1 0 0 / 20%);
+  --muted-foreground: oklch(0.86 0.01 270);
+  --sidebar: oklch(1 0 0 / 5%);
+  --sidebar-accent: oklch(1 0 0 / 13%);
+  --sidebar-border: oklch(1 0 0 / 18%);
+  --glass-rim: oklch(1 0 0 / 24%);
+  --glass-edge: inset 0 1px 0 0 oklch(1 0 0 / 36%), inset 0 -1px 0 0 oklch(1 0 0 / 8%);
+  --glass-depth: 0 10px 30px -12px oklch(0 0 0 / 50%);
+  --glass-frost: blur(10px) saturate(170%) brightness(1.06);
+  --glass-liquid: url(#neuron-liquid) blur(5px) saturate(170%) brightness(1.06);
+  background: oklch(0.12 0.02 270);
+}
+/* Painted lights (no native backdrop, no image). */
+html[data-theme="glass"] body {
+  background:
     radial-gradient(55rem 38rem at 0% 0%, oklch(0.55 0.19 285 / 42%), transparent 65%),
     radial-gradient(48rem 36rem at 100% 15%, oklch(0.62 0.13 200 / 30%), transparent 65%),
-    radial-gradient(60rem 42rem at 60% 110%, oklch(0.55 0.17 340 / 26%), transparent 65%);
-  background: oklch(0.13 0.02 275);
+    radial-gradient(60rem 42rem at 60% 110%, oklch(0.55 0.17 340 / 26%), transparent 65%),
+    oklch(0.13 0.02 275);
 }
-html[data-theme="glass"] body {
-  background: var(--glass-lights), oklch(0.13 0.02 275);
+/* The user's image, dimmed a little so that white text always reads. */
+html[data-theme="glass"][data-wallpaper] body {
+  background:
+    linear-gradient(oklch(0.1 0.02 270 / 34%), oklch(0.1 0.02 270 / 34%)),
+    var(--glass-wallpaper, none) center / cover no-repeat fixed,
+    oklch(0.12 0.02 270);
 }
-/* Windows 11: the window itself is blurred glass, the page only tints it. */
+/* Windows 11: the window itself shows what is behind it, blurred; the page only tints it a little. */
 html[data-theme="glass"][data-backdrop="native"] {
   background: transparent;
-  --glass-lights:
-    radial-gradient(55rem 38rem at 0% 0%, oklch(0.55 0.19 285 / 24%), transparent 65%),
-    radial-gradient(48rem 36rem at 100% 15%, oklch(0.62 0.13 200 / 16%), transparent 65%),
-    radial-gradient(60rem 42rem at 60% 110%, oklch(0.55 0.17 340 / 14%), transparent 65%);
 }
 html[data-theme="glass"][data-backdrop="native"] body {
-  background: var(--glass-lights), oklch(0.12 0.015 275 / 26%);
+  background: oklch(0.12 0.015 270 / 22%);
 }
-/* Layout surfaces let the backdrop through (the sidebar keeps its own tint). */
+/* Layout surfaces let the backdrop through (the sidebar is a glass pane of its own). */
 html[data-theme="glass"] [data-slot="sidebar-inset"],
 html[data-theme="glass"] [data-surface="app"] {
   background: transparent;
 }
-/* Glass panes: blurred, with a light top edge (`--tw-inset-shadow` joins the ring/shadow of the primitives). */
+/* Glass panes: rim + edge light (through Tailwind's shadow variables, so the primitives' ring stays) + frost. */
 html[data-theme="glass"] :is(
     [data-slot="card"],
+    [data-slot="sidebar-inner"],
     [data-slot="popover-content"],
     [data-slot="dropdown-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
@@ -332,24 +344,62 @@ html[data-theme="glass"] :is(
     [data-slot="sheet-content"],
     [data-slot="hover-card-content"]
   ) {
-  --tw-inset-shadow: inset 0 1px 0 0 var(--glass-edge);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  --tw-ring-color: var(--glass-rim);
+  --tw-inset-shadow: var(--glass-edge);
+  --tw-shadow: var(--glass-depth);
+  -webkit-backdrop-filter: var(--glass-frost);
+  backdrop-filter: var(--glass-frost);
 }
-/* Sticky bars over scrolling content (composer): frosted rather than see-through. */
+/* Liquid: floating panes bend the content under them; cards and the sidebar bend the user's image. */
+html[data-theme="glass"] :is(
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="context-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-slot="hover-card-content"]
+  ),
+html[data-theme="glass"][data-wallpaper]:not(.platform-phone) :is([data-slot="card"], [data-slot="sidebar-inner"]) {
+  backdrop-filter: var(--glass-liquid);
+}
+/* Side panels (sidebar, Threads live) float as rounded glass plates, a little off the window's edges. */
+html[data-theme="glass"] [data-slot="sidebar-container"] {
+  border-color: transparent;
+  padding: 0.5rem 0 0.5rem 0.5rem;
+}
+html[data-theme="glass"] :is([data-slot="sidebar-inner"], [data-surface="panel"]) {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim), var(--glass-depth);
+}
+html[data-theme="glass"] [data-surface="panel"] {
+  width: calc(100% - 0.5rem) !important;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+  border-width: 0;
+  background: var(--sidebar);
+  -webkit-backdrop-filter: var(--glass-frost);
+  backdrop-filter: var(--glass-frost);
+}
+/* Sticky bars over scrolling text (composer): frosted, no warp, so the text below doesn't wobble through. */
 html[data-theme="glass"] [data-surface="bar"] {
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+/* Switch knob: solid, the translucent background would turn it grey. */
+html[data-theme="glass"] [data-slot="setting-switch-thumb"][class*="translate-x-4"] {
+  background-color: oklch(0.2 0.01 270);
 }
 html[data-theme="glass"] ::selection {
-  background: oklch(0.62 0.16 285 / 45%);
+  background: oklch(0.7 0.12 250 / 45%);
 }
-/* Linux (WebKitGTK): no blur at all (repainted at every frame), so denser glass to stay readable. */
+/* Linux (WebKitGTK): no blur nor refraction (repainted at every frame), so denser glass to stay readable. */
 html.platform-linux[data-theme="glass"] {
-  --background: oklch(0.15 0.015 275 / 82%);
-  --card: oklch(0.22 0.014 275 / 72%);
-  --popover: oklch(0.19 0.014 275 / 97%);
-  --sidebar: oklch(0.15 0.015 275 / 70%);
+  --background: oklch(0.16 0.014 270 / 80%);
+  --card: oklch(0.2 0.014 270 / 66%);
+  --popover: oklch(0.19 0.014 270 / 96%);
+  --sidebar: oklch(0.16 0.014 270 / 62%);
 }
 html.platform-linux[data-theme="glass"] * {
   -webkit-backdrop-filter: none !important;
@@ -398,10 +448,17 @@ html.platform-linux[data-theme="glass"] * {
     oklch(0.13 0.02 275);
 }
 .theme-preview-glass .theme-preview-panel {
-  background: oklch(1 0 0 / 9%);
+  background: oklch(1 0 0 / 8%);
   box-shadow:
-    inset 0 1px 0 0 oklch(1 0 0 / 22%),
-    0 0 0 1px oklch(1 0 0 / 12%);
+    inset 0 1px 0 0 oklch(1 0 0 / 40%),
+    0 0 0 1px oklch(1 0 0 / 28%);
+}
+/* BackdropPicker: « behind the window » tile, a frosted blur of colors. */
+.backdrop-preview-window {
+  background:
+    radial-gradient(circle at 20% 30%, oklch(0.6 0.12 250 / 45%), transparent 55%),
+    radial-gradient(circle at 80% 70%, oklch(0.6 0.1 320 / 35%), transparent 55%),
+    oklch(0.24 0.01 270);
 }
 
 /* ---- Linux (WebKitGTK) --------------------------------------------------------------------------------------

@@ -37,6 +37,7 @@ export function SettingSwitch({
     >
       <span
         aria-hidden
+        data-slot="setting-switch-thumb"
         className={cn(
           "pointer-events-none block size-4 rounded-full shadow-xs transition-[transform,background-color] duration-150",
           checked ? "translate-x-4 bg-background" : "translate-x-0 bg-foreground/75",

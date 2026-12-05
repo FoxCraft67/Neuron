@@ -52,6 +52,22 @@ impl Default for AppSettings {
 #[ts(export)]
 pub struct AppearanceSettings {
     pub theme: Theme,
+    /// Glass theme: the user's image as the backdrop (refracted by the glass) instead of what is behind the window.
+    pub use_wallpaper: bool,
+    /// The user's image, copied into `<data_dir>/wallpapers/` (`import_wallpaper`).
+    pub wallpaper: Option<String>,
+}
+
+impl AppearanceSettings {
+    /// The glass shows the user's image (chosen, and there is one).
+    pub fn shows_wallpaper(&self) -> bool {
+        self.use_wallpaper && self.wallpaper.as_deref().is_some_and(|p| !p.trim().is_empty())
+    }
+}
+
+/// Folder of the user's wallpaper (served by the asset protocol).
+pub fn wallpapers_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("wallpapers")
 }
 
 /// Interface theme.
@@ -62,7 +78,8 @@ pub enum Theme {
     /// Flat dark shadcn surfaces.
     #[default]
     Default,
-    /// « Verre liquide »: translucent surfaces; on Windows 11 the window shows the blurred desktop (Acrylic).
+    /// « Verre liquide »: clear glass panes; on Windows 11 the window shows what is behind it, blurred by Windows
+    /// (Acrylic).
     Glass,
 }
 
@@ -278,6 +295,9 @@ pub fn save(conn: &Connection, mut next: AppSettings) -> AppResult<AppSettings> 
             n += 1;
         }
     }
+    if !next.appearance.shows_wallpaper() {
+        next.appearance.use_wallpaper = false;
+    }
     next.quick_launcher.shortcut = next.quick_launcher.shortcut.trim().to_string();
     if next.quick_launcher.shortcut.is_empty() {
         next.quick_launcher.shortcut = DEFAULT_QUICK_SHORTCUT.into();
@@ -301,6 +321,20 @@ mod tests {
         assert_eq!(s.appearance.theme, Theme::Default);
         assert_eq!(s.idle_shutdown_minutes, 7);
         assert_eq!(serde_json::to_value(Theme::Glass).unwrap(), serde_json::json!("glass"));
+    }
+
+    #[tokio::test]
+    async fn wallpaper_needs_an_image() {
+        let db = Db::open_in_memory().unwrap();
+        let mut next = AppSettings::default();
+        next.appearance.use_wallpaper = true;
+        let stored = db.call(move |c| save(c, next)).await.unwrap();
+        assert!(!stored.appearance.use_wallpaper);
+        let mut next = AppSettings::default();
+        next.appearance.use_wallpaper = true;
+        next.appearance.wallpaper = Some("C:/data/wallpapers/custom-1.png".into());
+        let stored = db.call(move |c| save(c, next)).await.unwrap();
+        assert!(stored.appearance.shows_wallpaper());
     }
 
     #[tokio::test]

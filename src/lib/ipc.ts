@@ -16,6 +16,7 @@ import type { ChatItem } from "@/bindings/ChatItem";
 import type { SubagentNode } from "@/bindings/SubagentNode";
 import type { AgyMcpStatus } from "@/bindings/AgyMcpStatus";
 import type { AppSettings } from "@/bindings/AppSettings";
+import type { WindowBackdrop } from "@/bindings/WindowBackdrop";
 import type { Attachment } from "@/bindings/Attachment";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { SlashCommand } from "@/bindings/SlashCommand";
@@ -416,8 +417,18 @@ export const ipc = {
   // Paramètres
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   updateAppSettings: (settings: AppSettings) => invoke<AppSettings>("update_app_settings", { settings }),
-  /** The main window shows the native blurred backdrop (« Verre » theme on Windows 11): keep the page transparent. */
-  windowBackdrop: () => invoke<boolean>("window_backdrop"),
+  /** Native blurred desktop behind the main window (glass theme, Windows 11): supported here, shown now. */
+  windowBackdrop: () => invoke<WindowBackdrop>("window_backdrop"),
+  /** Pick an image for the wallpaper, copy it into Neuron's data (returns the copy's path), or null when cancelled. */
+  pickWallpaper: async (): Promise<string | null> => {
+    const picked = await openDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp"] }],
+    });
+    if (typeof picked !== "string") return null;
+    return invoke<string>("import_wallpaper", { path: picked });
+  },
   testGenericCli: (profile: GenericCliProfile) => invoke<GenericCliTest>("test_generic_cli", { profile }),
   pricingStatus: () => invoke<PricingStatus>("pricing_status"),
   refreshPrices: () => invoke<PricingStatus>("refresh_prices"),

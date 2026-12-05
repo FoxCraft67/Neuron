@@ -9,7 +9,7 @@ import { useDevices } from "@/stores/devices";
 import { toast } from "@/stores/toast";
 import { SettingSwitch } from "@/views/settings/SettingSwitch";
 import { ThemePicker } from "@/components/theme/ThemePicker";
-import { applyTheme, useTheme } from "@/stores/theme";
+import { setLocalTheme, useTheme } from "@/stores/theme";
 import { useMobileUpdate } from "../mobileUpdate";
 
 /** This phone's name (shown on the computers) and whether it reaches them outside the local network. */
@@ -84,7 +84,7 @@ export function SettingsScreen() {
 
       <section className="flex flex-col gap-3">
         <h2 className="text-xs font-medium text-muted-foreground uppercase">{t("mobile.appearance")}</h2>
-        <ThemePicker value={theme} onChange={(next) => applyTheme(next)} touch />
+        <ThemePicker value={theme} onChange={setLocalTheme} touch />
       </section>
 
       <section className="flex flex-col gap-3">
