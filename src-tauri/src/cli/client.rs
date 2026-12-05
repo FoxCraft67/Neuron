@@ -65,6 +65,26 @@ async fn status(dir: &Path) -> AppResult<i32> {
         "{}",
         crate::tr!("Neuron {} — actif : {mode}, pid {}", "Neuron {} — running: {mode}, pid {}", info.version, info.pid)
     );
+    if info.version != env!("CARGO_PKG_VERSION") {
+        let hint = match info.mode {
+            InstanceMode::Serve if cfg!(target_os = "linux") => crate::tr!(
+                "! Version installée : {} — redémarre le service (`neuron service restart`) ou relance `neuron serve`.",
+                "! Installed version: {} — restart the service (`neuron service restart`) or restart `neuron serve`.",
+                env!("CARGO_PKG_VERSION")
+            ),
+            InstanceMode::Serve => crate::tr!(
+                "! Version installée : {} — relance `neuron serve` pour utiliser la nouvelle version.",
+                "! Installed version: {} — restart `neuron serve` to use the new version.",
+                env!("CARGO_PKG_VERSION")
+            ),
+            InstanceMode::App => crate::tr!(
+                "! Version installée : {} — redémarre Neuron pour utiliser la nouvelle version.",
+                "! Installed version: {} — restart Neuron to use the new version.",
+                env!("CARGO_PKG_VERSION")
+            ),
+        };
+        println!("{hint}");
+    }
     println!("{}", crate::tr!("Données : {}", "Data: {}", info.data_dir));
     print_webview_warning(info.webview.as_deref());
     println!();

@@ -191,12 +191,40 @@ offer_simulator_removal() {
   fi
 }
 
+# User systemd unit installed by `neuron service install`.
+SERVICE_UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/neuron.service"
+
+# Runs `systemctl --user`, filling XDG_RUNTIME_DIR when missing (e.g. `su`, non-login shells).
+systemctl_user() {
+  local uid runtime
+  uid="$(id -u)"
+  runtime="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+  if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -S "$runtime/bus" ]; then
+    XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user "$@"
+  else
+    systemctl --user "$@"
+  fi
+}
+
 stop_running() {
-  if pgrep -x neuron >/dev/null 2>&1; then
+  local service_active=0
+  if [ -f "$SERVICE_UNIT" ] && systemctl_user is-active --quiet neuron.service 2>/dev/null; then
+    service_active=1
+  fi
+  if [ "$service_active" = 1 ] || pgrep -x neuron >/dev/null 2>&1; then
     warn "$(m "Neuron est en cours d'exécution." "Neuron is running.")"
     if ask "$(m "Le fermer maintenant ?" "Close it now?")" y; then
-      pkill -x neuron || true
-      sleep 1
+      if [ "$service_active" = 1 ]; then
+        # Stop via systemd first so Restart=always doesn't respawn the old binary during package installation.
+        systemctl_user stop neuron.service >/dev/null 2>&1 || true
+      fi
+      if pgrep -x neuron >/dev/null 2>&1; then
+        pkill -x neuron || true
+        for _ in 1 2 3 4 5 6 7 8; do
+          pgrep -x neuron >/dev/null 2>&1 || break
+          sleep 0.5
+        done
+      fi
     else
       die "$(m "Ferme Neuron puis relance le script." "Close Neuron, then run the script again.")"
     fi
@@ -461,9 +489,12 @@ after_install() {
     info "${DIM}$(m "Wayland : pour la demande rapide, lie « neuron --quick » à un raccourci de ton bureau." "Wayland: for the quick prompt, bind \"neuron --quick\" to a shortcut of your desktop.")${RESET}"
   fi
   # `neuron service install` was used: the server restarts on the new version.
-  if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/neuron.service" ]; then
-    systemctl --user restart neuron.service >/dev/null 2>&1 &&
+  if [ -f "$SERVICE_UNIT" ]; then
+    if systemctl_user restart neuron.service >/dev/null 2>&1; then
       ok "$(m "Service neuron redémarré sur la nouvelle version." "neuron service restarted on the new version.")"
+    else
+      warn "$(m "Impossible de redémarrer neuron.service automatiquement : lance « neuron service restart »." "Could not restart neuron.service automatically: run \"neuron service restart\".")"
+    fi
     return 0
   fi
   if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
@@ -490,11 +521,10 @@ do_install() {
 }
 
 do_uninstall() {
-  local unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/neuron.service"
-  if [ -f "$unit" ]; then
-    systemctl --user disable --now neuron.service >/dev/null 2>&1 || true
-    rm -f "$unit"
-    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if [ -f "$SERVICE_UNIT" ]; then
+    systemctl_user disable --now neuron.service >/dev/null 2>&1 || true
+    rm -f "$SERVICE_UNIT"
+    systemctl_user daemon-reload >/dev/null 2>&1 || true
   fi
   stop_running
   step "$(m "Désinstallation" "Uninstalling")"

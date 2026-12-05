@@ -5,7 +5,11 @@ import type { DeviceKind } from "./DeviceKind";
 /**
  * A device allowed to control this one.
  */
-export type RemoteClient = { nodeId: string, name: string, level: AccessLevel, kind: DeviceKind, createdAt: number, lastSeen: number | null, 
+export type RemoteClient = { nodeId: string, name: string, level: AccessLevel, 
+/**
+ * Older running instances (< 0.2.12) don't send `kind`.
+ */
+kind: DeviceKind, createdAt: number, lastSeen: number | null, 
 /**
  * Connected right now (filled by the command layer).
  */

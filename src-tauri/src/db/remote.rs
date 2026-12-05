@@ -98,6 +98,8 @@ pub struct RemoteClient {
     pub node_id: String,
     pub name: String,
     pub level: AccessLevel,
+    /// Older running instances (< 0.2.12) don't send `kind`.
+    #[serde(default)]
     pub kind: DeviceKind,
     #[ts(type = "number")]
     pub created_at: i64,
@@ -121,6 +123,7 @@ pub struct RemoteHost {
     /// Connected right now (filled by the command layer).
     pub connected: bool,
     /// Path of the live connection (filled by the command layer): through a relay, round-trip time.
+    #[serde(default)]
     pub path: Option<crate::remote::node::HostPath>,
 }
 
@@ -441,5 +444,13 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn deserializes_legacy_client_without_kind() {
+        let legacy = r#"{"nodeId":"abc","name":"PC","level":"full","createdAt":1,"lastSeen":2,"connected":true}"#;
+        let client: RemoteClient = serde_json::from_str(legacy).unwrap();
+        assert_eq!(client.kind, DeviceKind::Desktop);
+        assert_eq!(client.name, "PC");
     }
 }
