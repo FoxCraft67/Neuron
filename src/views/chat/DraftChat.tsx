@@ -15,6 +15,7 @@ import { deviceOfProject } from "@/lib/deviceRouting";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
 import { readChatDefaults, saveChatDefaults } from "@/lib/chatDefaults";
+import { sanitizeEffort } from "@/lib/modelEffort";
 import type { ChatSettings } from "@/lib/models";
 import { useDashboard } from "@/stores/dashboard";
 import { useDevices } from "@/stores/devices";
@@ -85,19 +86,26 @@ export function DraftChat({
     setSettings((cur) => (cur.agent === target ? cur : { ...cur, agent: target, model: null, effort: null }));
   }, [view]);
 
-  // When switching AI device, fall back to its default model if the chosen one does not exist there.
+  // Keep the chosen model & effort valid once the AI device's catalog is loaded (and when switching device).
   const deviceProviders = useDeviceProviders(aiDevice);
   const providersLoaded = useModels((s) => (aiDevice ? Boolean(s.remoteLoaded[aiDevice]) : s.loaded));
-  const lastCheckedDeviceRef = useRef<string | null>(null);
+  const lastCheckedDeviceRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (lastCheckedDeviceRef.current === aiDevice) return;
     if (!providersLoaded) return;
     lastCheckedDeviceRef.current = aiDevice;
     if (deviceProviders.length === 0) return;
     setSettings((cur) => {
-      if (cur.model === null) return cur;
-      if (findModel(deviceProviders, cur.agent, cur.model)) return cur;
-      return { ...cur, model: null, effort: null };
+      if (cur.model !== null && !findModel(deviceProviders, cur.agent, cur.model)) {
+        return { ...cur, model: null, effort: null };
+      }
+      const nextEffort = sanitizeEffort(deviceProviders, cur.agent, cur.model, cur.effort);
+      if (nextEffort !== cur.effort) {
+        const next = { ...cur, effort: nextEffort };
+        saveChatDefaults(next);
+        return next;
+      }
+      return cur;
     });
   }, [aiDevice, deviceProviders, providersLoaded]);
 
@@ -155,7 +163,7 @@ export function DraftChat({
             agent: settings.agent,
             cwd: projectId || workspaceDevice ? null : cwd || null,
             model: settings.model,
-            effort: settings.effort,
+            effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
             permissionMode: settings.permissionMode,
             title: null,
             projectId,
@@ -177,7 +185,7 @@ export function DraftChat({
         return false;
       }
     },
-    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, project, projectId, settings, workspaceDevice],
+    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, deviceProviders, project, projectId, settings, workspaceDevice],
   );
 
   const remoteName = deviceNameOf(workspaceDevice);

@@ -19,7 +19,8 @@ import {
 } from "@/lib/chatDefaults";
 import { formatRelative } from "@/lib/format";
 import { ipc, ipcErrorMessage, quickWindow } from "@/lib/ipc";
-import { resolveModelId } from "@/stores/models";
+import { describeEffortControl, effectiveEffort, pickModelChoice, sanitizeEffort } from "@/lib/modelEffort";
+import { useDeviceProviders } from "@/stores/models";
 import { QuickProjectPicker } from "./QuickProjectPicker";
 import { t } from "@/i18n";
 
@@ -60,11 +61,24 @@ export function QuickLauncher() {
   const [choice, setChoiceState] = useState<QuickModel>(initialChoice);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
+  const providers = useDeviceProviders(null);
   const agent = choice.agent;
+  const effortSupported = describeEffortControl(providers, agent, choice.model).supported;
   const setChoice = (next: QuickModel) => {
     setChoiceState(next);
     saveQuickModel(next);
   };
+
+  useEffect(() => {
+    if (providers.length === 0) return;
+    setChoiceState((cur) => {
+      const nextEffort = sanitizeEffort(providers, cur.agent, cur.model, cur.effort);
+      if (nextEffort === cur.effort) return cur;
+      const next = { ...cur, effort: nextEffort };
+      saveQuickModel(next);
+      return next;
+    });
+  }, [providers]);
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -178,7 +192,7 @@ export function QuickLauncher() {
           agent,
           cwd: null,
           model: choice.model,
-          effort: choice.effort,
+          effort: sanitizeEffort(providers, agent, choice.model, choice.effort),
           permissionMode: defaults.permissionMode,
           title: null,
           projectId: project?.id ?? null,
@@ -230,6 +244,7 @@ export function QuickLauncher() {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
       // Ctrl+R: reasoning level (the browser reload is disabled anyway, see browserKeys).
       e.preventDefault();
+      if (!effortSupported) return;
       setSelected(0);
       setEffortOpen(true);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
@@ -322,17 +337,11 @@ export function QuickLauncher() {
                   listClassName="max-h-52"
                   onChange={(nextAgent, next) => {
                     if (!QUICK_AGENTS.includes(nextAgent)) return;
-                    if (!next) {
-                      setChoice({ agent: nextAgent, model: null, effort: null });
-                      return;
-                    }
-                    // Same rule as the chat settings bar: keep the level only if the model accepts it.
-                    const keep =
-                      nextAgent === agent &&
-                      choice.effort !== null &&
-                      (next.efforts.length === 0 || next.efforts.includes(choice.effort));
-                    const effort = keep ? choice.effort : null;
-                    setChoice({ agent: nextAgent, model: resolveModelId(next, effort), effort });
+                    // Same rule as the chat settings bar: keep the level only if the new model supports it.
+                    const currentEffort =
+                      nextAgent === agent ? effectiveEffort(providers, agent, choice.model, choice.effort) : null;
+                    const { model, effort } = pickModelChoice(next, currentEffort);
+                    setChoice({ agent: nextAgent, model, effort });
                   }}
                 />
                 <EffortPicker

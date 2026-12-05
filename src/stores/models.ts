@@ -1,10 +1,9 @@
 /** Model catalog per provider (Claude Code, Codex, Antigravity), cached per device. */
 import { useEffect } from "react";
 import { create } from "zustand";
-import type { AgentKind } from "@/bindings/AgentKind";
-import type { ModelInfo } from "@/bindings/ModelInfo";
 import type { ProviderCatalog } from "@/bindings/ProviderCatalog";
 import { ipc } from "@/lib/ipc";
+export { findModel, resolveModelId } from "@/lib/modelEffort";
 
 const EMPTY_PROVIDERS: ProviderCatalog[] = [];
 
@@ -73,22 +72,4 @@ export function useDeviceProviders(device: string | null = null): ProviderCatalo
 /** Whether the model catalog for `device` (null = this PC) is currently loading. */
 export function useDeviceModelsLoading(device: string | null = null): boolean {
   return useModels((s) => (device ? Boolean(s.remoteLoading[device]) : s.loading));
-}
-
-/** Model (or model family) for a stored id — a family also matches its per-level variant ids. */
-export function findModel(providers: ProviderCatalog[], agent: AgentKind, id: string | null): ModelInfo | undefined {
-  if (!id) return undefined;
-  return providers
-    .find((p) => p.agent === agent)
-    ?.models.find((m) => m.id === id || (m.effortModels != null && Object.values(m.effortModels).includes(id)));
-}
-
-/**
- * Concrete id to send to the CLI. Families whose reasoning level is a separate model (Antigravity
- * `gemini-4-neon-high`) resolve to the variant of the chosen level (or the default level).
- */
-export function resolveModelId(info: ModelInfo, effort: string | null): string {
-  if (!info.effortModels) return info.id;
-  const level = effort ?? info.defaultEffort;
-  return (level ? info.effortModels[level] : undefined) ?? Object.values(info.effortModels)[0] ?? info.id;
 }

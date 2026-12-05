@@ -28,7 +28,7 @@ export const EFFORT_LABEL: Record<string, string> = {
 };
 
 /** Default levels when a model doesn't list its own. */
-export const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export { DEFAULT_EFFORTS } from "@/lib/modelEffort";
 
 /** `label` / `hint` are getters: they follow the interface language. */
 export const PERMISSION_MODES = [

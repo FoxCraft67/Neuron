@@ -11,8 +11,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
-import { DEFAULT_EFFORTS, effortLabel } from "@/lib/models";
-import { findModel, resolveModelId, useDeviceProviders } from "@/stores/models";
+import { describeEffortControl, effectiveEffort, resolveModelId } from "@/lib/modelEffort";
+import { effortLabel } from "@/lib/models";
+import { useDeviceProviders } from "@/stores/models";
 
 const DEFAULT = "default";
 
@@ -47,12 +48,9 @@ export function EffortPicker({
   onCloseAutoFocus,
 }: EffortPickerProps) {
   const providers = useDeviceProviders(device);
-  const model = findModel(providers, agent, modelId);
-  const efforts = model && model.efforts.length > 0 ? model.efforts : [...DEFAULT_EFFORTS];
-  // Families (Antigravity): the level actually used is the one of the selected variant.
-  const family = model?.effortModels ?? null;
-  const variantLevel = family ? Object.entries(family).find(([, id]) => id === modelId)?.[0] : undefined;
-  const shown = variantLevel ?? effort;
+  const control = describeEffortControl(providers, agent, modelId);
+  if (!control.supported) return null;
+  const shown = effectiveEffort(providers, agent, modelId, effort);
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -76,20 +74,20 @@ export function EffortPicker({
           onValueChange={(v) => {
             const next = v === DEFAULT ? null : v;
             // Families (Antigravity): the level is a different model id.
-            onChange(next, model?.effortModels ? resolveModelId(model, next) : modelId);
+            onChange(next, control.isFamily && control.model ? resolveModelId(control.model, next) : modelId);
           }}
         >
           {/* Families: every level is a concrete model, so there is no separate "default". */}
-          {!family && (
+          {!control.isFamily && (
             <>
               <DropdownMenuRadioItem value={DEFAULT}>
                 {t("chat.byDefault")}
-                {model?.defaultEffort ? ` (${effortLabel(model.defaultEffort)})` : ""}
+                {control.defaultEffort ? ` (${effortLabel(control.defaultEffort)})` : ""}
               </DropdownMenuRadioItem>
               <DropdownMenuSeparator />
             </>
           )}
-          {efforts.map((e) => (
+          {control.efforts.map((e) => (
             <DropdownMenuRadioItem key={e} value={e}>
               {effortLabel(e)}
             </DropdownMenuRadioItem>

@@ -42,6 +42,11 @@ pub struct ProviderCatalog {
     /// The CLI is installed and answered.
     pub available: bool,
     pub models: Vec<ModelInfo>,
+    /// Active CLI default model id when known (e.g. Antigravity's `/model`), so the UI knows
+    /// which reasoning levels apply when "Modèle par défaut" is selected.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Limitations worth showing (e.g. no interactive approvals).
     pub note: Option<String>,
 }
@@ -122,6 +127,7 @@ async fn claude() -> ProviderCatalog {
             ),
             model("claude-fable-5-2", "Claude Fable 5.2", None, CLAUDE_EFFORTS, None),
         ],
+        default_model: None,
         note: None,
     }
 }
@@ -168,6 +174,7 @@ async fn codex() -> ProviderCatalog {
         label: "Codex".into(),
         available,
         models,
+        default_model: None,
         note: Some(crate::tr!(
             "Pas d'approbation interactive : la sandbox de Codex décide (lecture seule en mode Plan).",
             "No interactive approval: Codex's sandbox decides (read-only in Plan mode)."
@@ -194,8 +201,8 @@ fn strip_level_label(label: &str) -> String {
 
 /// Parse `agy models` (`id<TAB>Label` lines) and fold per-level variants into one family each:
 /// `gemini-4-neon-{low,medium,high,xhigh}` -> "Gemini 4 Neon" with 4 reasoning levels.
+/// Models without a level suffix (e.g. `gemini-pro-orchestrator-*`) do not support `--effort` in `agy`.
 pub fn parse_agy_models(raw: &str) -> Vec<ModelInfo> {
-    const EFFORTS: &[&str] = crate::agents::antigravity::EFFORT_LEVELS;
     let mut families: Vec<ModelInfo> = Vec::new();
     for line in raw.lines() {
         let Some((id, label)) = line.split_once('\t') else { continue };
@@ -224,8 +231,8 @@ pub fn parse_agy_models(raw: &str) -> Vec<ModelInfo> {
                     map.insert(level.to_string(), id.to_string());
                 }
             }
-            // No level in the id: a single model; reasoning goes through `--effort`.
-            None => families.push(model(id, label, hint, EFFORTS, None)),
+            // No level suffix: fixed model in `agy` — `--effort` is rejected for these models.
+            None => families.push(model(id, label, hint, &[], None)),
         }
     }
     for family in &mut families {
@@ -238,13 +245,28 @@ pub fn parse_agy_models(raw: &str) -> Vec<ModelInfo> {
     families
 }
 
+/// Parse `agy --print /model --output-format json` to find the CLI's active default model id.
+pub fn parse_agy_default_model(raw: &str) -> Option<String> {
+    let v = raw.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok())?;
+    if v.get("status").and_then(Value::as_str) != Some("SUCCESS") {
+        return None;
+    }
+    v.pointer("/command/data/id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_string)
+}
+
 async fn antigravity() -> ProviderCatalog {
-    let models = run_cli("agy", &["models"]).await.map(|raw| parse_agy_models(&raw)).unwrap_or_default();
+    let bin = crate::agents::antigravity::quota::binary();
+    let (models_raw, default_raw) =
+        tokio::join!(run_cli(&bin, &["models"]), run_cli(&bin, &["--print", "/model", "--output-format", "json"]));
+    let models = models_raw.map(|raw| parse_agy_models(&raw)).unwrap_or_default();
+    let available = !models.is_empty();
+    let default_model = if available { default_raw.and_then(|raw| parse_agy_default_model(&raw)) } else { None };
     ProviderCatalog {
         agent: AgentKind::Antigravity,
         label: "Antigravity".into(),
-        available: !models.is_empty(),
+        available,
         models,
+        default_model,
         note: Some(crate::tr!(
             "Pas d'approbation interactive : le mode d'Antigravity s'applique.",
             "No interactive approval: Antigravity's mode applies."
@@ -278,6 +300,7 @@ pub fn generic_provider(profiles: &[crate::app_settings::GenericCliProfile]) -> 
                 effort_models: None,
             })
             .collect(),
+        default_model: None,
         note: Some(crate::tr!(
             "CLI générique : un processus par message, sans mémoire entre les messages ni demande d'autorisation.",
             "Generic CLI: one process per message, no memory between messages and no permission requests."
@@ -338,8 +361,18 @@ mod tests {
         assert_eq!(neon.default_effort.as_deref(), Some("high"));
         assert_eq!(neon.effort_models.as_ref().unwrap()["xhigh"], "gemini-4-neon-xhigh");
         let orchestrator = &agy[1];
-        assert!(orchestrator.effort_models.is_none() && !orchestrator.efforts.is_empty());
+        assert!(orchestrator.effort_models.is_none() && orchestrator.efforts.is_empty());
         assert_eq!(agy[2].label, "Claude Opus 5.5");
         assert_eq!(agy[2].vendor, "anthropic");
+
+        assert_eq!(
+            parse_agy_default_model(
+                r#"{"status":"SUCCESS","command":{"name":"model","data":{"id":"gemini-4-hydrogen-high","effort":"high"}}}"#,
+            )
+            .as_deref(),
+            Some("gemini-4-hydrogen-high"),
+        );
+        assert_eq!(parse_agy_default_model(r#"{"status":"ERROR","error":"not signed in"}"#), None);
+        assert_eq!(parse_agy_default_model("not json"), None);
     }
 }

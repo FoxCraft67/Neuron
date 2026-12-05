@@ -8,6 +8,11 @@ export type ProviderCatalog = { agent: AgentKind, label: string,
  */
 available: boolean, models: Array<ModelInfo>, 
 /**
+ * Active CLI default model id when known (e.g. Antigravity's `/model`), so the UI knows
+ * which reasoning levels apply when "Modèle par défaut" is selected.
+ */
+defaultModel?: string, 
+/**
  * Limitations worth showing (e.g. no interactive approvals).
  */
 note: string | null, };

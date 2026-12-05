@@ -61,6 +61,7 @@ import { useChat } from "@/stores/chat";
 import { useChatDeletion } from "@/stores/chatDeletion";
 import { useDevices } from "@/stores/devices";
 import { useLive } from "@/stores/live";
+import { effectiveEffort } from "@/lib/modelEffort";
 import { effortLabel } from "@/lib/models";
 import { findModel, useDeviceProviders } from "@/stores/models";
 import { useNav } from "@/stores/nav";
@@ -462,10 +463,8 @@ const HeaderMeta = memo(function HeaderMeta({
   );
   const aiLabel = device ? (aiHostName ?? t("shell.unknownDevice")) : t("chat.thisPc");
   const modelInfo = findModel(providers, agent, model);
-  // Antigravity families: the level is the selected variant's.
-  const level =
-    (modelInfo?.effortModels ? Object.entries(modelInfo.effortModels).find(([, id]) => id === model)?.[0] : undefined) ??
-    effort;
+  // Antigravity families: the level is the selected variant's; models without reasoning control show none.
+  const level = effectiveEffort(providers, agent, model, effort);
   const parts = [agentLabel, modelInfo?.label ?? model ?? t("chat.defaultModel"), level ? effortLabel(level) : null].filter(
     (p): p is string => Boolean(p),
   );
