@@ -323,17 +323,20 @@ html[data-theme="glass"][data-wallpaper] body {
    what scrolls under the sticky bars or the menus: those are dense tints here, and the panes darker, so white text
    reads even over a white window behind. */
 html[data-theme="glass"][data-backdrop] {
-  --card: oklch(0.16 0.012 270 / 30%);
   --popover: oklch(0.17 0.012 270 / 92%);
-  --sidebar: oklch(0.13 0.012 270 / 36%);
   --glass-bar: oklch(0.15 0.012 270 / 97%);
   background: transparent;
 }
 html[data-theme="glass"][data-backdrop] body {
   text-shadow: 0 1px 2px oklch(0 0 0 / 50%);
 }
+/* Windows blur: the light grey of the Acrylic, barely tinted; bars and menus in the same grey. */
+html[data-theme="glass"][data-backdrop="blur"] {
+  --popover: oklch(0.34 0.006 270 / 95%);
+  --glass-bar: oklch(0.34 0.006 270 / 98%);
+}
 html[data-theme="glass"][data-backdrop="blur"] body {
-  background: oklch(0.12 0.015 270 / 50%);
+  background: oklch(0.12 0.015 270 / 22%);
 }
 html[data-theme="glass"][data-backdrop] [data-surface="bar"] {
   background: var(--glass-bar);
