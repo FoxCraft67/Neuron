@@ -154,6 +154,11 @@ pub enum ChatItem {
         #[ts(type = "number")]
         ts: i64,
     },
+    /// A task plan / step checklist created during the conversation (updated in-place as steps progress).
+    TaskPlan {
+        id: String,
+        tasks: Vec<crate::agents::events::PlanTask>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -398,10 +403,49 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
                     ts,
                 }
             }
+            "task_plan" => {
+                let tasks = meta
+                    .as_ref()
+                    .and_then(|m| m.get("tasks"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                ChatItem::TaskPlan { id, tasks }
+            }
             _ => ChatItem::Text { id, text: content, streaming: false },
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Latest persisted `task_plan` item for `thread_id`, plus whether a user message occurred after it.
+pub fn latest_task_plan(
+    conn: &Connection,
+    thread_id: &str,
+) -> AppResult<Option<(String, Vec<crate::agents::events::PlanTask>, bool)>> {
+    let row: Option<(String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT id, seq, meta_json FROM messages
+             WHERE thread_id = ?1 AND role = 'task_plan'
+             ORDER BY seq DESC LIMIT 1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, seq, meta_json)) = row else {
+        return Ok(None);
+    };
+    let tasks: Vec<crate::agents::events::PlanTask> = meta_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.get("tasks").cloned())
+        .and_then(|t| serde_json::from_value(t).ok())
+        .unwrap_or_default();
+    let has_user_after: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ?1 AND role = 'user' AND seq > ?2)",
+        params![thread_id, seq],
+        |r| r.get(0),
+    )?;
+    Ok(Some((id, tasks, has_user_after)))
 }
 
 /// Sum of a thread's recorded usage.
@@ -755,6 +799,81 @@ mod tests {
                 ChatItem::TaskNotification { id, status: ToolStatus::Error, summary, ts: 60 }
                     if id == "n2" && summary == "Build failed"
             ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_plan_messages_preserve_order_and_track_user_turn_boundary() {
+        use crate::agents::events::{PlanTask, PlanTaskStatus};
+
+        let db = Db::open_in_memory().unwrap();
+        db.call(|c| {
+            c.execute(
+                "INSERT INTO threads (id, agent, title, status, created_at, updated_at) VALUES ('t', 'antigravity', '', 'done', 0, 0)",
+                [],
+            )?;
+            assert!(latest_task_plan(c, "t")?.is_none());
+
+            insert_message(c, "u1", "t", "user", "First prompt", None, 10)?;
+            let plan1 = vec![PlanTask {
+                id: "0:Step 1".into(),
+                title: "Step 1".into(),
+                active_label: None,
+                status: PlanTaskStatus::InProgress,
+                started_at: Some(20),
+                ended_at: None,
+            }];
+            insert_message(c, "plan-1", "t", "task_plan", "", Some(&json!({ "tasks": plan1 })), 20)?;
+            insert_message(c, "a1", "t", "assistant", "Working on step 1", None, 30)?;
+
+            // Updating the same plan_id preserves its seq before a1.
+            let plan1_done = vec![PlanTask {
+                id: "0:Step 1".into(),
+                title: "Step 1".into(),
+                active_label: None,
+                status: PlanTaskStatus::Completed,
+                started_at: Some(20),
+                ended_at: Some(40),
+            }];
+            insert_message(c, "plan-1", "t", "task_plan", "", Some(&json!({ "tasks": plan1_done })), 40)?;
+
+            let latest = latest_task_plan(c, "t")?.unwrap();
+            assert_eq!(latest.0, "plan-1");
+            assert_eq!(latest.1, plan1_done);
+            assert!(!latest.2);
+
+            // Second prompt creates a turn boundary and a second plan.
+            insert_message(c, "u2", "t", "user", "Second prompt", None, 50)?;
+            let latest_after_user = latest_task_plan(c, "t")?.unwrap();
+            assert_eq!(latest_after_user.0, "plan-1");
+            assert!(latest_after_user.2);
+
+            let plan2 = vec![PlanTask {
+                id: "0:Step 2".into(),
+                title: "Step 2".into(),
+                active_label: None,
+                status: PlanTaskStatus::InProgress,
+                started_at: Some(60),
+                ended_at: None,
+            }];
+            insert_message(c, "plan-2", "t", "task_plan", "", Some(&json!({ "tasks": plan2 })), 60)?;
+
+            let items = history(c, "t")?;
+            assert_eq!(items.len(), 5);
+            assert!(matches!(&items[0], ChatItem::User { id, .. } if id == "u1"));
+            assert!(matches!(&items[1], ChatItem::TaskPlan { id, tasks } if id == "plan-1" && tasks == &plan1_done));
+            assert!(matches!(&items[2], ChatItem::Text { id, .. } if id == "a1"));
+            assert!(matches!(&items[3], ChatItem::User { id, .. } if id == "u2"));
+            assert!(matches!(&items[4], ChatItem::TaskPlan { id, tasks } if id == "plan-2" && tasks == &plan2));
+
+            let latest2 = latest_task_plan(c, "t")?.unwrap();
+            assert_eq!(latest2.0, "plan-2");
+            assert!(!latest2.2);
+
+            c.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')", [])?;
             Ok(())
         })
         .await

@@ -568,6 +568,7 @@ impl AgentRegistry {
                         s.turn_started = Some(Instant::now());
                     }
                     s.busy = true;
+                    s.task_plan.mark_new_turn();
                 }
                 return Ok(());
             }
@@ -643,7 +644,18 @@ impl AgentRegistry {
         };
         let initial_plan = {
             let tid = runtime.id.clone();
-            state.db.call(move |c| threads::get_task_plan(c, &tid)).await.unwrap_or_default()
+            state
+                .db
+                .call(move |c| {
+                    if let Some((plan_id, tasks, has_user_after)) = chat::latest_task_plan(c, &tid)? {
+                        Ok(Some((Some(plan_id), tasks, has_user_after)))
+                    } else {
+                        let legacy = threads::get_task_plan(c, &tid)?;
+                        if legacy.is_empty() { Ok(None) } else { Ok(Some((None, legacy, true))) }
+                    }
+                })
+                .await
+                .unwrap_or(None)
         };
 
         let mcp_launch = self
@@ -726,7 +738,10 @@ impl AgentRegistry {
                 workspace: runtime.workspace.clone(),
                 permission_mode: runtime.permission_mode.clone(),
                 remote_changes: Vec::new(),
-                task_plan: TaskPlanTracker::from_tasks(initial_plan),
+                task_plan: match initial_plan {
+                    Some((plan_id, tasks, new_turn)) => TaskPlanTracker::from_persisted(plan_id, tasks, new_turn),
+                    None => TaskPlanTracker::default(),
+                },
                 mcp_token: mcp_token.clone(),
             },
         );
@@ -1198,10 +1213,14 @@ impl AgentRegistry {
                             .filter(|s| s.generation == generation)
                             .and_then(|s| s.task_plan.apply(op, now))
                     };
-                    if let Some(tasks) = updated {
-                        let (tid, snapshot) = (id.clone(), tasks.clone());
-                        persist!(move |c| threads::set_task_plan(c, &tid, &snapshot));
-                        emit(sink, &id, AgentEvent::TaskPlanUpdated { tasks });
+                    if let Some(change) = updated {
+                        let (tid, plan_id, snapshot) = (id.clone(), change.plan_id.clone(), change.tasks.clone());
+                        persist!(move |c| {
+                            let meta = serde_json::json!({ "tasks": &snapshot });
+                            chat::insert_message(c, &plan_id, &tid, "task_plan", "", Some(&meta), now)?;
+                            threads::set_task_plan(c, &tid, &snapshot)
+                        });
+                        emit(sink, &id, AgentEvent::TaskPlanUpdated { plan_id: change.plan_id, tasks: change.tasks });
                     }
                 }
                 AdapterEvent::Status { status, detail } => {
@@ -2709,7 +2728,194 @@ mod tests {
         let emitted: Vec<Value> =
             collector.0.lock().unwrap().iter().filter(|e| e["event"]["kind"] == "TaskPlanUpdated").cloned().collect();
         assert_eq!(emitted.len(), 3);
+        let plan_id = emitted[0]["event"]["planId"].as_str().expect("planId").to_string();
+        assert!(!plan_id.is_empty());
+        assert_eq!(emitted[1]["event"]["planId"].as_str(), Some(plan_id.as_str()));
+        assert_eq!(emitted[2]["event"]["planId"].as_str(), Some(plan_id.as_str()));
         assert_eq!(emitted[2]["event"]["tasks"][0]["status"], "completed");
+
+        let hist = state.db.call(|c| chat::history(c, "tp1")).await.unwrap();
+        let plan_items: Vec<_> = hist
+            .iter()
+            .filter_map(|it| match it {
+                chat::ChatItem::TaskPlan { id, tasks } => Some((id.as_str(), tasks)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plan_items.len(), 1);
+        assert_eq!(plan_items[0].0, plan_id);
+        assert_eq!(plan_items[0].1[0].status, PlanTaskStatus::Completed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_persists_multiple_task_plans_across_turns_in_order() {
+        use crate::agents::events::PlanTaskStatus;
+        use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp};
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-multi-plan-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                     VALUES ('tp2', 'antigravity', 'Multi Plan', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                chat::insert_message(c, "u1", "tp2", "user", "First request", None, 10)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        registry.lock().insert(
+            "tp2".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: None,
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "manual".into(),
+                remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
+            },
+        );
+        let rt = ThreadRuntime {
+            id: "tp2".into(),
+            agent: AgentKind::Antigravity,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Multi Plan".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
+            })
+        };
+
+        let draft = |title: &str, status: PlanTaskStatus| PlanTaskDraft {
+            id: None,
+            title: title.into(),
+            active_label: None,
+            status,
+        };
+        let wait_plan_events = |expected: usize| {
+            let col = Arc::clone(&collector);
+            async move {
+                for _ in 0..400 {
+                    let n = col.0.lock().unwrap().iter().filter(|e| e["event"]["kind"] == "TaskPlanUpdated").count();
+                    if n >= expected {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                panic!("timed out waiting for {expected} TaskPlanUpdated events");
+            }
+        };
+
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::ReplaceList(vec![draft(
+                "Plan 1 Step",
+                PlanTaskStatus::InProgress,
+            )])))
+            .unwrap();
+        wait_plan_events(1).await;
+
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::ReplaceList(vec![draft(
+                "Plan 1 Step",
+                PlanTaskStatus::Completed,
+            )])))
+            .unwrap();
+        wait_plan_events(2).await;
+
+        // Second user prompt arrives, marking a turn boundary before the second plan.
+        state.db.call(|c| chat::insert_message(c, "u2", "tp2", "user", "Second request", None, 20)).await.unwrap();
+        registry.lock().get_mut("tp2").unwrap().task_plan.mark_new_turn();
+
+        ev_tx
+            .send(AdapterEvent::TaskPlan(TaskPlanOp::ReplaceList(vec![draft(
+                "Plan 2 Step",
+                PlanTaskStatus::InProgress,
+            )])))
+            .unwrap();
+        wait_plan_events(3).await;
+
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        let emitted: Vec<Value> =
+            collector.0.lock().unwrap().iter().filter(|e| e["event"]["kind"] == "TaskPlanUpdated").cloned().collect();
+        assert_eq!(emitted.len(), 3);
+        let p1 = emitted[0]["event"]["planId"].as_str().unwrap().to_string();
+        let p2 = emitted[2]["event"]["planId"].as_str().unwrap().to_string();
+        assert_eq!(emitted[1]["event"]["planId"].as_str(), Some(p1.as_str()));
+        assert_ne!(p1, p2);
+
+        let hist = state.db.call(|c| chat::history(c, "tp2")).await.unwrap();
+        assert_eq!(hist.len(), 4);
+        assert!(matches!(&hist[0], chat::ChatItem::User { id, .. } if id == "u1"));
+        assert!(
+            matches!(&hist[1], chat::ChatItem::TaskPlan { id, tasks } if id == &p1 && tasks[0].title == "Plan 1 Step" && tasks[0].status == PlanTaskStatus::Completed)
+        );
+        assert!(matches!(&hist[2], chat::ChatItem::User { id, .. } if id == "u2"));
+        assert!(
+            matches!(&hist[3], chat::ChatItem::TaskPlan { id, tasks } if id == &p2 && tasks[0].title == "Plan 2 Step" && tasks[0].status == PlanTaskStatus::InProgress)
+        );
+
+        let summary = state.db.call(|c| threads::get(c, "tp2")).await.unwrap().unwrap();
+        assert_eq!(summary.task_plan.len(), 1);
+        assert_eq!(summary.task_plan[0].title, "Plan 2 Step");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

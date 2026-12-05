@@ -230,8 +230,8 @@ pub enum AgentEvent {
         /// Set when Neuron can offer the fix (install the CLI, sign in).
         issue: Option<crate::agents::access::AccessIssue>,
     },
-    /// The chat's task plan / step list changed (full current list; timestamps set on transitions).
-    TaskPlanUpdated { tasks: Vec<PlanTask> },
+    /// The chat's task plan / step list changed (full current list for `plan_id`; timestamps set on transitions).
+    TaskPlanUpdated { plan_id: String, tasks: Vec<PlanTask> },
     /// A sub-agent started, progressed or ended: a Claude Code `Agent`/`Task` (its own tool calls carry
     /// `toolCallId` as `parentToolCallId`), or another agent CLI the agent started (`agents::subagents`): then
     /// `toolCallId` is the shell call that launched it, or `proc:<pid>` when only the process tree showed it.

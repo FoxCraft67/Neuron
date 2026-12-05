@@ -87,18 +87,23 @@ function PlanTotalTimer({
 /** Live step/task plan card rendered in place of the folded planning tool calls in the timeline. */
 export const TaskPlanCard = memo(function TaskPlanCard({
   threadId,
+  planId,
   tasks,
   active,
+  isLatest = true,
 }: {
   threadId: string;
+  planId?: string;
   tasks: PlanTask[];
   active: boolean;
+  isLatest?: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const fallbackEnd = useLive((s) => {
     const th = s.threads[threadId];
     return th ? (th.endedAt ?? th.updatedAt) : null;
   });
+  const effectiveFallbackEnd = isLatest ? fallbackEnd : null;
 
   if (tasks.length === 0) return null;
 
@@ -112,7 +117,7 @@ export const TaskPlanCard = memo(function TaskPlanCard({
 
   return (
     <div
-      id={`task-plan-${threadId}`}
+      id={isLatest ? `task-plan-${threadId}` : `task-plan-${threadId}-${planId ?? "history"}`}
       className="overflow-hidden rounded-xl border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
     >
       <div className="flex min-w-0 items-center gap-2 px-3 py-2">
@@ -145,7 +150,7 @@ export const TaskPlanCard = memo(function TaskPlanCard({
             <span className="min-w-0 truncate text-xs text-muted-foreground">{stepLabel(current.task)}</span>
           )}
         </button>
-        <PlanTotalTimer tasks={tasks} active={active} fallbackEnd={fallbackEnd} />
+        <PlanTotalTimer tasks={tasks} active={active} fallbackEnd={effectiveFallbackEnd} />
       </div>
 
       {totalCount > 0 && (
@@ -168,7 +173,10 @@ export const TaskPlanCard = memo(function TaskPlanCard({
               task.status === "in_progress" && Boolean(activeText) && activeText !== task.title;
             const showLive = task.status === "in_progress" && task.startedAt != null && task.endedAt == null;
             const frozenEnd =
-              task.endedAt ?? (!active && fallbackEnd != null && task.startedAt != null && fallbackEnd >= task.startedAt ? fallbackEnd : null);
+              task.endedAt ??
+              (!active && effectiveFallbackEnd != null && task.startedAt != null && effectiveFallbackEnd >= task.startedAt
+                ? effectiveFallbackEnd
+                : null);
 
             return (
               <li key={task.id} className="flex min-w-0 items-start gap-2.5 py-2 text-sm">
