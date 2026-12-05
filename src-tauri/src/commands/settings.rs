@@ -46,6 +46,13 @@ pub async fn update_app_settings(
     Err(AppError::Invalid(problems.join(" · ")))
 }
 
+/// Whether the main window shows the native blurred backdrop (« Verre » theme on Windows 11): the page then keeps its
+/// background transparent. Applied with the settings (`desktop::apply`).
+#[tauri::command]
+pub async fn window_backdrop(app: AppHandle) -> AppResult<bool> {
+    Ok(crate::desktop::native_backdrop(&app))
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

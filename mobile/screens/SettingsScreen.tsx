@@ -8,6 +8,8 @@ import { ipcErrorMessage, remote } from "@/lib/ipc";
 import { useDevices } from "@/stores/devices";
 import { toast } from "@/stores/toast";
 import { SettingSwitch } from "@/views/settings/SettingSwitch";
+import { ThemePicker } from "@/components/theme/ThemePicker";
+import { applyTheme, useTheme } from "@/stores/theme";
 import { useMobileUpdate } from "../mobileUpdate";
 
 /** This phone's name (shown on the computers) and whether it reaches them outside the local network. */
@@ -18,6 +20,7 @@ export function SettingsScreen() {
   const updateError = useMobileUpdate((s) => s.error);
   const phase = useMobileUpdate((s) => s.phase);
   const progress = useMobileUpdate((s) => s.progress);
+  const theme = useTheme((s) => s.theme);
   const [name, setName] = useState("");
   const [version, setVersion] = useState("");
 
@@ -78,6 +81,11 @@ export function SettingsScreen() {
       </div>
 
       <p className="text-xs text-muted-foreground">{t("mobile.notificationsHint")}</p>
+
+      <section className="flex flex-col gap-3">
+        <h2 className="text-xs font-medium text-muted-foreground uppercase">{t("mobile.appearance")}</h2>
+        <ThemePicker value={theme} onChange={(next) => applyTheme(next)} touch />
+      </section>
 
       <section className="flex flex-col gap-3">
         <h2 className="text-xs font-medium text-muted-foreground uppercase">{t("mobile.updates")}</h2>

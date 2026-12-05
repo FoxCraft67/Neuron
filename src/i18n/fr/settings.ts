@@ -31,6 +31,14 @@ const settings = {
   language: "Langue",
   languageDescription: "Langue de l'interface de Neuron.",
 
+  // AppearanceCard / ThemePicker
+  theme: "Thème",
+  themeDescription: "Habillage de l'interface, la disposition ne change pas.",
+  themeDefault: "Par défaut",
+  themeGlass: "Verre liquide",
+  themeGlassNative: "Le bureau apparaît flouté derrière Neuron (Windows 11).",
+  themeGlassPainted: "Fond coloré peint derrière les surfaces en verre.",
+
   // GeneralSection
   idleTitle: "Arrêt des agents inactifs",
   idleDescription:

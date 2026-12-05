@@ -32,6 +32,14 @@ const settings: Translation<typeof fr> = {
   language: "Language",
   languageDescription: "Language of Neuron's interface.",
 
+  // AppearanceCard / ThemePicker
+  theme: "Theme",
+  themeDescription: "Look of the interface; the layout stays the same.",
+  themeDefault: "Default",
+  themeGlass: "Liquid glass",
+  themeGlassNative: "Your desktop shows blurred behind Neuron (Windows 11).",
+  themeGlassPainted: "A painted color backdrop behind the glass surfaces.",
+
   // GeneralSection
   idleTitle: "Stop idle agents",
   idleDescription: "Idle processes are stopped to free memory; the chat resumes automatically on the next message.",

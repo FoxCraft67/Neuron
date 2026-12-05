@@ -643,7 +643,7 @@ export const Composer = memo(function Composer({
 
   return (
     // Opaque from the input card down: the chat never shows through it. Only a short fade above it.
-    <div className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
+    <div data-surface="bar" className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-x-0 bottom-full h-6 bg-linear-to-t from-background to-transparent"

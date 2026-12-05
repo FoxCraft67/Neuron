@@ -68,6 +68,7 @@ const mobile: Translation<typeof fr> = {
     "Notifications: while the app runs, a chat waiting for your approval, done or failed is reported to you.",
   version: "Version {version}",
   updates: "Updates",
+  appearance: "Appearance",
   updateCheck: "Check for updates",
   updateAvailable: "Neuron {version} is available",
   updateInstall: "Update",

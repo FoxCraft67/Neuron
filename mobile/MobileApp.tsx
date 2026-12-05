@@ -198,7 +198,7 @@ export function MobileApp() {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+      <div data-surface="app" className="flex h-full min-h-0 flex-col bg-background text-foreground">
         <header className="mobile-top shrink-0 border-b border-border">
           <div className="flex h-12 items-center gap-1 px-2">
             {above && (
@@ -241,7 +241,7 @@ export function MobileApp() {
         </ScrollRootContext.Provider>
 
         {/* In a chat the tab bar is gone: keep the composer above Android's navigation bar. */}
-        {above && <div className="mobile-bottom shrink-0 bg-background" aria-hidden />}
+        {above && <div data-surface="bar" className="mobile-bottom shrink-0 bg-background" aria-hidden />}
 
         {!above && (
           <nav className="mobile-bottom shrink-0 border-t border-border">

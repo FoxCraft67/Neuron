@@ -416,6 +416,8 @@ export const ipc = {
   // Paramètres
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   updateAppSettings: (settings: AppSettings) => invoke<AppSettings>("update_app_settings", { settings }),
+  /** The main window shows the native blurred backdrop (« Verre » theme on Windows 11): keep the page transparent. */
+  windowBackdrop: () => invoke<boolean>("window_backdrop"),
   testGenericCli: (profile: GenericCliProfile) => invoke<GenericCliTest>("test_generic_cli", { profile }),
   pricingStatus: () => invoke<PricingStatus>("pricing_status"),
   refreshPrices: () => invoke<PricingStatus>("refresh_prices"),

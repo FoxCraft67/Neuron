@@ -26,6 +26,7 @@ pub struct AppSettings {
     pub quick_launcher: QuickLauncherSettings,
     pub updates: UpdateSettings,
     pub inter_chat: InterChatSettings,
+    pub appearance: AppearanceSettings,
 }
 
 impl Default for AppSettings {
@@ -40,7 +41,39 @@ impl Default for AppSettings {
             quick_launcher: QuickLauncherSettings::default(),
             updates: UpdateSettings::default(),
             inter_chat: InterChatSettings::default(),
+            appearance: AppearanceSettings::default(),
         }
+    }
+}
+
+/// Look of the interface (the layout never changes, only the surfaces).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct AppearanceSettings {
+    pub theme: Theme,
+}
+
+/// Interface theme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Theme {
+    /// Flat dark shadcn surfaces.
+    #[default]
+    Default,
+    /// « Verre liquide »: translucent surfaces; on Windows 11 the window shows the blurred desktop (Acrylic).
+    Glass,
+}
+
+/// A theme this version doesn't know (written by a newer one) falls back to `Default` instead of resetting the whole
+/// settings document.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(de)?.as_str() {
+            Some("glass") => Theme::Glass,
+            _ => Theme::Default,
+        })
     }
 }
 
@@ -257,6 +290,18 @@ pub fn save(conn: &Connection, mut next: AppSettings) -> AppResult<AppSettings> 
 mod tests {
     use super::*;
     use crate::db::Db;
+
+    #[test]
+    fn theme_parses_and_unknown_falls_back() {
+        let s: AppSettings = serde_json::from_value(serde_json::json!({ "appearance": { "theme": "glass" } })).unwrap();
+        assert_eq!(s.appearance.theme, Theme::Glass);
+        let s: AppSettings =
+            serde_json::from_value(serde_json::json!({ "idleShutdownMinutes": 7, "appearance": { "theme": "neon" } }))
+                .unwrap();
+        assert_eq!(s.appearance.theme, Theme::Default);
+        assert_eq!(s.idle_shutdown_minutes, 7);
+        assert_eq!(serde_json::to_value(Theme::Glass).unwrap(), serde_json::json!("glass"));
+    }
 
     #[tokio::test]
     async fn defaults_roundtrip_and_validation() {

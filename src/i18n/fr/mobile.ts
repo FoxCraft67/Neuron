@@ -71,6 +71,7 @@ const mobile = {
     "Notifications : tant que l'app tourne, un chat qui attend votre accord, se termine ou échoue vous est signalé.",
   version: "Version {version}",
   updates: "Mises à jour",
+  appearance: "Apparence",
   updateCheck: "Rechercher une mise à jour",
   updateAvailable: "Neuron {version} est disponible",
   updateInstall: "Mettre à jour",

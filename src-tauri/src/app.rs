@@ -168,6 +168,7 @@ pub fn run() {
             commands::projects::rename_project,
             commands::settings::get_app_settings,
             commands::settings::update_app_settings,
+            commands::settings::window_backdrop,
             commands::settings::test_generic_cli,
             commands::pricing::pricing_status,
             commands::pricing::refresh_prices,

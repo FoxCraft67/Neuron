@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
+import { AppearanceCard } from "./AppearanceCard";
 import { LanguageCard } from "./LanguageCard";
 import { useSettingsPatch } from "./useSettingsPatch";
 
@@ -96,6 +97,7 @@ export function GeneralSection({ settings }: GeneralSectionProps) {
   return (
     <>
       <LanguageCard settings={settings} />
+      <AppearanceCard settings={settings} />
       <Card size="sm" className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

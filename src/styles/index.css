@@ -274,6 +274,136 @@ html.quick-window body {
   background: transparent;
 }
 
+/* ---- Theme « Verre liquide » (data-theme="glass", src/stores/theme.ts) -----------------------------------------
+   Same layout, translucent surfaces with a light edge over a colored backdrop: the desktop blurred by Windows 11
+   (data-backdrop="native", Acrylic set by desktop.rs on a transparent page) or painted gradients (phone, Linux,
+   Windows 10). The quick prompt window is never themed. Unlayered rules: they win over the Tailwind utilities. */
+html[data-theme="glass"] {
+  --background: oklch(0.15 0.015 275 / 58%);
+  --card: oklch(0.3 0.014 275 / 28%);
+  --popover: oklch(0.19 0.014 275 / 80%);
+  --secondary: oklch(1 0 0 / 8%);
+  --muted: oklch(1 0 0 / 8%);
+  --accent: oklch(1 0 0 / 10%);
+  --border: oklch(1 0 0 / 13%);
+  --input: oklch(1 0 0 / 16%);
+  --muted-foreground: oklch(0.78 0.012 275);
+  --sidebar: oklch(0.15 0.015 275 / 32%);
+  --sidebar-accent: oklch(1 0 0 / 9%);
+  --sidebar-border: oklch(1 0 0 / 11%);
+  /* Top edge catching the light, and the blur of floating glass. */
+  --glass-edge: oklch(1 0 0 / 14%);
+  --glass-blur: blur(24px) saturate(170%);
+  --glass-lights:
+    radial-gradient(55rem 38rem at 0% 0%, oklch(0.55 0.19 285 / 42%), transparent 65%),
+    radial-gradient(48rem 36rem at 100% 15%, oklch(0.62 0.13 200 / 30%), transparent 65%),
+    radial-gradient(60rem 42rem at 60% 110%, oklch(0.55 0.17 340 / 26%), transparent 65%);
+  background: oklch(0.13 0.02 275);
+}
+html[data-theme="glass"] body {
+  background: var(--glass-lights), oklch(0.13 0.02 275);
+}
+/* Windows 11: the window itself is blurred glass, the page only tints it. */
+html[data-theme="glass"][data-backdrop="native"] {
+  background: transparent;
+  --glass-lights:
+    radial-gradient(55rem 38rem at 0% 0%, oklch(0.55 0.19 285 / 24%), transparent 65%),
+    radial-gradient(48rem 36rem at 100% 15%, oklch(0.62 0.13 200 / 16%), transparent 65%),
+    radial-gradient(60rem 42rem at 60% 110%, oklch(0.55 0.17 340 / 14%), transparent 65%);
+}
+html[data-theme="glass"][data-backdrop="native"] body {
+  background: var(--glass-lights), oklch(0.12 0.015 275 / 26%);
+}
+/* Layout surfaces let the backdrop through (the sidebar keeps its own tint). */
+html[data-theme="glass"] [data-slot="sidebar-inset"],
+html[data-theme="glass"] [data-surface="app"] {
+  background: transparent;
+}
+/* Glass panes: blurred, with a light top edge (`--tw-inset-shadow` joins the ring/shadow of the primitives). */
+html[data-theme="glass"] :is(
+    [data-slot="card"],
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="context-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-slot="hover-card-content"]
+  ) {
+  --tw-inset-shadow: inset 0 1px 0 0 var(--glass-edge);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+/* Sticky bars over scrolling content (composer): frosted rather than see-through. */
+html[data-theme="glass"] [data-surface="bar"] {
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+html[data-theme="glass"] ::selection {
+  background: oklch(0.62 0.16 285 / 45%);
+}
+/* Linux (WebKitGTK): no blur at all (repainted at every frame), so denser glass to stay readable. */
+html.platform-linux[data-theme="glass"] {
+  --background: oklch(0.15 0.015 275 / 82%);
+  --card: oklch(0.22 0.014 275 / 72%);
+  --popover: oklch(0.19 0.014 275 / 97%);
+  --sidebar: oklch(0.15 0.015 275 / 70%);
+}
+html.platform-linux[data-theme="glass"] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Theme picker miniatures (ThemePicker): a sidebar and two cards, in each theme's own colors. */
+.theme-preview {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid oklch(1 0 0 / 10%);
+}
+.theme-preview-panel {
+  position: absolute;
+  border-radius: calc(var(--radius) * 0.6);
+}
+.theme-preview-sidebar {
+  inset: 0 auto 0 0;
+  width: 26%;
+  border-radius: 0;
+}
+.theme-preview-card {
+  left: 34%;
+  right: 8%;
+  top: 14%;
+  height: 32%;
+}
+.theme-preview-card-2 {
+  top: 54%;
+  right: 30%;
+}
+.theme-preview-default {
+  background: oklch(0.145 0 0);
+}
+.theme-preview-default .theme-preview-panel {
+  background: oklch(0.175 0 0);
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 8%);
+}
+.theme-preview-glass {
+  background:
+    radial-gradient(circle at 0% 0%, oklch(0.55 0.19 285 / 75%), transparent 60%),
+    radial-gradient(circle at 100% 20%, oklch(0.62 0.13 200 / 55%), transparent 60%),
+    radial-gradient(circle at 60% 120%, oklch(0.55 0.17 340 / 55%), transparent 60%),
+    oklch(0.13 0.02 275);
+}
+.theme-preview-glass .theme-preview-panel {
+  background: oklch(1 0 0 / 9%);
+  box-shadow:
+    inset 0 1px 0 0 oklch(1 0 0 / 22%),
+    0 0 0 1px oklch(1 0 0 / 12%);
+}
+
 /* ---- Linux (WebKitGTK) --------------------------------------------------------------------------------------
    Blurs and animated shadows are repainted every frame there (scrolling under a blurred sticky bar, each new
    block of a streamed answer, the "working" logo): heavy lag. Same look, without those effects. */
