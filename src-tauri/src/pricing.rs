@@ -1,13 +1,14 @@
-//! Public API prices, to show a dollar cost for every request even when the CLI reports none
-//! (Codex and Antigravity only report tokens; usage is covered by the user's subscription).
-//! Claude Code reports its own cost (`total_cost_usd`), which is kept as is.
+//! Public API prices and context window sizes, to show a dollar cost and context limit even when the CLI
+//! reports none (Codex and Antigravity only report tokens for cost; Antigravity does not report the active
+//! context window size). Claude Code reports its own cost (`total_cost_usd`) and context window, which are
+//! kept as is.
 //!
 //! Sources, in order:
-//! 1. LiteLLM's public price list (GitHub), downloaded at most once a day and cached in the data directory —
-//!    new models are priced as soon as LiteLLM lists them. Only first-party entries are used (OpenAI,
-//!    Anthropic, Google), never resellers.
-//! 2. The built-in table below (offline, or a model LiteLLM doesn't list). Checked 2026-11-22: Anthropic's
-//!    official page for Claude; OpenAI/Gemini from concordant listings, which match LiteLLM.
+//! 1. LiteLLM's public price & context window list (GitHub), downloaded at most once a day and cached in the
+//!    data directory — new models get prices and context windows as soon as LiteLLM lists them. Only
+//!    first-party entries are used (OpenAI, Anthropic, Google), never resellers.
+//! 2. The built-in tables below (offline, or a model/alias LiteLLM doesn't list). Checked 2026-11-22:
+//!    Anthropic's official page for Claude; OpenAI/Gemini from concordant listings, which match LiteLLM.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,34 @@ const TABLE: &[(&str, ModelPrice)] = &[
     ("claude-haiku-5-5", p(0.10, 0.01, 0.125, 0.50)),
 ];
 
+/// Built-in context window fallback (max input tokens): model prefix → window size. Longest prefix wins.
+/// Used when a CLI doesn't report the active window (Antigravity) and LiteLLM isn't cached yet or doesn't
+/// list an alias (e.g. `gemini-pro-orchestrator-*`).
+const CONTEXT_WINDOWS: &[(&str, i64)] = &[
+    // Google (Gemini 2.x / 3.x / 4.x & Antigravity Orchestrator)
+    ("gemini-4-", 1_048_576),
+    ("gemini-3", 1_048_576),
+    ("gemini-2.5-", 1_048_576),
+    ("gemini-2.0-", 1_048_576),
+    ("gemini-pro-orchestrator", 1_048_576),
+    ("gemini-pro", 1_048_576),
+    ("gemini-flash", 1_048_576),
+    // Anthropic (also offered by Antigravity)
+    ("claude-fable-5-2", 1_000_000),
+    ("claude-opus-5-5", 1_000_000),
+    ("claude-sonnet-5-5", 1_000_000),
+    ("claude-haiku-5-5", 1_000_000),
+    ("claude-opus-4-6", 1_000_000),
+    ("claude-sonnet-4-6", 1_000_000),
+    ("claude-opus-4-5", 200_000),
+    ("claude-sonnet-4-5", 200_000),
+    ("claude-haiku-4-5", 200_000),
+    // OpenAI
+    ("gpt-6-luna", 922_000),
+    ("gpt-5.6-terra", 922_000),
+    ("gpt-5.6-luna", 272_000),
+];
+
 /// Reasoning-level suffixes used in model ids (`gemini-4-neon-high`, `claude-opus-5-5-low`).
 const LEVELS: &[&str] = &["-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-ultra"];
 
@@ -72,12 +101,15 @@ fn family(model: &str) -> String {
 /// First-party providers, by preference (LiteLLM's `litellm_provider`).
 const FIRST_PARTY: &[&str] = &["openai", "anthropic", "gemini", "vertex_ai-language-models", "vertex_ai"];
 
-/// Prices extracted from LiteLLM, cached on disk.
+/// Prices and context windows extracted from LiteLLM, cached on disk.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RemotePrices {
     pub fetched_at: i64,
     /// Bare model name → first-party price.
     pub models: HashMap<String, ModelPrice>,
+    /// Bare model name → first-party max input context window (tokens).
+    #[serde(default)]
+    pub context_windows: HashMap<String, i64>,
 }
 
 #[derive(Deserialize)]
@@ -87,17 +119,26 @@ struct LiteEntry {
     output_cost_per_token: Option<f64>,
     cache_read_input_token_cost: Option<f64>,
     cache_creation_input_token_cost: Option<f64>,
+    max_input_tokens: Option<serde_json::Value>,
 }
 
-/// Keep one first-party price per bare model name (`gemini/gemini-4-neon` → `gemini-4-neon`).
+fn parse_window(v: Option<&serde_json::Value>) -> Option<i64> {
+    let v = v?;
+    v.as_i64()
+        .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f > 0.0).map(|f| f.round() as i64))
+        .filter(|&w| w > 0)
+}
+
+/// Keep one first-party price and context window per bare model name (`gemini/gemini-4-neon` → `gemini-4-neon`).
 pub fn parse_litellm(json: &str, fetched_at: i64) -> AppResult<RemotePrices> {
     let raw: HashMap<String, serde_json::Value> = serde_json::from_str(json)?;
     let mut best: HashMap<String, (usize, ModelPrice)> = HashMap::new();
+    let mut best_windows: HashMap<String, (usize, i64)> = HashMap::new();
     for (key, value) in raw {
         let Ok(entry) = serde_json::from_value::<LiteEntry>(value) else { continue };
         let Some(provider) = entry.litellm_provider.as_deref() else { continue };
         let Some(rank) = FIRST_PARTY.iter().position(|p| *p == provider) else { continue };
-        let (Some(input), Some(output)) = (entry.input_cost_per_token, entry.output_cost_per_token) else { continue };
         // Bare name: `gemini-4-neon`, `gemini/gemini-4-neon`, `vertex_ai/gemini-4-neon` — not regional variants.
         let bare = match key.split_once('/') {
             None => key.as_str(),
@@ -108,16 +149,25 @@ pub fn parse_litellm(json: &str, fetched_at: i64) -> AppResult<RemotePrices> {
             }
             _ => continue,
         };
-        let m = 1_000_000.0;
-        let price = ModelPrice {
-            input: input * m,
-            cached_input: entry.cache_read_input_token_cost.unwrap_or(input * 0.1) * m,
-            cache_write: entry.cache_creation_input_token_cost.unwrap_or(input) * m,
-            output: output * m,
-        };
-        let slot = best.entry(bare.to_ascii_lowercase()).or_insert((rank, price));
-        if rank < slot.0 {
-            *slot = (rank, price);
+        let bare_lower = bare.to_ascii_lowercase();
+        if let (Some(input), Some(output)) = (entry.input_cost_per_token, entry.output_cost_per_token) {
+            let m = 1_000_000.0;
+            let price = ModelPrice {
+                input: input * m,
+                cached_input: entry.cache_read_input_token_cost.unwrap_or(input * 0.1) * m,
+                cache_write: entry.cache_creation_input_token_cost.unwrap_or(input) * m,
+                output: output * m,
+            };
+            let slot = best.entry(bare_lower.clone()).or_insert((rank, price));
+            if rank < slot.0 {
+                *slot = (rank, price);
+            }
+        }
+        if let Some(window) = parse_window(entry.max_input_tokens.as_ref()) {
+            let slot = best_windows.entry(bare_lower).or_insert((rank, window));
+            if rank < slot.0 {
+                *slot = (rank, window);
+            }
         }
     }
     if best.is_empty() {
@@ -126,7 +176,11 @@ pub fn parse_litellm(json: &str, fetched_at: i64) -> AppResult<RemotePrices> {
             "LiteLLM price list empty or unreadable"
         )));
     }
-    Ok(RemotePrices { fetched_at, models: best.into_iter().map(|(k, (_, p))| (k, p)).collect() })
+    Ok(RemotePrices {
+        fetched_at,
+        models: best.into_iter().map(|(k, (_, p))| (k, p)).collect(),
+        context_windows: best_windows.into_iter().map(|(k, (_, w))| (k, w)).collect(),
+    })
 }
 
 static REMOTE: RwLock<Option<RemotePrices>> = RwLock::new(None);
@@ -135,6 +189,12 @@ fn remote_price(fam: &str) -> Option<ModelPrice> {
     let guard = REMOTE.read().ok()?;
     let models = &guard.as_ref()?.models;
     models.get(fam).copied()
+}
+
+fn remote_context_window(fam: &str) -> Option<i64> {
+    let guard = REMOTE.read().ok()?;
+    let windows = &guard.as_ref()?.context_windows;
+    windows.get(fam).copied().filter(|&w| w > 0)
 }
 
 /// Price of a model: LiteLLM first, then the built-in table.
@@ -146,6 +206,21 @@ pub fn price_of(model: &str) -> Option<ModelPrice> {
             .filter(|(prefix, _)| fam.starts_with(prefix))
             .max_by_key(|(prefix, _)| prefix.len())
             .map(|(_, price)| *price)
+    })
+}
+
+/// Max input context window (tokens) of a model: LiteLLM first, then the built-in table.
+pub fn context_window_of(model: &str) -> Option<i64> {
+    let fam = family(model);
+    if fam.is_empty() {
+        return None;
+    }
+    remote_context_window(&fam).or_else(|| {
+        CONTEXT_WINDOWS
+            .iter()
+            .filter(|(prefix, _)| fam.starts_with(prefix))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, window)| *window)
     })
 }
 
@@ -199,13 +274,19 @@ fn install(prices: RemotePrices) {
     }
 }
 
+fn read_cache(data_dir: &Path) -> Option<RemotePrices> {
+    std::fs::read_to_string(cache_path(data_dir)).ok().and_then(|s| serde_json::from_str::<RemotePrices>(&s).ok())
+}
+
+fn cache_refresh_due(prices: &RemotePrices, now_ms: i64) -> bool {
+    now_ms - prices.fetched_at > MAX_AGE_MS || prices.context_windows.is_empty()
+}
+
 /// Load the cached list (instant, offline). Returns its age check: true when a download is due.
 pub fn load_cache(data_dir: &Path, now_ms: i64) -> bool {
-    let cached =
-        std::fs::read_to_string(cache_path(data_dir)).ok().and_then(|s| serde_json::from_str::<RemotePrices>(&s).ok());
-    match cached {
+    match read_cache(data_dir) {
         Some(prices) => {
-            let due = now_ms - prices.fetched_at > MAX_AGE_MS;
+            let due = cache_refresh_due(&prices, now_ms);
             install(prices);
             due
         }
@@ -297,6 +378,16 @@ mod tests {
         // 3.00 + 0.15 × 2 + 15 × 0.1 = 4.80
         let cost = estimate("gemini-4-neon-medium", &u).unwrap();
         assert!((cost - 4.80).abs() < 1e-9, "{cost}");
+
+        assert_eq!(context_window_of("gemini-4-neon-high"), Some(1_048_576));
+        assert_eq!(context_window_of("gemini-4-carbon-medium"), Some(1_048_576));
+        assert_eq!(context_window_of("gemini-4-hydrogen-xhigh"), Some(1_048_576));
+        assert_eq!(context_window_of("gemini-pro-orchestrator-neon"), Some(1_048_576));
+        assert_eq!(context_window_of("gemini-pro-orchestrator"), Some(1_048_576));
+        assert_eq!(context_window_of("claude-opus-5-5-high"), Some(1_000_000));
+        assert_eq!(context_window_of("claude-sonnet-4-5"), Some(200_000));
+        assert_eq!(context_window_of("unknown-model"), None);
+        assert_eq!(context_window_of("   "), None);
     }
 
     #[test]
@@ -304,11 +395,12 @@ mod tests {
         let json = r#"{
             "sample_spec": { "litellm_provider": "openai" },
             "gpt-9-nova": { "litellm_provider": "openai", "input_cost_per_token": 1e-06, "output_cost_per_token": 4e-06,
-                            "cache_read_input_token_cost": 1e-07 },
-            "azure/gpt-9-nova": { "litellm_provider": "azure", "input_cost_per_token": 9e-06, "output_cost_per_token": 9e-06 },
-            "gemini/gemini-9-flash": { "litellm_provider": "gemini", "input_cost_per_token": 5e-07, "output_cost_per_token": 2e-06 },
-            "vertex_ai/gemini-9-flash": { "litellm_provider": "vertex_ai", "input_cost_per_token": 6e-07, "output_cost_per_token": 3e-06 },
-            "kyma/gemini-9-flash": { "litellm_provider": "kyma", "input_cost_per_token": 5e-06, "output_cost_per_token": 5e-06 }
+                            "cache_read_input_token_cost": 1e-07, "max_input_tokens": 512000 },
+            "azure/gpt-9-nova": { "litellm_provider": "azure", "input_cost_per_token": 9e-06, "output_cost_per_token": 9e-06, "max_input_tokens": 128000 },
+            "gemini/gemini-9-flash": { "litellm_provider": "gemini", "input_cost_per_token": 5e-07, "output_cost_per_token": 2e-06, "max_input_tokens": 2097152 },
+            "vertex_ai/gemini-9-flash": { "litellm_provider": "vertex_ai", "input_cost_per_token": 6e-07, "output_cost_per_token": 3e-06, "max_input_tokens": 1048576 },
+            "kyma/gemini-9-flash": { "litellm_provider": "kyma", "input_cost_per_token": 5e-06, "output_cost_per_token": 5e-06, "max_input_tokens": 64000 },
+            "gemini/gemini-9-preview": { "litellm_provider": "gemini", "max_input_tokens": 1048576 }
         }"#;
         let prices = parse_litellm(json, 1).unwrap();
         let nova = prices.models["gpt-9-nova"];
@@ -318,10 +410,34 @@ mod tests {
         assert!((flash.input - 0.5).abs() < 1e-9, "gemini/ preferred over vertex_ai/ and resellers");
         assert!((flash.cached_input - 0.05).abs() < 1e-9, "missing cache price → 10 % of input");
         assert!(!prices.models.contains_key("azure/gpt-9-nova"));
+        assert_eq!(prices.context_windows.get("gpt-9-nova"), Some(&512_000));
+        assert_eq!(prices.context_windows.get("gemini-9-flash"), Some(&2_097_152), "gemini/ preferred over vertex_ai/");
+        assert_eq!(prices.context_windows.get("gemini-9-preview"), Some(&1_048_576), "window kept even without price");
 
         install(prices);
         assert_eq!(price_of("gpt-9-nova-high").map(|p| p.output), Some(4.0), "new model priced, suffix ignored");
+        assert_eq!(context_window_of("gpt-9-nova-high"), Some(512_000));
+        assert_eq!(context_window_of("gemini-9-flash-medium"), Some(2_097_152));
+        assert_eq!(context_window_of("gemini-9-preview-low"), Some(1_048_576));
         assert_eq!(status().source, "litellm");
+    }
+
+    #[test]
+    fn old_cache_without_context_windows_triggers_refresh() {
+        let dir = std::env::temp_dir().join(format!("neuron-prices-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(cache_path(&dir), r#"{"fetched_at": 1000, "models": {}}"#).unwrap();
+        let old = read_cache(&dir).expect("legacy cache parses");
+        assert!(cache_refresh_due(&old, 1_500), "cache missing context_windows must trigger a refresh");
+        std::fs::write(
+            cache_path(&dir),
+            r#"{"fetched_at": 1000, "models": {}, "context_windows": {"gemini-9-cached": 1048576}}"#,
+        )
+        .unwrap();
+        let fresh = read_cache(&dir).expect("new cache parses");
+        assert!(!cache_refresh_due(&fresh, 1_500), "fresh cache with context_windows does not need refresh");
+        assert_eq!(fresh.context_windows.get("gemini-9-cached"), Some(&1_048_576));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

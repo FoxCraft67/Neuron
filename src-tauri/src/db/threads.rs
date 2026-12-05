@@ -142,18 +142,21 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
     })
 }
 
-/// Fill `context_compact_percent` on summaries from the observed per-model thresholds in `settings`.
-fn attach_compact_percents(conn: &Connection, threads: &mut [ThreadSummary]) {
+/// Fill `context_window` (fallback for Antigravity, whose CLI doesn't report it) and
+/// `context_compact_percent` (observed per-model thresholds in `settings`) on thread summaries.
+fn attach_context_meta(conn: &Connection, threads: &mut [ThreadSummary]) {
     if threads.is_empty() {
         return;
     }
-    let Ok(map) = crate::db::settings::auto_compact_percents(conn) else { return };
-    if map.is_empty() {
-        return;
-    }
+    let compact_map = crate::db::settings::auto_compact_percents(conn).unwrap_or_default();
     for t in threads {
         if let Some(model) = t.model.as_deref() {
-            t.context_compact_percent = map.get(model).copied();
+            if t.context_window.is_none() && t.agent == AgentKind::Antigravity {
+                t.context_window = crate::pricing::context_window_of(model);
+            }
+            if !compact_map.is_empty() {
+                t.context_compact_percent = compact_map.get(model).copied();
+            }
         }
     }
 }
@@ -505,7 +508,7 @@ pub fn list_recent(conn: &Connection, limit: u32) -> AppResult<Vec<ThreadSummary
         conn.prepare_cached(&format!("{SELECT} WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC LIMIT ?1"))?;
     let rows = stmt.query_map([limit], from_row)?;
     let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
-    attach_compact_percents(conn, &mut threads);
+    attach_context_meta(conn, &mut threads);
     Ok(threads)
 }
 
@@ -517,7 +520,7 @@ pub fn list_active(conn: &Connection) -> AppResult<Vec<ThreadSummary>> {
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([], from_row)?;
     let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
-    attach_compact_percents(conn, &mut threads);
+    attach_context_meta(conn, &mut threads);
     Ok(threads)
 }
 
@@ -536,7 +539,7 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ThreadSummary>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT_ONE} WHERE t.id = ?1 AND t.deleted_at IS NULL"))?;
     let mut thread = stmt.query_row([id], from_row).optional()?;
     if let Some(t) = thread.as_mut() {
-        attach_compact_percents(conn, std::slice::from_mut(t));
+        attach_context_meta(conn, std::slice::from_mut(t));
     }
     Ok(thread)
 }
@@ -615,7 +618,7 @@ pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<
         threads.retain(|t| t.title.to_lowercase().contains(&needle));
         threads.truncate(cap as usize);
     }
-    attach_compact_percents(conn, &mut threads);
+    attach_context_meta(conn, &mut threads);
     Ok(threads)
 }
 
@@ -1001,6 +1004,28 @@ mod tests {
 
             set_task_plan(conn, "t1", &[])?;
             assert!(get(conn, "t1")?.unwrap().task_plan.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn antigravity_threads_get_fallback_context_window() {
+        let db = Db::open_in_memory().unwrap();
+        db.call(|conn| {
+            conn.execute(
+                "INSERT INTO threads (id, agent, model, title, status, created_at, updated_at, context_tokens, context_window)
+                 VALUES ('t-gem', 'antigravity', 'gemini-4-neon-high', 'Gem', 'done', 1, 2, 12000, NULL),
+                        ('t-custom', 'antigravity', 'gemini-4-neon-high', 'Custom', 'done', 1, 3, 12000, 500000),
+                        ('t-claude', 'claude_code', 'claude-opus-5-5', 'Claude', 'done', 1, 4, 12000, NULL)",
+                [],
+            )?;
+            assert_eq!(get(conn, "t-gem")?.unwrap().context_window, Some(1_048_576));
+            assert_eq!(get(conn, "t-custom")?.unwrap().context_window, Some(500_000));
+            assert_eq!(get(conn, "t-claude")?.unwrap().context_window, None);
+            let recent = list_recent(conn, 10)?;
+            assert_eq!(recent.iter().find(|t| t.id == "t-gem").unwrap().context_window, Some(1_048_576));
             Ok(())
         })
         .await
