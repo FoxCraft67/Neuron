@@ -416,6 +416,21 @@ html[data-theme="glass"] [data-slot="sidebar-container"] {
   border-color: transparent;
   padding: 0.5rem 0 0.5rem 0.5rem;
 }
+/* Collapsed to its icons: without the right padding the plate would be 0.5rem too wide and the icons off-center, so
+   the container and its gap lose that 0.5rem (the plate stays the icons' width), and the content keeps against it. */
+html[data-theme="glass"] [data-slot="sidebar"][data-collapsible="icon"] [data-slot="sidebar-container"] {
+  width: calc(var(--sidebar-width-icon) + 0.5rem);
+}
+html[data-theme="glass"] [data-slot="sidebar"][data-collapsible="icon"] [data-slot="sidebar-gap"] {
+  width: calc(var(--sidebar-width-icon) + 0.5rem);
+}
+html[data-theme="glass"] [data-slot="sidebar"][data-collapsible="icon"] ~ [data-slot="sidebar-inset"] {
+  margin-left: 0;
+}
+/* Title bar: no floating divider lines, the plates already separate things. */
+html[data-theme="glass"] [data-slot="sidebar-inset"] > header [data-slot="separator"] {
+  display: none;
+}
 html[data-theme="glass"] :is([data-slot="sidebar-inner"], [data-surface="panel"]) {
   border-radius: var(--radius-xl);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim), var(--glass-depth);
