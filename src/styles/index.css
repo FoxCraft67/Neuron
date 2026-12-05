@@ -396,7 +396,7 @@ html[data-theme="glass"] :is(
   -webkit-backdrop-filter: var(--glass-frost);
   backdrop-filter: var(--glass-frost);
 }
-/* Liquid: floating panes bend the content under them; cards and the sidebar bend the user's image. */
+/* Liquid: floating panes bend the content under them; cards bend the user's image (the plates: below). */
 html[data-theme="glass"] :is(
     [data-slot="popover-content"],
     [data-slot="dropdown-menu-content"],
@@ -408,7 +408,7 @@ html[data-theme="glass"] :is(
     [data-slot="sheet-content"],
     [data-slot="hover-card-content"]
   ),
-html[data-theme="glass"][data-wallpaper]:not(.platform-phone) :is([data-slot="card"], [data-slot="sidebar-inner"]) {
+html[data-theme="glass"][data-wallpaper]:not(.platform-phone) [data-slot="card"] {
   backdrop-filter: var(--glass-liquid);
 }
 /* Side panels (sidebar, Threads live) float as rounded glass plates, a little off the window's edges. */
@@ -435,11 +435,20 @@ html[data-theme="glass"] [data-surface="main"] {
 /* Over the user's image, the content is a liquid glass plate of its own (tinted, frosted, refracting): the text
    never sits on the bare image. A backdrop-filter is a backdrop root, so the cards inside bend the plate, not the
    image again (one refraction for the whole content, not one per card). */
+html[data-theme="glass"][data-wallpaper] {
+  --sidebar: oklch(0.14 0.014 270 / 46%);
+  --glass-plate-frost: blur(18px) saturate(150%);
+  --glass-plate: url(#neuron-liquid) blur(18px) saturate(150%);
+}
 html[data-theme="glass"][data-wallpaper] [data-surface="main"] {
-  background: oklch(0.14 0.014 270 / 46%);
+  background: var(--sidebar);
   box-shadow: var(--glass-edge), inset 0 0 0 1px var(--glass-rim);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  backdrop-filter: url(#neuron-liquid) blur(18px) saturate(150%);
+}
+/* The three plates (chats, content, Threads live): same tint, same glass. */
+html[data-theme="glass"][data-wallpaper]
+  :is([data-surface="main"], [data-slot="sidebar-inner"], [data-surface="panel"]) {
+  -webkit-backdrop-filter: var(--glass-plate-frost);
+  backdrop-filter: var(--glass-plate);
 }
 html[data-theme="glass"][data-wallpaper] body {
   text-shadow: 0 1px 2px oklch(0 0 0 / 40%);
