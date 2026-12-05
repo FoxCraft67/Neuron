@@ -1814,6 +1814,8 @@ impl AgentRegistry {
                     ctx_used = Some(used_tokens);
                     if let Some(w) = window_tokens.filter(|&w| w > 0) {
                         ctx_window = Some(w);
+                    } else if ctx_window.is_none() && rt.agent == AgentKind::Antigravity {
+                        ctx_window = model.as_deref().and_then(crate::pricing::context_window_of);
                     }
                     if let (Some(pre), Some(w), Some(m)) =
                         (pending_auto_compact_pre, ctx_window.filter(|&w| w > 0), model.as_deref())
@@ -1844,6 +1846,9 @@ impl AgentRegistry {
                 AdapterEvent::ContextCompacted { trigger, pre_tokens, post_tokens } => {
                     let at = now_ms();
                     ctx_compacted_at = Some(at);
+                    if ctx_window.is_none() && rt.agent == AgentKind::Antigravity {
+                        ctx_window = model.as_deref().and_then(crate::pricing::context_window_of);
+                    }
                     if trigger.as_deref() == Some("auto") {
                         if let Some(pre) = pre_tokens.filter(|&n| n > 0) {
                             if let (Some(w), Some(m)) = (ctx_window.filter(|&w| w > 0), model.as_deref()) {
@@ -2472,6 +2477,94 @@ mod tests {
         assert_eq!(summary.context_window, Some(1_000_000));
         assert_eq!(summary.context_compact_percent, Some(97));
         assert!(summary.context_compacted_at.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_resolves_antigravity_context_window_from_model() {
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-agy-ctx-pump-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, model, title, status, created_at, updated_at, cwd)
+                     VALUES ('t-agy', 'antigravity', NULL, 'Gemini', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (_inj_tx, inj_rx) = mpsc::unbounded_channel();
+        let rt = ThreadRuntime {
+            id: "t-agy".into(),
+            agent: AgentKind::Antigravity,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Gemini".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
+            })
+        };
+
+        // Model learned from Antigravity's `init` event, then step usage reports no window.
+        ev_tx
+            .send(AdapterEvent::SessionInit { session_ref: "conv-1".into(), model: Some("gemini-4-neon-high".into()) })
+            .unwrap();
+        ev_tx.send(AdapterEvent::ContextUsage { used_tokens: 42_000, window_tokens: None }).unwrap();
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+
+        let events = collector.0.lock().unwrap().clone();
+        let ctx_events: Vec<&Value> =
+            events.iter().filter_map(|e| e.get("event").filter(|ev| ev["kind"] == "ContextUsage")).collect();
+        assert_eq!(ctx_events.len(), 1);
+        assert_eq!(ctx_events[0]["usedTokens"], 42_000);
+        assert_eq!(ctx_events[0]["windowTokens"], 1_048_576);
+
+        let summary = state.db.call(|c| threads::get(c, "t-agy")).await.unwrap().unwrap();
+        assert_eq!(summary.context_tokens, Some(42_000));
+        assert_eq!(summary.context_window, Some(1_048_576));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
