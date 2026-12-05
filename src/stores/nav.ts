@@ -13,6 +13,12 @@ import { ipc } from "@/lib/ipc";
 import { useLive } from "@/stores/live";
 
 const CHAT_LIMIT = 500;
+let chatLimit = CHAT_LIMIT;
+
+/** Fewer chats per refresh (phone app: every list crosses the network). */
+export function setNavChatLimit(limit: number): void {
+  chatLimit = limit;
+}
 const REFRESH_THROTTLE_MS = 3000;
 const OPEN_KEY = "neuron.openProjects";
 const OPEN_DEVICES_KEY = "neuron.openDevices";
@@ -77,7 +83,7 @@ export const useNav = create<NavState>((set, get) => ({
 
   load: async () => {
     try {
-      const [projects, chats] = await Promise.all([ipc.listProjects(), ipc.listThreads(CHAT_LIMIT)]);
+      const [projects, chats] = await Promise.all([ipc.listProjects(), ipc.listThreads(chatLimit)]);
       useLive.getState().hydrate(chats);
       // Same lists as before (the usual case for a periodic refresh): keep them, the sidebar doesn't re-render.
       const state = get();

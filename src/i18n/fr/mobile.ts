@@ -2,6 +2,7 @@ import type { Message } from "../index";
 
 /** Namespace « mobile » (app téléphone, mobile/) — French (source of truth). */
 const mobile = {
+  tabHome: "Accueil",
   tabChats: "Chats",
   tabDevices: "Ordinateurs",
   tabSettings: "Réglages",
@@ -23,6 +24,19 @@ const mobile = {
   projects: "Projets",
   noProjects: "Aucun projet sur les ordinateurs connectés.",
   offline: "hors ligne",
+  searchChats: "Rechercher un chat ou un projet",
+  groupPinned: "Épinglés",
+  groupToday: "Aujourd'hui",
+  groupYesterday: "Hier",
+  groupWeek: "7 derniers jours",
+  groupOlder: "Plus ancien",
+
+  // Accueil
+  homeAttention: "À traiter",
+  homeRunning: "En cours",
+  homeRecent: "Récents",
+  homeAllChats: "Tous les chats ({count})",
+  homeCalm: "Rien ne vous attend : aucun agent ne travaille en ce moment.",
 
   // Ordinateurs
   computers: "Ordinateurs appairés",

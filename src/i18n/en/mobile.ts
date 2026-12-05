@@ -3,6 +3,7 @@ import type fr from "../fr/mobile";
 
 /** Namespace « mobile » (phone app, mobile/) — English. */
 const mobile: Translation<typeof fr> = {
+  tabHome: "Home",
   tabChats: "Chats",
   tabDevices: "Computers",
   tabSettings: "Settings",
@@ -23,6 +24,18 @@ const mobile: Translation<typeof fr> = {
   projects: "Projects",
   noProjects: "No projects on the connected computers.",
   offline: "offline",
+  searchChats: "Search a chat or a project",
+  groupPinned: "Pinned",
+  groupToday: "Today",
+  groupYesterday: "Yesterday",
+  groupWeek: "Last 7 days",
+  groupOlder: "Older",
+
+  homeAttention: "Needs you",
+  homeRunning: "Running",
+  homeRecent: "Recent",
+  homeAllChats: "All chats ({count})",
+  homeCalm: "Nothing waiting for you: no agent is working right now.",
 
   computers: "Paired computers",
   noComputers: "No paired computer.",
