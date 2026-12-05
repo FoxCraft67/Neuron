@@ -19,8 +19,6 @@ interface ContextMeterProps {
   agent: AgentKind;
   model: string | null;
   device: string | null;
-  /** Compact layout for Live Dock cards. */
-  compact?: boolean;
   className?: string;
 }
 
@@ -36,7 +34,6 @@ export const ContextMeter = memo(function ContextMeter({
   agent,
   model,
   device,
-  compact = false,
   className,
 }: ContextMeterProps) {
   const providers = useDeviceProviders(device);
@@ -74,12 +71,12 @@ export const ContextMeter = memo(function ContextMeter({
           className={cn(
             "inline-flex shrink-0 items-center gap-1.5 rounded-md font-mono tabular-nums outline-none",
             "focus-visible:ring-2 focus-visible:ring-ring/50",
-            compact ? "text-[11px] leading-tight" : "px-1.5 py-1 text-xs",
+            "px-1.5 py-1 text-xs",
             toneClass,
             className,
           )}
         >
-          <ContextRing ratio={ratio} size={compact ? 12 : 14} />
+          <ContextRing ratio={ratio} size={14} />
           <span className="truncate">{label}</span>
         </span>
       </TooltipTrigger>

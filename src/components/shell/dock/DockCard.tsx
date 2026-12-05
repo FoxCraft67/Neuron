@@ -1,7 +1,6 @@
 import { memo, useMemo } from "react";
 import { cn } from "cn";
 import { ArrowUpRight, ChevronDown, GitFork, Square, X } from "lucide-react";
-import { ContextMeter } from "@/components/chat/ContextMeter";
 import { AgentLogo } from "@/components/ui/AgentLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -209,21 +208,6 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
           <span title={t("shell.tokensInOut")}>{formatTokens(thread.tokens)} tok</span>
         </span>
       </div>
-
-      {thread.contextTokens !== null && (
-        <div className="flex min-w-0 items-center">
-          <ContextMeter
-            usedTokens={thread.contextTokens}
-            windowTokens={thread.contextWindow}
-            compactPercent={thread.contextCompactPercent}
-            compactedAt={thread.contextCompactedAt}
-            agent={thread.agent}
-            model={thread.model}
-            device={device}
-            compact
-          />
-        </div>
-      )}
 
       <DockTerminal
         id={id}
