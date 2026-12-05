@@ -205,9 +205,15 @@ function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[
     case "SubagentUpdate":
       // Sub-agent progress is shown in the live dock; the chat timeline shows its tool calls.
       return items;
-    case "TaskPlanUpdated":
-      // Stored in the live store and rendered in place of the planning tool calls.
-      return items;
+    case "TaskPlanUpdated": {
+      if (!event.planId) return items;
+      const i = indexOf(event.planId);
+      const existing = i >= 0 ? items[i] : undefined;
+      if (existing && existing.kind === "task_plan") {
+        return replaceAt(i, { ...existing, tasks: event.tasks });
+      }
+      return [...items, { kind: "task_plan", id: event.planId, tasks: event.tasks }];
+    }
   }
 }
 

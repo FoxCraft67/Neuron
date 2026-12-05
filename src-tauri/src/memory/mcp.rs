@@ -1494,7 +1494,10 @@ pub(crate) fn chats_read(
                     "• Background task finished: {flat}"
                 ));
             }
-            chat::ChatItem::Thinking { .. } | chat::ChatItem::Turn { .. } | chat::ChatItem::Permission { .. } => {}
+            chat::ChatItem::Thinking { .. }
+            | chat::ChatItem::Turn { .. }
+            | chat::ChatItem::Permission { .. }
+            | chat::ChatItem::TaskPlan { .. } => {}
         }
     }
     if !has_body {

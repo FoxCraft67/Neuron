@@ -70,6 +70,8 @@ const TimelineItem = memo(function TimelineItem({
   isLastUser,
   canResend,
   expandSeq,
+  planActive,
+  isLatestPlan,
 }: {
   item: ChatItem;
   threadId: string;
@@ -78,6 +80,8 @@ const TimelineItem = memo(function TimelineItem({
   isLastUser: boolean;
   canResend: boolean;
   expandSeq: number;
+  planActive: boolean;
+  isLatestPlan: boolean;
 }) {
   switch (item.kind) {
     case "user":
@@ -104,6 +108,8 @@ const TimelineItem = memo(function TimelineItem({
       return <TurnMarker item={item} agent={agent} />;
     case "task_notification":
       return <TaskNotificationLine item={item} />;
+    case "task_plan":
+      return <TaskPlanCard threadId={threadId} planId={item.id} tasks={item.tasks} active={planActive} isLatest={isLatestPlan} />;
   }
 });
 
@@ -118,6 +124,7 @@ const ENTER: Record<ChatItem["kind"], string> = {
   command: "animate-in fade-in-0 slide-in-from-bottom-1 duration-300",
   turn: "animate-in fade-in-0 duration-500",
   task_notification: "animate-in fade-in-0 duration-300",
+  task_plan: "",
 };
 
 export const Timeline = memo(function Timeline({
@@ -137,8 +144,18 @@ export const Timeline = memo(function Timeline({
   const seen = initial.current;
 
   const taskPlan = useLive((s) => s.threads[threadId]?.taskPlan ?? EMPTY_PLAN);
-  const firstPlanToolIdx = items.findIndex((i) => i.kind === "tool" && isPlanToolName(i.name));
-  const foldPlanTools = taskPlan.length > 0 || active;
+  let hasPlanItems = false;
+  let latestPlanItemId: string | null = null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it?.kind === "task_plan") {
+      hasPlanItems = true;
+      latestPlanItemId = it.id;
+      break;
+    }
+  }
+  const firstPlanToolIdx = hasPlanItems ? -1 : items.findIndex((i) => i.kind === "tool" && isPlanToolName(i.name));
+  const foldPlanTools = hasPlanItems || taskPlan.length > 0 || active;
 
   const backgroundTools = useMemo(
     () => items.filter((item): item is ToolItem => item.kind === "tool" && item.status === "background"),
@@ -163,10 +180,10 @@ export const Timeline = memo(function Timeline({
     <>
       {items.map((item, idx) => {
         if (item.kind === "tool" && isPlanToolName(item.name) && foldPlanTools) {
-          if (idx === firstPlanToolIdx && taskPlan.length > 0) {
+          if (!hasPlanItems && idx === firstPlanToolIdx && taskPlan.length > 0) {
             return (
               <div key="task-plan-card" className="min-w-0">
-                <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} />
+                <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} isLatest />
               </div>
             );
           }
@@ -190,13 +207,15 @@ export const Timeline = memo(function Timeline({
               isLastUser={item.kind === "user" && item.id === lastUserId}
               canResend={item.kind === "error" && hasUser}
               expandSeq={item.kind === "tool" && expandedTool?.id === item.id ? expandedTool.seq : 0}
+              planActive={active && item.kind === "task_plan" && item.id === latestPlanItemId}
+              isLatestPlan={item.kind === "task_plan" && item.id === latestPlanItemId}
             />
           </div>
         );
       })}
-      {taskPlan.length > 0 && firstPlanToolIdx === -1 && (
+      {!hasPlanItems && taskPlan.length > 0 && firstPlanToolIdx === -1 && (
         <div key="task-plan-card" className="min-w-0">
-          <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} />
+          <TaskPlanCard threadId={threadId} tasks={taskPlan} active={active} isLatest />
         </div>
       )}
       {backgroundTools.length > 0 && (
