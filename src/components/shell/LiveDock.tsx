@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { cn } from "cn";
-import { Activity, ListX, PanelRightClose, X } from "lucide-react";
+import { Activity, ListX, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { MOD_LABEL } from "@/components/ui/Kbd";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -116,16 +115,6 @@ function DockInner() {
               <ListX className="size-4" />
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            onClick={() => useUi.getState().toggleDock()}
-            aria-label={t("shell.dockHide", { combo: `${MOD_LABEL}+J` })}
-            title={t("shell.dockHide", { combo: `${MOD_LABEL}+J` })}
-          >
-            <PanelRightClose />
-          </Button>
         </div>
       </header>
       <Separator />

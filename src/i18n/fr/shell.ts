@@ -71,7 +71,6 @@ const shell = {
   // LiveDock
   liveThreads: "Threads live",
   liveThreadsTooltip: "Threads live ({combo})",
-  dockHide: "Masquer ({combo})",
   dockClearFinished: "Fermer les threads terminés",
   dockDismiss: "Fermer de l'affichage",
   dockEmptyTitle: "Aucun chat actif",

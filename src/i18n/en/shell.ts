@@ -72,7 +72,6 @@ const shell: Translation<typeof fr> = {
   // LiveDock
   liveThreads: "Live threads",
   liveThreadsTooltip: "Live threads ({combo})",
-  dockHide: "Hide ({combo})",
   dockClearFinished: "Clear finished threads",
   dockDismiss: "Dismiss from dock",
   dockEmptyTitle: "No active chat",
