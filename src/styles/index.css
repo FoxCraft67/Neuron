@@ -344,6 +344,21 @@ html[data-theme="glass"][data-backdrop] [data-surface="bar"] {
 html[data-theme="glass"][data-backdrop] [data-surface="bar-fade"] {
   background: linear-gradient(to top, var(--glass-bar), transparent);
 }
+/* Chat header: no band nor border, the same fade as above the composer, downwards. */
+html[data-theme="glass"][data-backdrop] header[data-surface="bar"] {
+  --glass-bar-soft: color-mix(in oklab, var(--glass-bar) 70%, transparent);
+  border-bottom-color: transparent;
+  background: linear-gradient(to bottom, var(--glass-bar) 45%, var(--glass-bar-soft));
+}
+html[data-theme="glass"][data-backdrop] header[data-surface="bar"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  height: 2rem;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--glass-bar-soft), transparent);
+}
 /* See-through: nothing blurs the windows behind, so a darker veil and denser panes keep the text readable. */
 html[data-theme="glass"][data-backdrop="clear"] {
   --background: oklch(0.14 0.012 270 / 50%);
