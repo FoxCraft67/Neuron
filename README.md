@@ -4,7 +4,7 @@ Desktop app that drives your command-line AI agents — **Claude Code**, **Codex
 
 Neuron contains no AI of its own: it runs the CLIs installed on your devices, using your own subscriptions.
 
-![Neuron — Home: token usage per agent over the last 7 days, projects and chats (example data)](docs/screenshot-home-en.png)
+![Neuron — Home: start a chat, recent projects and token activity per agent (example data)](docs/screenshot-home.png)
 
 **Jump to:** [Features](#features) · [Install](#install) · [AI agents](#first-launch-ai-agents) · [Other devices & servers](#other-devices--headless-servers) · [CLI reference](#cli-reference) · [Data & development](#data-privacy--development)
 
@@ -12,12 +12,34 @@ Neuron contains no AI of its own: it runs the CLIs installed on your devices, us
 
 ## Features
 
-- **Multi-agent chats**: Claude Code, Codex, Antigravity and custom CLIs — streaming, code blocks, inline file diffs, approval requests, Plan mode, model & reasoning level picker.
-- **Parallel agents & sub-agents**: every chat runs in the background, tracked live in **Live threads** with a mini-terminal per sub-agent.
-- **Projects & shared memory**: one folder = one project (`.neuron/context.md`, git status), plus global memory shared across all agents via built-in MCP (importable from claude.ai, ChatGPT, Gemini or `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, editable in `~/.neuron/memory.md`).
-- **Quotas & costs**: 5-hour / weekly subscription windows, token counts and estimated costs per agent and project.
-- **Desktop workflow**: global quick prompt, end-of-turn notifications, system tray, launch at login, English & French UI (**Settings → General → Language**).
+- **Multi-agent chats**: Claude Code, Codex, Antigravity and custom CLIs — streaming, code blocks, inline file diffs, approval requests, questions, Plan mode with plan approval, live task list, model & reasoning level picker. Chats get an automatic title and can be pinned, archived and searched (full text).
+- **Parallel agents & sub-agents**: every chat runs in the background, tracked live in **Live threads** with a mini-terminal per sub-agent. Agents can read other chats and hand work to one another (`neuron_chats`), even on another paired device.
+- **Projects & shared memory**: one folder = one project (`.neuron/context.md` editor, git status, recent files), plus global memory shared across all agents via built-in MCP (importable from claude.ai, ChatGPT, Gemini or `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, editable in `~/.neuron/memory.md`).
+- **Extensions**: MCP servers, skills and plugins of the three CLIs in one view, with a plugin store for Claude Code and Codex.
+- **Quotas & costs**: 5-hour / weekly subscription windows, token counts and estimated costs per agent and project — usage made outside Neuron (Claude Code and Codex logs) is counted too.
+- **Desktop workflow**: global quick prompt, end-of-turn notifications, system tray, launch at login, one-click updates for Neuron and the agent CLIs, *Default* or *Liquid glass* theme, English & French UI (**Settings → General → Language**).
 - **Multi-device & cross-device workspaces**: pair PCs or headless Linux servers with a 6-digit code (LAN or internet). Drive agents remotely, or run **Claude Code**, **Codex** or **Antigravity** on one paired PC while its file & terminal tools operate on another.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshot-chat.png" alt="A Claude Code chat: tool calls, reasoning and inline diff of the edited file"></td>
+    <td width="50%"><img src="docs/screenshot-usage.png" alt="Token usage per agent over 7 days, subscription quotas with reset times"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Chats</b> — tool calls and inline diffs</td>
+    <td align="center"><b>Usage & quotas</b> — every agent, every subscription</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshot-project.png" alt="Project page: .neuron/context.md editor, git changes and recent files"></td>
+    <td width="50%"><img src="docs/screenshot-memory.png" alt="Global memory shared by all agents, grouped by category"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Projects</b> — injected context, git, recent files</td>
+    <td align="center"><b>Memory</b> — shared by every agent through MCP</td>
+  </tr>
+</table>
+
+<sub>Screenshots taken with example data.</sub>
 
 ---
 
@@ -70,7 +92,7 @@ curl -fsSL https://raw.githubusercontent.com/Kwinzz/Neuron/main/install.sh | bas
 ```bash
 sudo pacman -S --needed base-devel git rust nodejs npm mold webkit2gtk-4.1 gtk3 libayatana-appindicator
 git clone https://github.com/Kwinzz/Neuron && cd Neuron/packaging/arch
-makepkg -si   # update: git pull && makepkg -si · uninstall: sudo pacman -R neuron
+makepkg -si   # update: git pull && makepkg -si · uninstall: sudo pacman -R neuron-desktop
 ```
 
 **Debian / Ubuntu & other distros**:
@@ -125,7 +147,7 @@ On your PC: **Settings → Devices → Add a device**, pick the machine on your 
 `mobile/` is Neuron for phones: follow your computers' chats, answer permission requests, start a chat in one of their projects. The phone runs no agent; it is a paired device with **Chat** access by default.
 
 - **Pair**: on the computer, **Settings → Devices → Add a device**, then scan the QR code from the phone (or `neuron remote pair` on a headless server, which prints it in the terminal).
-- **Install**: the APK is built by the *Android* workflow (run by hand) into the draft release `android-preview`, visible to the repository's collaborators only. Notifications show while the app runs; push with the app closed (ntfy / UnifiedPush) comes later.
+- **Install**: download `Neuron_<version>_android.apk` from the [releases](https://github.com/Kwinzz/Neuron/releases) (signed APK, built by the *Android* workflow); the app then updates itself from **Settings**. Notifications show while the app runs; push with the app closed (ntfy / UnifiedPush) comes later.
 - **Develop**: `npm run mobile:dev` runs it in a desktop window; `npm run mobile:android dev` on a phone (Android SDK + NDK, `rustup target add aarch64-linux-android`, then `npm run mobile:android init` once).
 
 ---
@@ -183,7 +205,7 @@ Run **`neuron help`** (or `neuron --help` / `neuron -h`) at any time to list eve
 | **Database** | `%APPDATA%\dev.neuron.app\` | `~/.local/share/dev.neuron.app/` |
 | **Shared memory** | `%USERPROFILE%\.neuron\memory.md` | `~/.neuron/memory.md` |
 
-**Network:** Neuron itself only fetches the public model price list (at most once/day) and checks GitHub for updates (every 12h, toggleable in **Settings → Updates**), plus encrypted P2P traffic to devices you explicitly pair. Everything else stays local.
+**Network:** Neuron itself only fetches the public model price list (at most once/day), checks GitHub for Neuron updates and the npm registry / Antigravity manifest for new CLI versions (every 12h, toggleable in **Settings → Updates**), plus encrypted P2P traffic to devices you explicitly pair. Everything else stays local.
 
 **Development:**
 ```bash
