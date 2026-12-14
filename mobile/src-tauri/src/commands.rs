@@ -221,13 +221,14 @@ pub fn running_threads() -> Vec<String> {
     Vec::new()
 }
 
-/// Back on screen (or the network changed): reconnect the paired hosts now instead of at the next periodic try;
-/// the webview then reloads its lists.
+/// Back on screen (or the network changed): notify iroh of any network change and reconnect the paired hosts
+/// now instead of waiting for the next periodic try; the webview then refreshes its lists and open chat.
 #[tauri::command]
 pub async fn reconnect(state: State<'_, MobileShared>) -> AppResult<()> {
     let Some(node) = state.remote.sync(state.inner()).await? else {
         return Ok(());
     };
+    node.network_change().await;
     let hosts = state
         .db
         .call(|c| neuron_lib::db::remote::list_hosts(c))

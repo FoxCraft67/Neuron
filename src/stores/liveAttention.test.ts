@@ -5,6 +5,7 @@ import {
   type Attention,
   attentionFor,
   clearThreadAttention,
+  didSummaryAdvance,
   reconcileAttentionOnHydrate,
   reconcileAttentionOnStatus,
 } from "./liveAttention.ts";
@@ -72,4 +73,42 @@ test("clearThreadAttention removes existing entry and preserves identity when ab
   const state: Record<string, Attention> = { t1: "done", t2: "approval" };
   assert.deepEqual(clearThreadAttention(state, "t1"), { t2: "approval" });
   assert.equal(clearThreadAttention(state, "missing"), state);
+});
+
+test("didSummaryAdvance detects snapshots newer than the last live event", () => {
+  // Initial hydrate (no previous live entry) is never treated as a missed event.
+  assert.equal(didSummaryAdvance(undefined, { status: "done", tokens: 500, updatedAt: 100 }), false);
+  // Snapshot older than last live event: already up to date.
+  assert.equal(
+    didSummaryAdvance({ status: "done", tokens: 500, lastEventAt: 105 }, { status: "done", tokens: 500, updatedAt: 100 }),
+    false,
+  );
+  // Same timestamp and same fields: unchanged.
+  assert.equal(
+    didSummaryAdvance({ status: "done", tokens: 500, lastEventAt: 100 }, { status: "done", tokens: 500, updatedAt: 100 }),
+    false,
+  );
+  // Host updatedAt moved past lastEventAt (e.g. turn finished while phone slept): missed event!
+  assert.equal(
+    didSummaryAdvance(
+      { status: "running", tokens: 300, lastEventAt: 100 },
+      { status: "done", tokens: 500, updatedAt: 120 },
+    ),
+    true,
+  );
+  // Same ms timestamp, but status or tokens changed without a live event: missed event!
+  assert.equal(
+    didSummaryAdvance(
+      { status: "running", tokens: 300, lastEventAt: 100 },
+      { status: "done", tokens: 300, updatedAt: 100 },
+    ),
+    true,
+  );
+  assert.equal(
+    didSummaryAdvance(
+      { status: "done", tokens: 300, lastEventAt: 100 },
+      { status: "done", tokens: 500, updatedAt: 100 },
+    ),
+    true,
+  );
 });

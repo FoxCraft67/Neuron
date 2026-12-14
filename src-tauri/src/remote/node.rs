@@ -210,6 +210,8 @@ pub struct Node {
     clients: Mutex<HashMap<EndpointId, Vec<Connection>>>,
     /// Outbound connections to paired hosts.
     hosts: Mutex<HashMap<EndpointId, Connection>>,
+    /// Paired hosts whose previous connection dropped; reconnecting emits [`RESYNC_CHANNEL`].
+    disconnected_hosts: Mutex<HashSet<EndpointId>>,
     connecting: tokio::sync::Mutex<()>,
     nearby: Mutex<HashMap<EndpointId, String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -261,6 +263,7 @@ impl Node {
             pairing: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
             hosts: Mutex::new(HashMap::new()),
+            disconnected_hosts: Mutex::new(HashSet::new()),
             connecting: tokio::sync::Mutex::new(()),
             nearby: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
@@ -393,6 +396,12 @@ impl Node {
         let paths = conn.paths();
         let path = paths.iter().find(|p| p.is_selected())?;
         Some(HostPath { via_relay: path.is_relay(), rtt_ms: u32::try_from(path.rtt().as_millis()).unwrap_or(u32::MAX) })
+    }
+
+    /// Notifies iroh that the device's network interfaces may have changed (important on Android resume /
+    /// Wi-Fi ↔ cellular switches, where native code does not receive OS network change callbacks).
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
     }
 
     pub fn connected_hosts(&self) -> HashSet<String> {
@@ -690,7 +699,8 @@ impl Node {
             .await
             .map_err(|_| AppError::Other(crate::tr!("appareil injoignable", "device unreachable")))?
             .map_err(net_err)?;
-        lock(&self.hosts).insert(id, conn.clone());
+        let replaced = lock(&self.hosts).insert(id, conn.clone()).is_some();
+        let reconnected = lock(&self.disconnected_hosts).remove(&id) || replaced;
         self.backend.host_seen(host.to_string());
         self.backend.changed();
 
@@ -706,29 +716,56 @@ impl Node {
                 tokio::spawn(async move { node.answer_reverse(peer, send, recv).await });
             }
         });
-        let host = host.to_string();
+        let host_id = host.to_string();
         self.spawn(async move {
-            if let Ok(mut recv) = events_conn.accept_uni().await {
-                while let Ok(event) = read_frame::<WireEvent>(&mut recv).await {
-                    let Some(node) = weak.upgrade() else {
-                        reverse_task.abort();
-                        return;
-                    };
-                    node.backend.host_event(host.clone(), event);
+            match events_conn.accept_uni().await {
+                Ok(mut recv) => loop {
+                    match read_frame::<WireEvent>(&mut recv).await {
+                        Ok(event) => {
+                            let Some(node) = weak.upgrade() else {
+                                reverse_task.abort();
+                                return;
+                            };
+                            node.backend.host_event(host_id.clone(), event);
+                        }
+                        Err(err) => {
+                            if events_conn.close_reason().is_none() {
+                                tracing::warn!(%err, host = %host_id, "remote: host event stream ended, closing connection");
+                                events_conn.close(6u32.into(), b"event stream ended");
+                            }
+                            break;
+                        }
+                    }
+                },
+                Err(err) => {
+                    if events_conn.close_reason().is_none() {
+                        tracing::warn!(%err, host = %host_id, "remote: host event stream failed to open, closing connection");
+                        events_conn.close(6u32.into(), b"event stream failed");
+                    }
                 }
             }
             let reason = events_conn.closed().await;
             reverse_task.abort();
-            tracing::info!(%reason, host = %host, "remote: host connection ended");
+            tracing::info!(%reason, host = %host_id, "remote: host connection ended");
             if let Some(node) = weak.upgrade() {
                 let mut hosts = lock(&node.hosts);
-                if hosts.get(&id).is_some_and(|c| c.stable_id() == events_conn.stable_id()) {
+                let removed = if hosts.get(&id).is_some_and(|c| c.stable_id() == events_conn.stable_id()) {
                     hosts.remove(&id);
-                }
+                    true
+                } else {
+                    false
+                };
                 drop(hosts);
+                if removed {
+                    lock(&node.disconnected_hosts).insert(id);
+                }
                 node.backend.changed();
             }
         });
+        if reconnected {
+            self.backend
+                .host_event(host.to_string(), WireEvent { channel: RESYNC_CHANNEL.into(), payload: Value::Null });
+        }
         Ok(conn)
     }
 
@@ -797,6 +834,7 @@ impl Node {
     /// Closes the connection to a host (forgotten).
     pub fn drop_host(&self, host: &str) {
         let Ok(id) = parse_id(host) else { return };
+        lock(&self.disconnected_hosts).remove(&id);
         if let Some(conn) = lock(&self.hosts).remove(&id) {
             conn.close(0u32.into(), b"forgotten");
         }
@@ -1424,6 +1462,43 @@ mod tests {
         assert_eq!(second, unfocused_status);
 
         phone.shutdown().await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reconnecting_to_a_host_emits_resync() {
+        let (host, host_backend, _) = node("PC", true).await;
+        let (client, client_backend, _) = node("Phone", false).await;
+        client.add_addr(host.addr());
+        let host_id = host.id().to_string();
+        let client_id = client.id().to_string();
+
+        let code = host.open_pairing(AccessLevel::Chat).unwrap();
+        assert_eq!(client.pair(&host_id, &code.code, DeviceKind::Phone).await.unwrap(), "PC");
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *lock(&client_backend.events) = Some(tx);
+
+        // Initial connection must not emit a spurious resync.
+        client.connect_host(&host_id).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(150), rx.recv()).await.is_err());
+
+        // Host drops the connection (simulating sleep / network loss), then client reconnects while still paired.
+        host.drop_client(&client_id);
+        // Wait until the client observes the closed connection.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while client.connected_hosts().contains(&host_id) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!client.connected_hosts().contains(&host_id));
+        // Keep client paired on host so reconnect succeeds.
+        assert!(lock(&host_backend.clients).contains_key(&client_id));
+
+        client.connect_host(&host_id).await.unwrap();
+        let resync = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(resync.channel, RESYNC_CHANNEL);
+
+        client.shutdown().await;
         host.shutdown().await;
     }
 

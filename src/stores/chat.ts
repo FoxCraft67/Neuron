@@ -9,10 +9,14 @@ import { create } from "zustand";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { Attachment } from "@/bindings/Attachment";
 import type { ChatItem } from "@/bindings/ChatItem";
+import { t } from "@/i18n";
+import { deviceOfThread } from "@/lib/deviceRouting";
 import { nextFrame } from "@/lib/frame";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
+import { STATUS } from "@/lib/status";
 import { toast } from "@/stores/toast";
-import { t } from "@/i18n";
+import { useUi } from "@/stores/ui";
+import { mergeRefreshedHistory, reduceTimeline } from "./chatTimeline";
 
 export interface ChatThread {
   items: ChatItem[];
@@ -23,7 +27,7 @@ export interface ChatThread {
 
 interface ChatState {
   threads: Record<string, ChatThread>;
-  /** Load history once (no-op when already loaded or loading). */
+  /** Load history once (no-op when already loaded or loading, unless `force` is true). */
   load: (threadId: string, force?: boolean) => Promise<void>;
   send: (threadId: string, text: string, attachments?: Attachment[]) => Promise<boolean>;
   respondPermission: (
@@ -36,190 +40,42 @@ interface ChatState {
   stop: (threadId: string) => Promise<void>;
   /** Called by the agent-event bridge for every event. */
   enqueue: (envelope: AgentEventEnvelope) => void;
-  /** Drop a deleted chat's timeline. */
+  /**
+   * Mobile opened an already-active remote chat whose earlier `MessageDelta`s may have been dropped
+   * before `subscribe_events` took effect: do one silent history refresh when the current block/turn ends.
+   */
+  markMidStreamJoin: (threadId: string) => void;
+  /** Re-sync specific threads (reload the open one silently, drop cached timelines of background ones). */
+  resyncThreads: (threadIds: readonly string[], focusedThreadId: string | null) => void;
+  /** Re-sync cached timelines belonging to a paired host (after reconnect or event-stream lag). */
+  resyncDevice: (device: string, focusedThreadId: string | null) => void;
+  /** Re-sync every cached remote timeline (e.g. mobile returning from background). */
+  resyncAllRemote: (focusedThreadId: string | null) => void;
+  /** Drop a deleted or stale chat's timeline. */
   forget: (threadId: string) => void;
 }
 
 const EMPTY: ChatThread = { items: [], loaded: false, loading: false, error: null };
+/** Coalesce redundant forced refreshes triggered back-to-back (e.g. reconnect + visibilitychange) when no events arrived since. */
+const REFRESH_COALESCE_MS = 400;
 
 let localSeq = 0;
 const localId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(localSeq++).toString(36)}`;
 
-/** Apply one event to a timeline (pure). */
-function reduce(items: ChatItem[], { ts, event }: AgentEventEnvelope): ChatItem[] {
-  const indexOf = (id: string) => {
-    for (let i = items.length - 1; i >= 0; i--) if (items[i]?.id === id) return i;
-    return -1;
-  };
-  const replaceAt = (i: number, item: ChatItem) => {
-    const next = items.slice();
-    next[i] = item;
-    return next;
-  };
-  const endStreaming = (list: ChatItem[]) =>
-    list.map((it) => ((it.kind === "text" || it.kind === "thinking") && it.streaming ? { ...it, streaming: false } : it));
-
-  switch (event.kind) {
-    case "UserMessage": {
-      if (indexOf(event.messageId) >= 0) return items;
-      // Upgrade an optimistic bubble from `send()` on this device to the persisted id without duplicating it.
-      for (let i = items.length - 1; i >= 0; i--) {
-        const it = items[i];
-        if (
-          it?.kind === "user" &&
-          it.id.startsWith("user-") &&
-          it.text === event.text &&
-          it.attachments.length === event.attachments.length
-        ) {
-          return replaceAt(i, {
-            kind: "user",
-            id: event.messageId,
-            text: event.text,
-            ts,
-            // The sender's own copies: for a chat of another device, the event lists that device's paths.
-            attachments: it.attachments,
-            from: event.from ?? null,
-          });
-        }
-      }
-      return [
-        ...endStreaming(items),
-        { kind: "user", id: event.messageId, text: event.text, ts, attachments: event.attachments, from: event.from ?? null },
-      ];
-    }
-    case "MessageDelta": {
-      const i = indexOf(event.messageId);
-      const existing = i >= 0 ? items[i] : undefined;
-      if (existing && (existing.kind === "text" || existing.kind === "thinking")) {
-        if (!existing.streaming) return items; // already persisted (history loaded after the stream)
-        return replaceAt(i, { ...existing, text: existing.text + event.text });
-      }
-      const kind = event.channel === "thinking" ? "thinking" : "text";
-      return [...items, { kind, id: event.messageId, text: event.text, streaming: true }];
-    }
-    case "MessageCompleted": {
-      const i = indexOf(event.messageId);
-      const it = items[i];
-      if (!it || (it.kind !== "text" && it.kind !== "thinking") || !it.streaming) return items;
-      return replaceAt(i, { ...it, streaming: false });
-    }
-    case "ToolCallStart": {
-      if (indexOf(event.toolCallId) >= 0) return items;
-      return [
-        ...items,
-        {
-          kind: "tool",
-          id: event.toolCallId,
-          name: event.name,
-          input: event.input,
-          activity: event.activity,
-          status: "running",
-          output: null,
-          startedAt: ts,
-          endedAt: null,
-          changes: [],
-        },
-      ];
-    }
-    case "ToolCallResult": {
-      const i = indexOf(event.toolCallId);
-      const it = items[i];
-      if (!it || it.kind !== "tool") return items;
-      const status = event.status ?? (event.isError ? "error" : "ok");
-      const active = status === "running" || status === "background";
-      return replaceAt(i, {
-        ...it,
-        status,
-        output: event.output || it.output,
-        endedAt: active ? null : ts,
-        changes: event.changes.length > 0 ? event.changes : it.changes,
-      });
-    }
-    case "TaskNotification":
-      if (indexOf(event.messageId) >= 0) return items;
-      return [
-        ...endStreaming(items),
-        { kind: "task_notification", id: event.messageId, status: event.status, summary: event.summary, ts },
-      ];
-    case "BackgroundTasksChanged":
-      // Shown in ThreadHeader and DockCard via the live store.
-      return items;
-    case "ContextUsage":
-      // Shown in ThreadHeader and DockCard via the live store.
-      return items;
-    case "PermissionRequest":
-      if (indexOf(event.requestId) >= 0) return items;
-      return [
-        ...items,
-        {
-          kind: "permission",
-          id: event.requestId,
-          toolName: event.toolName,
-          description: event.description,
-          input: event.input,
-          state: "pending",
-        },
-      ];
-    case "PermissionResolved": {
-      const i = indexOf(event.requestId);
-      const it = items[i];
-      if (!it || it.kind !== "permission") return items;
-      const state = event.allow ? "allowed" : "denied";
-      if (it.state === state) return items;
-      return replaceAt(i, { ...it, state });
-    }
-    case "CommandOutput":
-      if (indexOf(event.messageId) >= 0) return items;
-      return [...endStreaming(items), { kind: "command", id: event.messageId, name: event.name, output: event.text }];
-    case "TokenUsageUpdate": {
-      // A local slash command (/usage, /context…) used no model: no end-of-turn marker (same rule as the backend).
-      const d = event.delta;
-      const free = d.input + d.output + d.cacheRead + d.cacheWrite === 0 && d.costUsd === 0;
-      if (free && items[items.length - 1]?.kind === "command") return items;
-      return [
-        ...endStreaming(items),
-        { kind: "turn", id: localId("turn"), usage: event.delta, durationMs: event.durationMs, ts },
-      ];
-    }
-    case "ThreadError":
-      return [...endStreaming(items), { kind: "error", id: localId("err"), message: event.message, issue: event.issue }];
-    case "ThreadStatusChanged": {
-      if (event.status === "done" || event.status === "error" || event.status === "cancelled") {
-        // Unanswered permission cards can no longer be acted upon.
-        const settled = items.map((it) =>
-          it.kind === "permission" && it.state === "pending" ? { ...it, state: "denied" as const } : it,
-        );
-        return endStreaming(settled);
-      }
-      return items;
-    }
-    case "PermissionModeChanged":
-      // Shown by the settings bar (live store).
-      return items;
-    case "TurnSummary":
-      // Only used for the notification (useAgentEventBridge).
-      return items;
-    case "ThreadTitleChanged":
-      // Handled by the live and nav stores.
-      return items;
-    case "SubagentUpdate":
-      // Sub-agent progress is shown in the live dock; the chat timeline shows its tool calls.
-      return items;
-    case "TaskPlanUpdated": {
-      if (!event.planId) return items;
-      const i = indexOf(event.planId);
-      const existing = i >= 0 ? items[i] : undefined;
-      if (existing && existing.kind === "task_plan") {
-        return replaceAt(i, { ...existing, tasks: event.tasks });
-      }
-      return [...items, { kind: "task_plan", id: event.planId, tasks: event.tasks }];
-    }
-  }
-}
-
-// ---- per-frame batching -----------------------------------------------------------------------
+// ---- per-frame batching & in-flight refresh tracking ------------------------------------------
 const queue = new Map<string, AgentEventEnvelope[]>();
 let frame: (() => void) | null = null;
+
+interface ActiveLoad {
+  seq: number;
+  startedAt: number;
+  events: AgentEventEnvelope[];
+  promise: Promise<void>;
+}
+
+const loadSeqs = new Map<string, number>();
+const inFlightLoads = new Map<string, Map<number, ActiveLoad>>();
+const midStreamJoins = new Set<string>();
 
 export const useChat = create<ChatState>((set, get) => {
   const patch = (threadId: string, fn: (t: ChatThread) => ChatThread) =>
@@ -230,17 +86,29 @@ export const useChat = create<ChatState>((set, get) => {
     if (queue.size === 0) return;
     const pending = new Map(queue);
     queue.clear();
+    const resyncNeeded: string[] = [];
+
     set((s) => {
       let threads: Record<string, ChatThread> | null = null;
       for (const [threadId, events] of pending) {
         const t = (threads ?? s.threads)[threadId];
-        if (!t?.loaded) {
-          // History still loading (another chat's events triggered this frame): `load` replays them once done.
-          if (t?.loading) queue.set(threadId, events);
-          continue;
-        }
+        if (!t?.loaded) continue;
         let items = t.items;
-        for (const e of events) items = reduce(items, e);
+        let needsResync = false;
+        for (const e of events) {
+          const res = reduceTimeline(items, e, localId);
+          items = res.items;
+          if (res.missedMessage) needsResync = true;
+          if (
+            midStreamJoins.has(threadId) &&
+            (e.event.kind === "MessageCompleted" ||
+              (e.event.kind === "ThreadStatusChanged" && !STATUS[e.event.status].active))
+          ) {
+            midStreamJoins.delete(threadId);
+            needsResync = true;
+          }
+        }
+        if (needsResync) resyncNeeded.push(threadId);
         if (items !== t.items) {
           threads ??= { ...s.threads };
           threads[threadId] = { ...t, items };
@@ -248,6 +116,23 @@ export const useChat = create<ChatState>((set, get) => {
       }
       return threads ? { threads } : s;
     });
+
+    if (resyncNeeded.length > 0) {
+      get().resyncThreads(resyncNeeded, useUi.getState().focusedThreadId);
+    }
+  };
+
+  const resyncIds = (ids: readonly string[], focusedThreadId: string | null) => {
+    const state = get();
+    for (const id of ids) {
+      const t = state.threads[id];
+      if (!t) continue;
+      if (id === focusedThreadId) {
+        void state.load(id, true);
+      } else if (t.loaded || t.loading) {
+        state.forget(id);
+      }
+    }
   };
 
   return {
@@ -256,15 +141,73 @@ export const useChat = create<ChatState>((set, get) => {
     load: async (threadId, force = false) => {
       const current = get().threads[threadId];
       if (!force && (current?.loaded || current?.loading)) return;
-      patch(threadId, (t) => ({ ...t, loading: true, error: null }));
+
+      const existingLoads = inFlightLoads.get(threadId);
+      if (force && existingLoads && existingLoads.size > 0) {
+        const latestSeq = loadSeqs.get(threadId);
+        const latest = latestSeq !== undefined ? existingLoads.get(latestSeq) : undefined;
+        if (latest && latest.events.length === 0 && Date.now() - latest.startedAt < REFRESH_COALESCE_MS) {
+          return latest.promise;
+        }
+      }
+
+      const seq = (loadSeqs.get(threadId) ?? 0) + 1;
+      loadSeqs.set(threadId, seq);
+
+      // Snapshot timeline right before the RPC (folding any un-flushed frame-queued events into it) so live-only
+      // tail items (streaming text, pending permissions) stay intact without duplicating events arriving during RPC.
+      let snapshotBeforeLoad: ChatItem[] = [];
+      if (current?.loaded) {
+        snapshotBeforeLoad = current.items;
+        const queuedBefore = queue.get(threadId);
+        if (queuedBefore) {
+          for (const env of queuedBefore) {
+            snapshotBeforeLoad = reduceTimeline(snapshotBeforeLoad, env, localId).items;
+          }
+        }
+      }
+
+      patch(threadId, (t) => ({ ...t, loading: true, error: t.loaded ? t.error : null }));
+
+      const eventsBuf: AgentEventEnvelope[] = [];
+      let resolveDone!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const entry: ActiveLoad = { seq, startedAt: Date.now(), events: eventsBuf, promise };
+      let map = inFlightLoads.get(threadId);
+      if (!map) {
+        map = new Map();
+        inFlightLoads.set(threadId, map);
+      }
+      map.set(seq, entry);
+
       try {
-        const items = await ipc.threadHistory(threadId);
-        // Replay events that arrived during the load (dedup is handled by `reduce`).
-        const buffered = queue.get(threadId) ?? [];
+        const persisted = await ipc.threadHistory(threadId);
+        // Drop result if forgotten or superseded by a newer load.
+        if (loadSeqs.get(threadId) !== seq) return;
+        const latest = get().threads[threadId];
+        if (!latest) return;
+        // Every event queued before `t=0` is in `snapshotBeforeLoad`; every event queued since is in `eventsBuf`.
+        // Clearing `queue` here prevents `flush()` from re-applying buffered in-flight deltas a second time.
         queue.delete(threadId);
-        patch(threadId, () => ({ items: buffered.reduce(reduce, items), loaded: true, loading: false, error: null }));
+        const merged = mergeRefreshedHistory(persisted, snapshotBeforeLoad, eventsBuf, latest.items, localId);
+        patch(threadId, () => ({ items: merged, loaded: true, loading: false, error: null }));
       } catch (err) {
-        patch(threadId, (t) => ({ ...t, loading: false, error: ipcErrorMessage(err) }));
+        if (loadSeqs.get(threadId) !== seq) return;
+        patch(threadId, (t) => ({
+          ...t,
+          loading: false,
+          // Keep an already-loaded timeline visible on transient network failures during background refresh.
+          error: t.loaded ? null : ipcErrorMessage(err),
+        }));
+      } finally {
+        const loads = inFlightLoads.get(threadId);
+        if (loads) {
+          loads.delete(seq);
+          if (loads.size === 0) inFlightLoads.delete(threadId);
+        }
+        resolveDone();
       }
     },
 
@@ -309,16 +252,44 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     enqueue: (envelope) => {
-      const t = get().threads[envelope.threadId];
+      const tid = envelope.threadId;
+      const t = get().threads[tid];
       if (!t || (!t.loaded && !t.loading)) return; // nobody displays this thread yet
-      const list = queue.get(envelope.threadId);
+      const loads = inFlightLoads.get(tid);
+      if (loads) {
+        for (const active of loads.values()) active.events.push(envelope);
+      }
+      if (!t.loaded) return; // initial load replays from `inFlightLoads` once history arrives
+      const list = queue.get(tid);
       if (list) list.push(envelope);
-      else queue.set(envelope.threadId, [envelope]);
-      if (t.loaded && frame === null) frame = nextFrame(flush);
+      else queue.set(tid, [envelope]);
+      if (frame === null) frame = nextFrame(flush);
+    },
+
+    markMidStreamJoin: (threadId) => {
+      midStreamJoins.add(threadId);
+    },
+
+    resyncThreads: (threadIds, focusedThreadId) => {
+      if (threadIds.length === 0) return;
+      resyncIds(threadIds, focusedThreadId);
+    },
+
+    resyncDevice: (device, focusedThreadId) => {
+      const ids = Object.keys(get().threads).filter((id) => deviceOfThread(id) === device);
+      if (ids.length > 0) resyncIds(ids, focusedThreadId);
+    },
+
+    resyncAllRemote: (focusedThreadId) => {
+      const ids = Object.keys(get().threads).filter((id) => deviceOfThread(id) !== null);
+      if (ids.length > 0) resyncIds(ids, focusedThreadId);
     },
 
     forget: (threadId) => {
       queue.delete(threadId);
+      inFlightLoads.delete(threadId);
+      midStreamJoins.delete(threadId);
+      loadSeqs.set(threadId, (loadSeqs.get(threadId) ?? 0) + 1);
       set((s) => {
         if (!(threadId in s.threads)) return s;
         const threads = { ...s.threads };
@@ -328,4 +299,3 @@ export const useChat = create<ChatState>((set, get) => {
     },
   };
 });
-

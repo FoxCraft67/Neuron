@@ -9,11 +9,14 @@ import type { ThreadSummary } from "@/bindings/ThreadSummary";
 import { ipc } from "@/lib/ipc";
 import { keepIfSame } from "@/lib/sameValue";
 import { STATUS } from "@/lib/status";
+import { useAgentGraph } from "@/stores/agentGraph";
+import { useChat } from "@/stores/chat";
 import { useUi } from "@/stores/ui";
 import {
   type Attention,
   attentionFor,
   clearThreadAttention,
+  didSummaryAdvance,
   reconcileAttentionOnHydrate,
   reconcileAttentionOnStatus,
 } from "./liveAttention";
@@ -124,7 +127,8 @@ export const useLive = create<LiveState>((set, get) => ({
   attention: {},
   dockDismissed: readDismissed(),
 
-  hydrate: (summaries, focusedThreadId = useUi.getState().focusedThreadId) =>
+  hydrate: (summaries, focusedThreadId = useUi.getState().focusedThreadId) => {
+    const advancedIds: string[] = [];
     set((state) => {
       // Periodic refreshes mostly bring unchanged rows: keep those objects (and the map itself when nothing
       // changed), otherwise every chat in the sidebar, dock and header re-renders at each refresh.
@@ -133,6 +137,9 @@ export const useLive = create<LiveState>((set, get) => ({
       let attention = state.attention;
       for (const s of summaries) {
         const prev = state.threads[s.id];
+        if (didSummaryAdvance(prev, s)) {
+          advancedIds.push(s.id);
+        }
         // Never let an older DB snapshot overwrite fresher live state (status, tokens, timers)…
         const next =
           prev && prev.lastEventAt > s.updatedAt
@@ -182,7 +189,12 @@ export const useLive = create<LiveState>((set, get) => ({
         ...(dockDismissed ? { dockDismissed } : {}),
         ...(attention !== state.attention ? { attention } : {}),
       };
-    }),
+    });
+    if (advancedIds.length > 0) {
+      useChat.getState().resyncThreads(advancedIds, focusedThreadId);
+      useAgentGraph.getState().resyncThreads(advancedIds, focusedThreadId);
+    }
+  },
 
   applyEvent: (envelope, focusedThreadId) => {
     const { threadId, ts, event } = envelope;

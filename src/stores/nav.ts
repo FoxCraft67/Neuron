@@ -72,6 +72,8 @@ interface NavState {
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
+let inFlight: Promise<void> | null = null;
+let reloadQueued = false;
 
 export const useNav = create<NavState>((set, get) => ({
   projects: [],
@@ -81,16 +83,31 @@ export const useNav = create<NavState>((set, get) => ({
   openDevices: readOpen(OPEN_DEVICES_KEY),
   collapsedSections: readOpen(COLLAPSED_KEY),
 
-  load: async () => {
-    try {
-      const [projects, chats] = await Promise.all([ipc.listProjects(), ipc.listThreads(chatLimit)]);
-      useLive.getState().hydrate(chats);
-      // Same lists as before (the usual case for a periodic refresh): keep them, the sidebar doesn't re-render.
-      const state = get();
-      set({ projects: keepIfSame(state.projects, projects), chats: keepIfSame(state.chats, chats), loaded: true });
-    } catch {
-      set({ loaded: true });
+  load: () => {
+    if (inFlight) {
+      reloadQueued = true;
+      return inFlight;
     }
+    const run = async () => {
+      try {
+        do {
+          reloadQueued = false;
+          try {
+            const [projects, chats] = await Promise.all([ipc.listProjects(), ipc.listThreads(chatLimit)]);
+            useLive.getState().hydrate(chats);
+            // Same lists as before (the usual case for a periodic refresh): keep them, the sidebar doesn't re-render.
+            const state = get();
+            set({ projects: keepIfSame(state.projects, projects), chats: keepIfSame(state.chats, chats), loaded: true });
+          } catch {
+            set({ loaded: true });
+          }
+        } while (reloadQueued);
+      } finally {
+        inFlight = null;
+      }
+    };
+    inFlight = run();
+    return inFlight;
   },
 
   scheduleRefresh: () => {

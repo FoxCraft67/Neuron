@@ -73,3 +73,17 @@ export function reconcileAttentionOnHydrate(
   }
   return attention;
 }
+
+/**
+ * True when a DB snapshot (`summary`) is newer than the last live event we saw for this thread — meaning
+ * at least one status change or turn completed while events were missed (sleep, disconnect, lag).
+ */
+export function didSummaryAdvance(
+  prev: { status: ThreadStatus; tokens: number; lastEventAt: number } | undefined,
+  summary: { status: ThreadStatus; tokens: number; updatedAt: number },
+): boolean {
+  if (!prev) return false;
+  if (summary.updatedAt > prev.lastEventAt) return true;
+  if (summary.updatedAt < prev.lastEventAt) return false;
+  return summary.status !== prev.status || summary.tokens !== prev.tokens;
+}

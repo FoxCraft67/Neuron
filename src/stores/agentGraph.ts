@@ -7,7 +7,9 @@ import { create } from "zustand";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { SubagentNode } from "@/bindings/SubagentNode";
 import type { SubagentStatus } from "@/bindings/SubagentStatus";
+import { deviceOfThread } from "@/lib/deviceRouting";
 import { ipc } from "@/lib/ipc";
+import { keepIfSame } from "@/lib/sameValue";
 import { STATUS } from "@/lib/status";
 
 export interface ThreadAgentGraph {
@@ -20,6 +22,9 @@ interface AgentGraphState {
   threads: Record<string, ThreadAgentGraph>;
   load: (threadId: string, force?: boolean) => Promise<void>;
   applyEvent: (envelope: AgentEventEnvelope) => void;
+  resyncThreads: (threadIds: readonly string[], focusedThreadId: string | null) => void;
+  resyncDevice: (device: string, focusedThreadId: string | null) => void;
+  resyncAllRemote: (focusedThreadId: string | null) => void;
   forget: (threadId: string) => void;
 }
 
@@ -71,12 +76,31 @@ function mergeHistoryWithLive(persisted: SubagentNode[], live: SubagentNode[]): 
   return merged;
 }
 
-export const useAgentGraph = create<AgentGraphState>((set, get) => ({
+const loadSeqs = new Map<string, number>();
+
+export const useAgentGraph = create<AgentGraphState>((set, get) => {
+  const resyncIds = (ids: readonly string[], focusedThreadId: string | null) => {
+    const state = get();
+    for (const id of ids) {
+      const cur = state.threads[id];
+      if (!cur) continue;
+      if (id === focusedThreadId) {
+        void state.load(id, true);
+      } else if (cur.loaded || cur.loading) {
+        state.forget(id);
+      }
+    }
+  };
+
+  return {
   threads: {},
 
   load: async (threadId, force = false) => {
     const current = get().threads[threadId];
     if (!force && (current?.loaded || current?.loading)) return;
+    const seq = (loadSeqs.get(threadId) ?? 0) + 1;
+    loadSeqs.set(threadId, seq);
+    const wasLoaded = current?.loaded ?? false;
     set((s) => ({
       threads: {
         ...s.threads,
@@ -85,9 +109,13 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => ({
     }));
     try {
       const persisted = await ipc.threadSubagents(threadId);
+      if (loadSeqs.get(threadId) !== seq) return;
       set((s) => {
         const cur = s.threads[threadId];
-        const nodes = mergeHistoryWithLive(persisted, cur?.nodes ?? EMPTY_GRAPH_NODES);
+        if (!cur) return s;
+        // On background refresh (`wasLoaded`), authoritative DB rows replace stale pre-disconnect running nodes.
+        const raw = wasLoaded ? persisted : mergeHistoryWithLive(persisted, cur.nodes);
+        const nodes = keepIfSame(cur.nodes, raw);
         return {
           threads: {
             ...s.threads,
@@ -96,13 +124,18 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => ({
         };
       });
     } catch {
+      if (loadSeqs.get(threadId) !== seq) return;
       // Older paired host without `get_thread_subagents`: keep any live nodes received so far.
-      set((s) => ({
-        threads: {
-          ...s.threads,
-          [threadId]: { ...(s.threads[threadId] ?? EMPTY_THREAD), loaded: true, loading: false },
-        },
-      }));
+      set((s) => {
+        const cur = s.threads[threadId];
+        if (!cur) return s;
+        return {
+          threads: {
+            ...s.threads,
+            [threadId]: { ...cur, loaded: true, loading: false },
+          },
+        };
+      });
     }
   },
 
@@ -245,11 +278,29 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => ({
     }
   },
 
-  forget: (threadId) =>
+  resyncThreads: (threadIds, focusedThreadId) => {
+    if (threadIds.length === 0) return;
+    resyncIds(threadIds, focusedThreadId);
+  },
+
+  resyncDevice: (device, focusedThreadId) => {
+    const ids = Object.keys(get().threads).filter((id) => deviceOfThread(id) === device);
+    if (ids.length > 0) resyncIds(ids, focusedThreadId);
+  },
+
+  resyncAllRemote: (focusedThreadId) => {
+    const ids = Object.keys(get().threads).filter((id) => deviceOfThread(id) !== null);
+    if (ids.length > 0) resyncIds(ids, focusedThreadId);
+  },
+
+  forget: (threadId) => {
+    loadSeqs.set(threadId, (loadSeqs.get(threadId) ?? 0) + 1);
     set((s) => {
       if (!(threadId in s.threads)) return s;
       const threads = { ...s.threads };
       delete threads[threadId];
       return { threads };
-    }),
-}));
+    });
+  },
+};
+});

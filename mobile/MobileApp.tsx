@@ -9,6 +9,9 @@ import { useAgentEventBridge } from "@/hooks/useAgentEventBridge";
 import { useRemoteDevices } from "@/hooks/useRemoteDevices";
 import { t } from "@/i18n";
 import { events, ipc, isTauri, notify, remote } from "@/lib/ipc";
+import { STATUS } from "@/lib/status";
+import { useAgentGraph } from "@/stores/agentGraph";
+import { useChat } from "@/stores/chat";
 import { useDevices } from "@/stores/devices";
 import { useLive } from "@/stores/live";
 import { setNavChatLimit, useNav } from "@/stores/nav";
@@ -32,26 +35,18 @@ setNavChatLimit(150);
 
 /**
  * Chats and projects live in the nav store, loaded here once for the whole app: the tabs and the way back from a chat
- * show them at once instead of reloading. Refreshed in the background (timer, paired computers' changes, a computer
- * that connects, phases of the chats through `useAgentEventBridge`).
+ * show them at once instead of reloading. Refreshed in the background (timer, host resync, a computer that connects,
+ * phases of the chats through `useAgentEventBridge`).
  */
 function useChatSync(): void {
-  const connected = useDevices((s) =>
-    (s.devices?.hosts ?? EMPTY)
-      .filter((h) => h.connected)
-      .map((h) => h.nodeId)
-      .join(","),
-  );
-  useEffect(() => {
-    void useNav.getState().load();
-  }, [connected]);
   useEffect(() => {
     const load = () => void useNav.getState().load();
+    load();
     const timer = window.setInterval(load, CHATS_REFRESH_MS);
     let unlisten: (() => void) | null = null;
     let disposed = false;
     void events
-      .onRemoteChanged(load)
+      .onRemoteResync(load)
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;
@@ -96,9 +91,17 @@ function useHydrateOpenThread(threadId: string | null): void {
   }, [threadId]);
 }
 
+function sendEventFocus(devices: readonly string[], threadId: string | null): Promise<void[]> {
+  const focus = threadId ? [threadId] : [];
+  return Promise.all(
+    devices.map((device) => remote.subscribeEvents(device, "summary", focus).catch(() => undefined)),
+  );
+}
+
 /**
  * Only the open chat's text streams to the phone: the hosts drop the other chats' token deltas (statuses, approvals
- * and ends of turn still arrive). Sent again when the open chat or the connected hosts change.
+ * and ends of turn still arrive). Sent again when the open chat, the connected hosts, or a reconnected host change.
+ * Re-opening an already-cached chat also triggers a silent history refresh to recover any text written while unfocused.
  */
 function useEventFocus(threadId: string | null): void {
   const hosts = useDevices((s) => s.devices?.hosts ?? EMPTY);
@@ -106,27 +109,73 @@ function useEventFocus(threadId: string | null): void {
     .filter((h) => h.connected)
     .map((h) => h.nodeId)
     .join(",");
+  const threadRef = useRef(threadId);
+  threadRef.current = threadId;
+
   useEffect(() => {
     if (!connected) return;
-    const focus = threadId ? [threadId] : [];
-    for (const device of connected.split(",")) {
-      void remote.subscribeEvents(device, "summary", focus).catch(() => undefined);
+    let cancelled = false;
+    const devices = connected.split(",");
+    const cached = threadId !== null ? useChat.getState().threads[threadId] : undefined;
+    const shouldReload = Boolean(cached?.loaded || cached?.error);
+    const liveStatus = threadId ? useLive.getState().threads[threadId]?.status : undefined;
+    if (threadId && liveStatus && STATUS[liveStatus].active) {
+      useChat.getState().markMidStreamJoin(threadId);
     }
+    void sendEventFocus(devices, threadId).then(() => {
+      if (cancelled || !threadId || !shouldReload) return;
+      void useChat.getState().load(threadId, true);
+      void useAgentGraph.getState().load(threadId, true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [connected, threadId]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void events
+      .onRemoteResync((device) => {
+        void sendEventFocus([device], threadRef.current);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 }
 
-/** Back on screen: the connections may have dropped while the phone slept. */
+/** Back on screen: the connections may have dropped while the phone slept; reconnect and resync the open chat. */
 function useResume(): void {
   useEffect(() => {
+    let resuming = false;
     const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      void remote
-        .reconnect()
-        .catch(() => undefined)
-        .finally(() => {
-          void useDevices.getState().load().catch(() => undefined);
+      if (document.visibilityState !== "visible" || resuming) return;
+      resuming = true;
+      void (async () => {
+        try {
+          await remote.reconnect().catch(() => undefined);
+          await useDevices.getState().load().catch(() => undefined);
+          const hosts = (useDevices.getState().devices?.hosts ?? EMPTY)
+            .filter((h) => h.connected)
+            .map((h) => h.nodeId);
+          const focused = useUi.getState().focusedThreadId;
+          if (hosts.length > 0) {
+            void sendEventFocus(hosts, focused);
+          }
+          useChat.getState().resyncAllRemote(focused);
+          useAgentGraph.getState().resyncAllRemote(focused);
           void useNav.getState().load();
-        });
+        } finally {
+          resuming = false;
+        }
+      })();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);

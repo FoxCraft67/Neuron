@@ -118,6 +118,20 @@ export function useAgentEventBridge(): void {
     let unlistenClicks: (() => void) | null = null;
     let unlistenNewChat: (() => void) | null = null;
     let unlistenUsage: (() => void) | null = null;
+    let unlistenResync: (() => void) | null = null;
+
+    // A paired host reconnected or its event stream fell behind: reload the open remote chat and drop stale caches.
+    events
+      .onRemoteResync((device) => {
+        const focused = useUi.getState().focusedThreadId;
+        useChat.getState().resyncDevice(device, focused);
+        useAgentGraph.getState().resyncDevice(device, focused);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenResync = fn;
+      })
+      .catch(() => undefined);
 
     // Usage read from the CLI logs (terminal sessions included): refresh the dashboard.
     events
@@ -226,6 +240,7 @@ export function useAgentEventBridge(): void {
       unlistenClicks?.();
       unlistenNewChat?.();
       unlistenUsage?.();
+      unlistenResync?.();
     };
   }, []);
 }

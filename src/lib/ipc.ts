@@ -623,6 +623,11 @@ export const events = {
       resync();
     };
   },
+  /** A paired host reconnected or its event stream fell behind: resync cached timelines for `device`. */
+  onRemoteResync: (handler: (device: string) => void): Promise<UnlistenFn> =>
+    listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, (e) => {
+      if (e.payload.channel === REMOTE_RESYNC) handler(e.payload.device);
+    }),
   onMemoryChanged: (handler: () => void): Promise<UnlistenFn> => listen(MEMORY_CHANGED_CHANNEL, () => handler()),
   onQuotasChanged: (handler: () => void): Promise<UnlistenFn> => listen(QUOTAS_CHANGED_CHANNEL, () => handler()),
   /** Usage imported from the Claude Code / Codex logs. */
