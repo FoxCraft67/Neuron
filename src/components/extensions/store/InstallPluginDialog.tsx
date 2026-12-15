@@ -106,9 +106,11 @@ export function InstallPluginDialog({ plugin, onOpenChange, onInstalled }: Insta
   const cliCommand =
     plugin?.agent === "claude_code"
       ? `claude plugin install ${plugin.id}`
-      : plugin?.agent === "codex"
-        ? `codex plugin add ${plugin.id}`
-        : null;
+      : plugin?.agent === "antigravity"
+        ? `agy plugin install ${plugin.id}`
+        : plugin?.agent === "codex"
+          ? `codex plugin add ${plugin.id}`
+          : null;
 
   const canConfirm =
     plugin !== null &&

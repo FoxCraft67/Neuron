@@ -25,8 +25,8 @@ import { InstallPluginDialog } from "./InstallPluginDialog";
 import { MarketplacesCard } from "./MarketplacesCard";
 import { useCatalogQuery } from "./useCatalogQuery";
 
-/** Agents with searchable catalogs, in AGENT_ORDER (claude_code then codex). */
-const CATALOG_AGENTS: readonly AgentKind[] = ["claude_code", "codex"];
+/** Agents with searchable catalogs, in AGENT_ORDER (claude_code, antigravity, codex). */
+const CATALOG_AGENTS: readonly AgentKind[] = ["claude_code", "antigravity", "codex"];
 const ALL_SOURCES = "__all__";
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -34,7 +34,7 @@ interface PluginStoreProps {
   onMutated: () => void;
 }
 
-/** Searchable plugin store tab: Claude Code & Codex catalogs, Antigravity direct install, and marketplace sources. */
+/** Searchable plugin store tab: Claude Code, Antigravity & Codex catalogs, Antigravity direct install, and sources. */
 export function PluginStore({ onMutated }: PluginStoreProps) {
   const hideInstalledId = useId();
   const [agent, setAgent] = useState<AgentKind | null>(null);
@@ -284,7 +284,7 @@ export function PluginStore({ onMutated }: PluginStoreProps) {
                 ? t("extensions.storeEmptySearch", { query: debouncedQuery })
                 : t("extensions.storeEmpty")}
             </span>
-            {debouncedQuery && (
+            {debouncedQuery && agent !== "antigravity" && (
               <>
                 <span className="text-xs text-muted-foreground/85">{t("extensions.storeEmptySearchHint")}</span>
                 <Button

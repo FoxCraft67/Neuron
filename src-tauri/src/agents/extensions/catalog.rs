@@ -1,8 +1,9 @@
 //! Plugin store: catalogs of the marketplaces configured in each CLI, and installation through the official CLI.
 //!
-//! - Catalogs come from `claude plugin list --available --json` (≈ 4 400 entries) and
-//!   `codex plugin list --available --json` (≈ 20 000 entries, 9 MB, no descriptions). Antigravity has no listable
-//!   catalog: it installs by name only. Neuron makes no network call itself — the CLIs refresh their marketplaces.
+//! - Catalogs come from `claude plugin list --available --json` (≈ 4 400 entries),
+//!   `codex plugin list --available --json` (≈ 20 000 entries, 9 MB, no descriptions), and Antigravity's cached
+//!   marketplaces under `~/.gemini/antigravity-cli/cache/marketplaces/*/marketplace.json` (official + partners).
+//!   Neuron makes no network call itself — the CLIs refresh their marketplaces.
 //! - The full lists stay in Rust (memory cache 10 min + `<data_dir>/plugin-catalog-<agent>.json`, used when the CLI
 //!   fails): the front only ever receives one filtered, sorted page (`search`).
 //! - Claude entries are enriched from `~/.claude/plugins/plugin-catalog-cache.json` (components, context cost).
@@ -75,7 +76,7 @@ pub enum CatalogSort {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct CatalogQuery {
-    /// `None` = every agent with a catalog (Claude Code, Codex).
+    /// `None` = every agent with a catalog (Claude Code, Antigravity, Codex).
     pub agent: Option<AgentKind>,
     #[serde(default)]
     pub query: String,
@@ -163,8 +164,11 @@ fn with_state<T>(f: impl FnOnce(&mut CatalogState) -> T) -> Option<T> {
     STATE.lock().ok().map(|mut guard| f(guard.get_or_insert_with(CatalogState::default)))
 }
 
-/// Agents whose CLI exposes a listable catalog.
-pub const CATALOG_AGENTS: [AgentKind; 2] = [AgentKind::ClaudeCode, AgentKind::Codex];
+/// Agents whose plugins appear in the store catalog (in fixed UI `AGENT_ORDER`).
+pub const CATALOG_AGENTS: [AgentKind; 3] = [AgentKind::ClaudeCode, AgentKind::Antigravity, AgentKind::Codex];
+
+/// Agents whose CLI supports `plugin marketplace list|add|remove|update`.
+const MARKETPLACE_CLI_AGENTS: [AgentKind; 2] = [AgentKind::ClaudeCode, AgentKind::Codex];
 
 /// Forget cached catalogs (after an install / uninstall / marketplace change: the `installed` flags move).
 pub fn invalidate(agent: Option<AgentKind>) {
@@ -289,6 +293,10 @@ async fn load(agent: AgentKind, home: &Path, data_dir: &Path, refresh: bool) -> 
         }
     }
 
+    if refresh && agent == AgentKind::Antigravity {
+        plugins::invalidate(Some(AgentKind::Antigravity));
+    }
+
     let Some((fetch, started_now)) = pending_fetch(agent, home, data_dir) else {
         let list = cached.map(|(_, l)| l).unwrap_or_else(|| Arc::new(Vec::new()));
         return Loaded { list, warning: None, loading: false };
@@ -314,10 +322,13 @@ async fn load(agent: AgentKind, home: &Path, data_dir: &Path, refresh: bool) -> 
     Loaded { list: Arc::new(Vec::new()), warning, loading }
 }
 
-/// Run the CLI and parse its catalog. `Err(Some(msg))` = worth telling the user, `Err(None)` = CLI absent.
+/// Read and parse an agent's catalog. `Err(Some(msg))` = worth telling the user, `Err(None)` = CLI absent.
 async fn fetch(agent: AgentKind, home: &Path) -> Result<Vec<CatalogPlugin>, Option<String>> {
     if !CATALOG_AGENTS.contains(&agent) {
         return Ok(Vec::new());
+    }
+    if agent == AgentKind::Antigravity {
+        return fetch_agy_catalog(home).await;
     }
     let Some(binary) = cli_binary(agent) else { return Ok(Vec::new()) };
     let args: Vec<String> = ["plugin", "list", "--available", "--json"].iter().map(|s| s.to_string()).collect();
@@ -462,6 +473,129 @@ pub(crate) fn parse_codex_catalog(raw: &str) -> Result<Vec<CatalogPlugin>, Strin
     Ok(out)
 }
 
+/// Folder where `agy` caches its official & partner marketplace catalogs.
+fn agy_marketplaces_dir(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join("cache").join("marketplaces")
+}
+
+fn sorted_subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_str()?.to_string();
+            (!name.starts_with('.')).then_some((name, p))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+async fn fetch_agy_catalog(home: &Path) -> Result<Vec<CatalogPlugin>, Option<String>> {
+    let (listed, _) = plugins::list(AgentKind::Antigravity, home, None).await;
+    let mut installed = HashSet::new();
+    for p in listed {
+        if let Some((slug, _)) = p.id.rsplit_once('@') {
+            installed.insert(slug.to_string());
+        }
+        if let Some(mp) = &p.marketplace {
+            installed.insert(format!("{}@{mp}", p.name));
+        }
+        installed.insert(p.id);
+        installed.insert(p.name);
+    }
+    let home = home.to_path_buf();
+    tokio::task::spawn_blocking(move || Ok(agy_catalog_from_disk(&home, &installed)))
+        .await
+        .map_err(|e| Some(e.to_string()))?
+}
+
+fn agy_author(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Object(o) => o.get("name").and_then(Value::as_str).map(|s| s.trim().to_string()),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty())
+}
+
+fn agy_source_url(item: &Value) -> Option<String> {
+    let repo = item.get("repository").and_then(|v| match v {
+        Value::String(s) => Some(s.trim()),
+        Value::Object(o) => o.get("url").and_then(Value::as_str).map(str::trim),
+        _ => None,
+    });
+    let url = repo.map(|u| u.trim_end_matches(".git").to_string()).or_else(|| str_field(item, "homepage"))?;
+    url.starts_with("https://").then_some(url)
+}
+
+pub(crate) fn parse_agy_marketplace(
+    raw: &str,
+    fallback_mp: &str,
+    installed: &HashSet<String>,
+) -> Result<Vec<CatalogPlugin>, String> {
+    let root: Value = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
+    let marketplace = str_field(&root, "name").unwrap_or_else(|| fallback_mp.to_string());
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in root.get("plugins").and_then(Value::as_array).into_iter().flatten() {
+        let Some(slug) = str_field(item, "name") else { continue };
+        let id = format!("{slug}@{marketplace}");
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let has_hooks = item.get("hasHooks").and_then(Value::as_bool).unwrap_or(false);
+        let is_installed = installed.contains(&id) || installed.contains(&slug);
+        out.push(CatalogPlugin {
+            agent: AgentKind::Antigravity,
+            name: str_field(item, "displayName").unwrap_or(slug),
+            description: str_field(item, "description").unwrap_or_default(),
+            marketplace: marketplace.clone(),
+            version: str_field(item, "version"),
+            install_count: None,
+            category: str_field(item, "category"),
+            author: agy_author(item.get("author")),
+            source_url: agy_source_url(item),
+            components: has_hooks.then_some(PluginComponents { hooks: true, ..PluginComponents::default() }),
+            context_tokens: None,
+            requires_command: false,
+            installed: is_installed,
+            id,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn agy_catalog_from_disk(home: &Path, installed: &HashSet<String>) -> Vec<CatalogPlugin> {
+    let root = agy_marketplaces_dir(home);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (dir_name, dir_path) in sorted_subdirs(&root) {
+        let Ok(raw) = std::fs::read_to_string(dir_path.join("marketplace.json")) else {
+            continue;
+        };
+        match parse_agy_marketplace(&raw, &dir_name, installed) {
+            Ok(items) => {
+                for item in items {
+                    if seen.insert(item.id.clone()) {
+                        out.push(item);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::debug!("agy marketplace {dir_name} not parsed: {err}");
+            }
+        }
+    }
+    out
+}
+
 /// Components, category, author and context cost from Claude's local catalog cache.
 fn enrich_claude(list: &mut [CatalogPlugin], home: &Path) {
     let path = home.join(".claude").join("plugins").join("plugin-catalog-cache.json");
@@ -516,6 +650,7 @@ fn score(item: &CatalogPlugin, terms: &[String]) -> u32 {
         return 1;
     }
     let name = item.name.to_lowercase();
+    let slug = item.id.rsplit_once('@').map(|(s, _)| s).unwrap_or(&item.id).to_lowercase();
     let desc = item.description.to_lowercase();
     let extra = format!(
         "{} {} {}",
@@ -526,11 +661,11 @@ fn score(item: &CatalogPlugin, terms: &[String]) -> u32 {
     .to_lowercase();
     let mut total = 0;
     for term in terms {
-        let s = if name == *term {
+        let s = if name == *term || slug == *term {
             100
-        } else if name.starts_with(term.as_str()) {
+        } else if name.starts_with(term.as_str()) || slug.starts_with(term.as_str()) {
             60
-        } else if name.contains(term.as_str()) {
+        } else if name.contains(term.as_str()) || slug.contains(term.as_str()) {
             40
         } else if desc.contains(term.as_str()) {
             10
@@ -732,29 +867,64 @@ pub(crate) fn parse_codex_marketplaces(raw: &str) -> Vec<MarketplaceEntry> {
         .collect()
 }
 
-/// Marketplaces configured in Claude Code and Codex (fetched in parallel).
-pub async fn list_marketplaces() -> (Vec<MarketplaceEntry>, Vec<String>) {
-    let results = futures_util::future::join_all(CATALOG_AGENTS.iter().map(|&agent| async move {
-        let Some(binary) = cli_binary(agent) else { return (Vec::new(), None) };
+pub(crate) fn agy_marketplaces_from_disk(home: &Path) -> Vec<MarketplaceEntry> {
+    let root = agy_marketplaces_dir(home);
+    let mut out = Vec::new();
+    for (dir_name, dir_path) in sorted_subdirs(&root) {
+        let manifest_path = dir_path.join("marketplace.json");
+        let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let name =
+            serde_json::from_str::<Value>(raw.trim()).ok().and_then(|v| str_field(&v, "name")).unwrap_or(dir_name);
+        let source = std::fs::read_to_string(dir_path.join("meta.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
+            .and_then(|m| str_field(&m, "url").or_else(|| str_field(&m, "source")).or_else(|| str_field(&m, "repo")));
+        out.push(MarketplaceEntry {
+            agent: AgentKind::Antigravity,
+            name,
+            source,
+            path: Some(dir_path.display().to_string()),
+            can_remove: false,
+        });
+    }
+    out
+}
+
+/// Marketplaces configured in Claude Code, Antigravity (cached, read-only) and Codex (fetched in parallel).
+pub async fn list_marketplaces(home: &Path) -> (Vec<MarketplaceEntry>, Vec<String>) {
+    let home = home.to_path_buf();
+    let agy_task = tokio::task::spawn_blocking(move || agy_marketplaces_from_disk(&home));
+    let cli_task = futures_util::future::join_all(MARKETPLACE_CLI_AGENTS.iter().map(|&agent| async move {
+        let Some(binary) = cli_binary(agent) else { return (agent, Vec::new(), None) };
         let args: Vec<String> = ["plugin", "marketplace", "list", "--json"].iter().map(|s| s.to_string()).collect();
         match super::manage::run_cli_checked(&binary, &args, &std::env::temp_dir(), Duration::from_secs(30)).await {
             Ok(raw) => (
+                agent,
                 match agent {
                     AgentKind::ClaudeCode => parse_claude_marketplaces(&raw),
                     _ => parse_codex_marketplaces(&raw),
                 },
                 None,
             ),
-            Err(AppError::Invalid(_)) => (Vec::new(), None), // CLI not installed
-            Err(err) => (Vec::new(), Some(format!("{binary}: {err}"))),
+            Err(AppError::Invalid(_)) => (agent, Vec::new(), None), // CLI not installed
+            Err(err) => (agent, Vec::new(), Some(format!("{binary}: {err}"))),
         }
-    }))
-    .await;
-    let mut out = Vec::new();
+    }));
+    let (cli_results, agy_res) = tokio::join!(cli_task, agy_task);
+    let mut by_agent: HashMap<AgentKind, Vec<MarketplaceEntry>> = HashMap::new();
     let mut warnings = Vec::new();
-    for (entries, warn) in results {
-        out.extend(entries);
+    for (agent, entries, warn) in cli_results {
+        by_agent.insert(agent, entries);
         warnings.extend(warn);
+    }
+    by_agent.insert(AgentKind::Antigravity, agy_res.unwrap_or_default());
+    let mut out = Vec::new();
+    for agent in CATALOG_AGENTS {
+        if let Some(entries) = by_agent.remove(&agent) {
+            out.extend(entries);
+        }
     }
     (out, warnings)
 }
@@ -776,7 +946,7 @@ fn validate_marketplace_source(raw: &str) -> AppResult<String> {
 
 /// Add a marketplace (`owner/repo`, git / https URL or local path).
 pub async fn add_marketplace(agent: AgentKind, source: &str) -> AppResult<()> {
-    if !CATALOG_AGENTS.contains(&agent) {
+    if !MARKETPLACE_CLI_AGENTS.contains(&agent) {
         return Err(AppError::Invalid(crate::tr!("ce CLI n'a pas de marketplaces", "this CLI has no marketplaces")));
     }
     let args = vec!["plugin".into(), "marketplace".into(), "add".into(), validate_marketplace_source(source)?];
@@ -784,7 +954,7 @@ pub async fn add_marketplace(agent: AgentKind, source: &str) -> AppResult<()> {
 }
 
 pub async fn remove_marketplace(agent: AgentKind, name: &str) -> AppResult<()> {
-    if !CATALOG_AGENTS.contains(&agent) {
+    if !MARKETPLACE_CLI_AGENTS.contains(&agent) {
         return Err(AppError::Invalid(crate::tr!("ce CLI n'a pas de marketplaces", "this CLI has no marketplaces")));
     }
     let args = vec!["plugin".into(), "marketplace".into(), "remove".into(), validate_target(name)?];
@@ -906,5 +1076,120 @@ mod tests {
         assert_eq!(claude[1].source.as_deref(), Some("me/roblox"));
         let codex = parse_codex_marketplaces(r#"{"marketplaces":[{"name":"openai-curated","root":"C:\\t"}]}"#);
         assert_eq!(codex[0].path.as_deref(), Some("C:\\t"));
+        assert_eq!(
+            build_install_args(AgentKind::Antigravity, "gcalendar@antigravity-plugins-official", ExtensionScope::User)
+                .unwrap(),
+            vec!["plugin", "install", "gcalendar@antigravity-plugins-official"]
+        );
+    }
+
+    #[test]
+    fn parses_agy_marketplace_and_scores_slug() {
+        let raw = r#"{
+          "name": "antigravity-plugins-official",
+          "plugins": [
+            {
+              "name": "gcalendar",
+              "displayName": "Google Calendar",
+              "version": "1.2.0",
+              "description": "Read and create calendar events",
+              "author": { "name": "Google LLC" },
+              "repository": { "url": "https://github.com/google/gcalendar.git" },
+              "category": "productivity",
+              "hasHooks": true
+            },
+            {
+              "name": "stripe-mcp",
+              "version": "0.5.0",
+              "description": "Stripe billing tools",
+              "author": "Stripe",
+              "homepage": "https://stripe.com/docs",
+              "hasHooks": false
+            },
+            {
+              "name": "unsafe-url",
+              "description": "Non-https link ignored",
+              "homepage": "http://example.com"
+            }
+          ]
+        }"#;
+        let installed = HashSet::from(["gcalendar".to_string()]);
+        let list = parse_agy_marketplace(raw, "fallback", &installed).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, "gcalendar@antigravity-plugins-official");
+        assert_eq!(list[0].name, "Google Calendar");
+        assert_eq!(list[0].author.as_deref(), Some("Google LLC"));
+        assert_eq!(list[0].source_url.as_deref(), Some("https://github.com/google/gcalendar"));
+        assert_eq!(list[0].category.as_deref(), Some("productivity"));
+        assert!(list[0].installed, "matches bare slug from agy plugin list");
+        assert!(list[0].components.as_ref().is_some_and(|c| c.hooks));
+
+        assert_eq!(list[1].id, "stripe-mcp@antigravity-plugins-official");
+        assert_eq!(list[1].name, "stripe-mcp");
+        assert_eq!(list[1].author.as_deref(), Some("Stripe"));
+        assert_eq!(list[1].source_url.as_deref(), Some("https://stripe.com/docs"));
+        assert!(!list[1].installed);
+        assert!(list[1].components.is_none());
+
+        assert_eq!(list[2].source_url, None, "non-https URLs are ignored");
+
+        // Searching by slug matches displayName item with full score
+        let q = CatalogQuery {
+            agent: Some(AgentKind::Antigravity),
+            query: "gcalendar".into(),
+            marketplace: None,
+            sort: CatalogSort::Popular,
+            offset: 0,
+            limit: 10,
+            hide_installed: false,
+            refresh: false,
+        };
+        let lists = vec![(AgentKind::Antigravity, Arc::new(list))];
+        let (items, total, _) = filter_page(&lists, &q);
+        assert_eq!(total, 1);
+        assert_eq!(items[0].name, "Google Calendar");
+    }
+
+    #[test]
+    fn reads_agy_catalog_and_marketplaces_from_disk() {
+        let tmp = std::env::temp_dir().join(format!("neuron-agy-catalog-{}", uuid::Uuid::new_v4().simple()));
+        let mp_root = agy_marketplaces_dir(&tmp);
+        let official = mp_root.join("antigravity-plugins-official");
+        let partners = mp_root.join("antigravity-plugins-partners");
+        std::fs::create_dir_all(&official).unwrap();
+        std::fs::create_dir_all(&partners).unwrap();
+        std::fs::write(
+            official.join("marketplace.json"),
+            r#"{"name":"antigravity-plugins-official","plugins":[{"name":"gcalendar","displayName":"Google Calendar"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            official.join("meta.json"),
+            r#"{"url":"https://www.gstatic.com/antigravity/plugins/marketplace.json"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            partners.join("marketplace.json"),
+            r#"{"name":"antigravity-plugins-partners","plugins":[{"name":"linear","displayName":"Linear"}]}"#,
+        )
+        .unwrap();
+
+        let installed = HashSet::from(["linear@antigravity-plugins-partners".to_string()]);
+        let items = agy_catalog_from_disk(&tmp, &installed);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "gcalendar@antigravity-plugins-official");
+        assert!(!items[0].installed);
+        assert_eq!(items[1].id, "linear@antigravity-plugins-partners");
+        assert!(items[1].installed);
+
+        let mps = agy_marketplaces_from_disk(&tmp);
+        assert_eq!(mps.len(), 2);
+        assert_eq!(mps[0].name, "antigravity-plugins-official");
+        assert_eq!(mps[0].source.as_deref(), Some("https://www.gstatic.com/antigravity/plugins/marketplace.json"));
+        assert!(!mps[0].can_remove);
+        assert_eq!(mps[1].name, "antigravity-plugins-partners");
+        assert!(!mps[1].can_remove);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

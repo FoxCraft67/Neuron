@@ -298,10 +298,10 @@ pub struct MarketplaceList {
     pub warnings: Vec<String>,
 }
 
-/// Marketplaces configured in Claude Code and Codex. Local only.
+/// Marketplaces configured in Claude Code, Antigravity and Codex. Local only.
 #[tauri::command]
 pub async fn list_plugin_marketplaces() -> AppResult<MarketplaceList> {
-    let (marketplaces, warnings) = catalog::list_marketplaces().await;
+    let (marketplaces, warnings) = catalog::list_marketplaces(&home()?).await;
     Ok(MarketplaceList { marketplaces, warnings })
 }
 

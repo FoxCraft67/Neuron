@@ -12,7 +12,7 @@ interface AntigravityInstallCardProps {
   onMutated: () => void;
 }
 
-/** Antigravity has no searchable catalog: install by plugin name/URL or import from Claude Code. */
+/** Antigravity direct install by plugin name/URL/path, or import from Claude Code. */
 export function AntigravityInstallCard({ onMutated }: AntigravityInstallCardProps) {
   const [pluginRef, setPluginRef] = useState("");
   const [installing, setInstalling] = useState(false);

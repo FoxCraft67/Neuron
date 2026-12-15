@@ -27,14 +27,17 @@ import { ipc, ipcErrorMessage } from "@/lib/ipc";
 import { toast } from "@/stores/toast";
 import { CountPill } from "../CountPill";
 
-const MARKETPLACE_AGENTS: readonly AgentKind[] = ["claude_code", "codex"];
+/** Display order matching AGENT_ORDER (Antigravity marketplaces are read-only from agy cache). */
+const SOURCE_DISPLAY_AGENTS: readonly AgentKind[] = ["claude_code", "antigravity", "codex"];
+/** Agents whose CLI supports adding/updating marketplaces. */
+const MARKETPLACE_CLI_AGENTS: readonly AgentKind[] = ["claude_code", "codex"];
 
 interface MarketplacesCardProps {
   onMutated: () => void;
   openRequest?: { seq: number; agent?: AgentKind; source?: string } | null;
 }
 
-/** Collapsible management card for Claude Code & Codex plugin marketplaces (sources). */
+/** Collapsible management card for Claude Code, Antigravity & Codex plugin marketplaces (sources). */
 export function MarketplacesCard({ onMutated, openRequest }: MarketplacesCardProps) {
   const [open, setOpen] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -226,8 +229,9 @@ export function MarketplacesCard({ onMutated, openRequest }: MarketplacesCardPro
                 </div>
               ) : (
                 <>
-                  {MARKETPLACE_AGENTS.map((agent) => {
+                  {SOURCE_DISPLAY_AGENTS.map((agent) => {
                     const entries = list ? list.marketplaces.filter((m) => m.agent === agent) : [];
+                    const canUpdate = MARKETPLACE_CLI_AGENTS.includes(agent);
                     const isUpdating = Boolean(updatingAgent[agent]);
                     return (
                       <section key={agent} className="flex min-w-0 flex-col gap-1.5">
@@ -236,16 +240,18 @@ export function MarketplacesCard({ onMutated, openRequest }: MarketplacesCardPro
                             <AgentLogo agent={agent} size={14} className="shrink-0" />
                             <span>{AGENTS[agent].label}</span>
                           </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={isUpdating}
-                            onClick={() => void handleUpdateAgent(agent)}
-                          >
-                            <RefreshCw className={cn("size-3", isUpdating && "animate-spin")} aria-hidden />
-                            <span>{t("extensions.storeSourcesUpdate")}</span>
-                          </Button>
+                          {canUpdate && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={isUpdating}
+                              onClick={() => void handleUpdateAgent(agent)}
+                            >
+                              <RefreshCw className={cn("size-3", isUpdating && "animate-spin")} aria-hidden />
+                              <span>{t("extensions.storeSourcesUpdate")}</span>
+                            </Button>
+                          )}
                         </div>
 
                         {entries.length === 0 ? (
@@ -311,7 +317,7 @@ export function MarketplacesCard({ onMutated, openRequest }: MarketplacesCardPro
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {MARKETPLACE_AGENTS.map((a) => (
+                        {MARKETPLACE_CLI_AGENTS.map((a) => (
                           <SelectItem key={a} value={a} className="text-xs">
                             <span className="inline-flex items-center gap-1.5">
                               <AgentLogo agent={a} size={13} className="shrink-0" />

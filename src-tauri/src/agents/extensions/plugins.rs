@@ -469,14 +469,14 @@ pub(crate) fn skills_dir(install: &Path, manifest: Option<&Value>) -> PathBuf {
 }
 
 pub(crate) fn plugin_manifest(install: &Path) -> Option<Value> {
-    [".claude-plugin", ".codex-plugin", ""].iter().find_map(|sub| {
+    [".claude-plugin", ".codex-plugin", ".antigravity-plugin", ".gemini-plugin", ""].iter().find_map(|sub| {
         let p = if sub.is_empty() { install.join("plugin.json") } else { install.join(sub).join("plugin.json") };
         read_json(&p)
     })
 }
 
 fn scan_components(install: &Path, manifest: Option<&Value>) -> PluginComponents {
-    let mcp = read_json(&install.join(".mcp.json"));
+    let mcp = read_json(&install.join(".mcp.json")).or_else(|| read_json(&install.join("mcp_config.json")));
     PluginComponents {
         skills: count_dirs_with(&skills_dir(install, manifest), "SKILL.md"),
         commands: count_md_files(&install.join("commands"), 3),
@@ -484,7 +484,7 @@ fn scan_components(install: &Path, manifest: Option<&Value>) -> PluginComponents
         mcp_servers: object_len(mcp.as_ref().and_then(|m| m.get("mcpServers")).or(mcp.as_ref())),
         apps: object_len(read_json(&install.join(".app.json")).as_ref().and_then(|a| a.get("apps"))),
         lsp_servers: object_len(read_json(&install.join(".lsp.json")).as_ref()),
-        hooks: install.join("hooks").join("hooks.json").is_file(),
+        hooks: install.join("hooks").join("hooks.json").is_file() || install.join("hooks.json").is_file(),
     }
 }
 
@@ -650,6 +650,7 @@ pub(crate) fn plugin_roots(home: &Path) -> Vec<PathBuf> {
         home.join(".claude").join("plugins").join("marketplaces"),
         codex_home(home).join("plugins").join("cache"),
         home.join(".gemini").join("antigravity-cli").join("plugins"),
+        home.join(".gemini").join("config").join("plugins"),
     ]
 }
 

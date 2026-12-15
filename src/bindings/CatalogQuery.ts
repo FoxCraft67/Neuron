@@ -4,7 +4,7 @@ import type { CatalogSort } from "./CatalogSort";
 
 export type CatalogQuery = { 
 /**
- * `None` = every agent with a catalog (Claude Code, Codex).
+ * `None` = every agent with a catalog (Claude Code, Antigravity, Codex).
  */
 agent: AgentKind | null, query: string, marketplace: string | null, sort: CatalogSort, offset: number, limit: number, 
 /**
