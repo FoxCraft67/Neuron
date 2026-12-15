@@ -290,14 +290,14 @@ export const Composer = memo(function Composer({
   );
 
   useEffect(() => {
-    textareaRef.current?.focus();
+    if (!IS_PHONE_APP) textareaRef.current?.focus();
     historyIndexRef.current = -1;
   }, [threadId]);
 
   const syncHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const manual = useLayout.getState().composerHeight;
+    const manual = IS_PHONE_APP ? null : useLayout.getState().composerHeight;
     if (manual !== null) {
       el.style.height = `${Math.min(manual, composerMaxHeight())}px`;
       return;
@@ -693,7 +693,14 @@ export const Composer = memo(function Composer({
 
   return (
     // Opaque from the input card down: the chat never shows through it. Only a short fade above it.
-    <div ref={barRef} data-surface="bar" className="sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-4 pt-2 md:-mx-6 md:px-6">
+    <div
+      ref={barRef}
+      data-surface="bar"
+      className={cn(
+        "sticky bottom-0 z-10 -mx-4 bg-background px-4 md:-mx-6 md:px-6",
+        IS_PHONE_APP ? "px-3 pb-2.5 pt-1.5" : "pb-4 pt-2",
+      )}
+    >
       <div
         aria-hidden
         data-surface="bar-fade"
@@ -737,26 +744,28 @@ export const Composer = memo(function Composer({
           <InputGroup
             className="rounded-xl bg-card shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-snappy dark:bg-card has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card"
           >
-            <button
-              type="button"
-              aria-label={t("chat.resizeComposer")}
-              title={t("chat.resizeComposerHint")}
-              onPointerDown={onResizePointerDown}
-              onPointerMove={onResizePointerMove}
-              onPointerUp={onResizePointerUp}
-              onPointerCancel={onResizePointerUp}
-              onDoubleClick={onResizeReset}
-              onKeyDown={onResizeKeyDown}
-              className="group/resize absolute inset-x-4 -top-1.5 z-10 flex h-3 cursor-ns-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  "h-1 w-9 rounded-full transition-colors duration-150",
-                  resizing ? "bg-ring" : "bg-muted-foreground/25 group-hover/resize:bg-muted-foreground/60",
-                )}
-              />
-            </button>
+            {!IS_PHONE_APP && (
+              <button
+                type="button"
+                aria-label={t("chat.resizeComposer")}
+                title={t("chat.resizeComposerHint")}
+                onPointerDown={onResizePointerDown}
+                onPointerMove={onResizePointerMove}
+                onPointerUp={onResizePointerUp}
+                onPointerCancel={onResizePointerUp}
+                onDoubleClick={onResizeReset}
+                onKeyDown={onResizeKeyDown}
+                className="group/resize absolute inset-x-4 -top-1.5 z-10 flex h-3 cursor-ns-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "h-1 w-9 rounded-full transition-colors duration-150",
+                    resizing ? "bg-ring" : "bg-muted-foreground/25 group-hover/resize:bg-muted-foreground/60",
+                  )}
+                />
+              </button>
+            )}
             {(attachments.length > 0 || importing > 0) && (
               <InputGroupAddon align="block-start" className="p-0">
                 <AttachmentTray items={attachments} pending={importing} onRemove={removeAttachment} />
@@ -780,8 +789,8 @@ export const Composer = memo(function Composer({
               }
               className="min-h-0 max-h-[60vh] flex-none overflow-y-auto px-3.5 pt-3 text-sm leading-6 field-sizing-fixed"
             />
-            <InputGroupAddon align="block-end">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            {IS_PHONE_APP ? (
+              <InputGroupAddon align="block-end" className="flex-wrap items-center gap-x-1 gap-y-1.5">
                 <InputGroupButton
                   variant="ghost"
                   size="icon-sm"
@@ -793,37 +802,81 @@ export const Composer = memo(function Composer({
                   <Paperclip />
                 </InputGroupButton>
                 {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
-              </div>
-              <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                {threadId && <ComposerContextMeter threadId={threadId} />}
-                {threadId && <ComposerContextIndicator threadId={threadId} />}
-                {active && threadId && (
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {threadId && <ComposerContextMeter threadId={threadId} />}
+                  {active && threadId && (
+                    <InputGroupButton
+                      variant="outline"
+                      size="icon-sm"
+                      className={cn(
+                        "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
+                        stopConfirm && "border-destructive/60 text-destructive",
+                      )}
+                      aria-label={t("chat.stopAgent")}
+                      title={t("chat.stop")}
+                      onClick={() => threadId && void useChat.getState().stop(threadId)}
+                    >
+                      <Square className="size-3.5 fill-current" />
+                    </InputGroupButton>
+                  )}
                   <InputGroupButton
-                    variant="outline"
+                    variant="default"
                     size="icon-sm"
-                    className={cn(
-                      "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
-                      stopConfirm && "border-destructive/60 text-destructive",
-                    )}
-                    aria-label={t("chat.stopAgent")}
-                    title={t("chat.stop")}
-                    onClick={() => threadId && void useChat.getState().stop(threadId)}
+                    className="size-7 rounded-full active:scale-95"
+                    aria-label={t("chat.send")}
+                    disabled={!canSend}
+                    onClick={() => void sendCurrent()}
                   >
-                    <Square className="size-3.5 fill-current" />
+                    <ArrowUp />
                   </InputGroupButton>
-                )}
-                <InputGroupButton
-                  variant="default"
-                  size="icon-sm"
-                  className="size-7 rounded-full active:scale-95"
-                  aria-label={t("chat.send")}
-                  disabled={!canSend}
-                  onClick={() => void sendCurrent()}
-                >
-                  <ArrowUp />
-                </InputGroupButton>
-              </div>
-            </InputGroupAddon>
+                </div>
+              </InputGroupAddon>
+            ) : (
+              <InputGroupAddon align="block-end">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                  <InputGroupButton
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+                    aria-label={t("chat.attachFiles")}
+                    title={t("chat.attachFilesHint")}
+                    onClick={() => void pickFiles()}
+                  >
+                    <Paperclip />
+                  </InputGroupButton>
+                  {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
+                </div>
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {threadId && <ComposerContextMeter threadId={threadId} />}
+                  {threadId && <ComposerContextIndicator threadId={threadId} />}
+                  {active && threadId && (
+                    <InputGroupButton
+                      variant="outline"
+                      size="icon-sm"
+                      className={cn(
+                        "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
+                        stopConfirm && "border-destructive/60 text-destructive",
+                      )}
+                      aria-label={t("chat.stopAgent")}
+                      title={t("chat.stop")}
+                      onClick={() => threadId && void useChat.getState().stop(threadId)}
+                    >
+                      <Square className="size-3.5 fill-current" />
+                    </InputGroupButton>
+                  )}
+                  <InputGroupButton
+                    variant="default"
+                    size="icon-sm"
+                    className="size-7 rounded-full active:scale-95"
+                    aria-label={t("chat.send")}
+                    disabled={!canSend}
+                    onClick={() => void sendCurrent()}
+                  >
+                    <ArrowUp />
+                  </InputGroupButton>
+                </div>
+              </InputGroupAddon>
+            )}
           </InputGroup>
           {dragging && (
             <div

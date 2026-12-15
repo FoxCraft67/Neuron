@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, House, MessagesSquare, Monitor, Settings } from "lucide-react";
 import { cn } from "cn";
+import { DeleteChatDialog } from "@/components/chat/DeleteChatDialog";
 import { ScrollRootContext } from "@/components/shell/ScrollRoot";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
@@ -211,7 +212,6 @@ export function MobileApp() {
   const [scrollRoot, setScrollRoot] = useState<HTMLElement | null>(null);
   const threadId = view.kind === "thread" ? view.id : null;
   const inChat = view.kind === "thread" || view.kind === "draft";
-  const title = useLive((s) => (threadId ? s.threads[threadId]?.title : undefined));
 
   useAgentEventBridge();
   useRemoteDevices();
@@ -237,33 +237,35 @@ export function MobileApp() {
 
   const goBack = () => window.history.back();
   const above = inChat || picking;
-  const heading = inChat
-    ? view.kind === "draft"
+  const heading =
+    view.kind === "draft"
       ? t("mobile.newChat")
-      : (title ?? "")
-    : picking
-      ? t("mobile.pickProject")
-      : TABS.find((x) => x.id === tab)?.label();
+      : picking
+        ? t("mobile.pickProject")
+        : TABS.find((x) => x.id === tab)?.label();
 
   return (
     <TooltipProvider delayDuration={300}>
       <div data-surface="app" className="flex h-full min-h-0 flex-col bg-background text-foreground">
-        <header className="mobile-top shrink-0 border-b border-border">
-          <div className="flex h-12 items-center gap-1 px-2">
-            {above && (
-              <Button type="button" variant="ghost" size="icon" onClick={goBack} aria-label={t("mobile.back")}>
-                <ChevronLeft className="size-5" aria-hidden />
-              </Button>
-            )}
-            <h1 className={cn("min-w-0 truncate text-base font-medium", !above && "px-2")}>{heading}</h1>
-          </div>
-        </header>
+        {/* Existing chats render their own unified top bar (back button, single title, actions). */}
+        {view.kind !== "thread" && (
+          <header className="mobile-top shrink-0 border-b border-border">
+            <div className="flex h-12 items-center gap-1 px-2">
+              {above && (
+                <Button type="button" variant="ghost" size="icon" onClick={goBack} aria-label={t("mobile.back")}>
+                  <ChevronLeft className="size-5" aria-hidden />
+                </Button>
+              )}
+              <h1 className={cn("min-w-0 truncate text-base font-medium", !above && "px-2")}>{heading}</h1>
+            </div>
+          </header>
+        )}
 
         <ScrollRootContext.Provider value={scrollRoot}>
           <main ref={setScrollRoot} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className="flex min-h-full min-w-0 flex-col *:flex-1">
               <Suspense fallback={null}>
-                {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
+                {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} onBack={goBack} />}
                 {view.kind === "draft" && (
                   <DraftChat
                     key={`draft-${view.projectId ?? view.device ?? ""}`}
@@ -314,6 +316,7 @@ export function MobileApp() {
           </nav>
         )}
       </div>
+      <DeleteChatDialog />
       <Toaster theme="dark" position="top-center" richColors={false} />
     </TooltipProvider>
   );

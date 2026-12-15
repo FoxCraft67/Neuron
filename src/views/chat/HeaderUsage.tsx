@@ -18,13 +18,15 @@ interface HeaderUsageProps {
   model: string | null;
   tokens: number;
   costUsd: number;
+  /** Icon-only trigger for narrow phone headers (full details still open in the popover). */
+  compact?: boolean;
 }
 
 /**
  * One compact button for the chat's consumption: its cost (plus the most used quota when it runs high); tokens,
  * cost and the subscription quotas in a popover.
  */
-export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, costUsd }: HeaderUsageProps) {
+export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, costUsd, compact }: HeaderUsageProps) {
   const [open, setOpen] = useState(false);
   const { windows, reportedAt } = useChatQuotas(agent, model);
   const hottest = windows.reduce<number | null>((max, w) => (max === null || w.utilization > max ? w.utilization : max), null);
@@ -33,22 +35,42 @@ export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, cos
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="gap-1.5 px-2 font-normal text-muted-foreground tabular-nums"
-          aria-label={t("chat.usageButton")}
-        >
-          <Gauge aria-hidden />
-          <CostLabel agent={agent} costUsd={costUsd} tokens={tokens} />
-          {hot && (
-            <span className={cn("font-mono text-xs", hottest >= 0.9 ? "text-destructive" : "text-warn")}>
-              {formatPercent(hottest)}
-            </span>
-          )}
-        </Button>
+        {compact ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="relative size-8 text-muted-foreground"
+            aria-label={t("chat.usageButton")}
+          >
+            <Gauge className="size-4" aria-hidden />
+            {hot && (
+              <span
+                className={cn(
+                  "absolute top-1.5 right-1.5 size-1.5 rounded-full",
+                  hottest >= 0.9 ? "bg-destructive" : "bg-warn",
+                )}
+                aria-hidden
+              />
+            )}
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="gap-1.5 px-2 font-normal text-muted-foreground tabular-nums"
+            aria-label={t("chat.usageButton")}
+          >
+            <Gauge aria-hidden />
+            <CostLabel agent={agent} costUsd={costUsd} tokens={tokens} />
+            {hot && (
+              <span className={cn("font-mono text-xs", hottest >= 0.9 ? "text-destructive" : "text-warn")}>
+                {formatPercent(hottest)}
+              </span>
+            )}
+          </Button>
+        )}
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72">
+      <PopoverContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
         {open && (
           <UsageDetails agent={agent} tokens={tokens} costUsd={costUsd} windows={windows} reportedAt={reportedAt} />
         )}

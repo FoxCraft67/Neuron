@@ -1,10 +1,12 @@
 import { memo } from "react";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { formatInteger, formatPercent, formatRelative, formatTokens } from "@/lib/format";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useLive } from "@/stores/live";
 import { findModel, useDeviceProviders } from "@/stores/models";
 
@@ -64,6 +66,78 @@ export const ContextMeter = memo(function ContextMeter({
       : t("chat.contextMeterUnknown", { used: formatTokens(usedTokens) });
 
   const modelLabel = findModel(providers, agent, model)?.label ?? model;
+  const barToneClass =
+    percent !== null && percent >= DANGER_PERCENT
+      ? "bg-destructive"
+      : percent !== null && percent >= WARN_PERCENT
+        ? "bg-warn"
+        : "bg-foreground/70";
+  const tokensLine =
+    hasWindow && ratio !== null
+      ? t("chat.contextTokensOfWindow", {
+          used: formatInteger(usedTokens),
+          window: formatInteger(windowTokens),
+          percent: formatPercent(ratio),
+        })
+      : t("chat.contextTokensUnknownWindow", { used: formatInteger(usedTokens) });
+
+  if (IS_PHONE_APP) {
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("chat.contextMeterAria", { label })}
+            onClick={(e) => e.stopPropagation()}
+            className={cn(
+              "inline-flex size-7 shrink-0 items-center justify-center rounded-full outline-none",
+              "transition-colors duration-150 hover:bg-muted/60 active:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
+              toneClass,
+              className,
+            )}
+          >
+            <ContextRing ratio={ratio} size={16} />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side={side}
+          align="end"
+          sideOffset={8}
+          onClick={(e) => e.stopPropagation()}
+          className="w-72 max-w-[calc(100vw-2rem)] gap-2 p-3 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">{t("chat.contextWindowTitle")}</span>
+            {ratio !== null && (
+              <span className={cn("font-mono font-medium tabular-nums", toneClass)}>{formatPercent(ratio)}</span>
+            )}
+          </div>
+          {ratio !== null && (
+            <div className="relative h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+              <div
+                className={cn("absolute inset-y-0 left-0 rounded-full transition-[width] duration-150", barToneClass)}
+                style={{ width: `${Math.min(100, ratio * 100)}%` }}
+              />
+            </div>
+          )}
+          <div className="flex flex-col gap-1 text-muted-foreground">
+            <span className="font-mono text-foreground tabular-nums">{tokensLine}</span>
+            {modelLabel && <span>{t("chat.contextModel", { model: modelLabel })}</span>}
+            {hasWindow && (
+              <span>
+                {compactPercent !== null
+                  ? t("chat.contextAutoCompactAt", { percent: formatPercent(compactPercent / 100) })
+                  : t("chat.contextAutoCompactUnknown")}
+              </span>
+            )}
+            {compactedAt !== null && (
+              <span>{t("chat.contextLastCompacted", { time: formatRelative(compactedAt) })}</span>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    );
+  }
 
   return (
     <Tooltip>
@@ -84,15 +158,7 @@ export const ContextMeter = memo(function ContextMeter({
         </span>
       </TooltipTrigger>
       <TooltipContent side={side} sideOffset={8} className="max-w-xs flex-col items-start gap-1">
-        <span className="font-mono tabular-nums">
-          {hasWindow && ratio !== null
-            ? t("chat.contextTokensOfWindow", {
-                used: formatInteger(usedTokens),
-                window: formatInteger(windowTokens),
-                percent: formatPercent(ratio),
-              })
-            : t("chat.contextTokensUnknownWindow", { used: formatInteger(usedTokens) })}
-        </span>
+        <span className="font-mono tabular-nums">{tokensLine}</span>
         {modelLabel && <span>{t("chat.contextModel", { model: modelLabel })}</span>}
         {hasWindow && (
           <span className="opacity-85">

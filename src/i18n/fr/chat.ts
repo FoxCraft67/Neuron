@@ -96,6 +96,7 @@ const chat = {
   usageResetIn: "Reset dans {time}",
   usageUpdated: "Mis à jour {time}",
   // ContextMeter
+  contextWindowTitle: "Fenêtre de contexte",
   contextMeter: "Contexte {percent} · {used} / {window}",
   contextMeterUnknown: "Contexte {used}",
   contextMeterAria: "Fenêtre de contexte : {label}",
@@ -252,6 +253,7 @@ const chat = {
   modeSwitchTitle: "{hint} (Maj+Tab)",
   // ModelPicker
   model: "Modèle",
+  modelAndReasoning: "Modèle et raisonnement",
   agentDefault: "{agent} · par défaut",
   searchModel: "Rechercher un modèle…",
   loadingModels: "Chargement des modèles…",

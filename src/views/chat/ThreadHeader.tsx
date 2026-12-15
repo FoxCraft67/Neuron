@@ -1,17 +1,20 @@
-import { IS_LINUX } from "@/lib/platform";
+import { IS_LINUX, IS_PHONE_APP } from "@/lib/platform";
 import { type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { useScrollerHeightVar } from "@/hooks/useScrollerHeightVar";
+import { ThreadContextSheet } from "@/components/context/ThreadContextSheet";
 import { ExtensionsIndicator } from "@/components/extensions/ExtensionsIndicator";
 import {
   Archive,
   ArchiveRestore,
   ArrowRight,
+  ChevronLeft,
   Folder,
   FolderInput,
   FolderKanban,
   FolderMinus,
   FolderOpen,
+  Layers,
   MessageSquare,
   Monitor,
   MoreHorizontal,
@@ -68,8 +71,8 @@ import { t } from "@/i18n";
 
 /** Sticky bar: full-bleed inside the scroll container, content aligned with the timeline. */
 const BAR = `sticky top-0 z-20 -mx-4 border-b px-4 md:-mx-6 md:px-6 ${
-  // WebKitGTK repaints the blur at every scroll frame: opaque bar on Linux.
-  IS_LINUX ? "bg-background" : "bg-background/75 backdrop-blur-xl"
+  // WebKitGTK repaints the blur at every scroll frame; phones also keep an opaque bar behind the status bar.
+  IS_LINUX || IS_PHONE_APP ? "bg-background" : "bg-background/75 backdrop-blur-xl"
 }`;
 
 function folderName(path: string): string {
@@ -84,6 +87,8 @@ interface ThreadHeaderProps {
   onViewTabChange?: (tab: ChatViewTab) => void;
   subagentCount?: number;
   runningSubagents?: number;
+  /** Back action shown on the phone app where ThreadHeader replaces the shell's separate top bar. */
+  onBack?: () => void;
 }
 
 /** Thread identity + live status. Subscribes to the live store itself so chat streaming never re-renders it. */
@@ -93,6 +98,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   onViewTabChange,
   subagentCount = 0,
   runningSubagents = 0,
+  onBack,
 }: ThreadHeaderProps) {
   const live = useLive((s) => s.threads[threadId]);
   // Its height (`--chat-header-h`): the scrollbar's track beside it carries the same bottom line / tint.
@@ -100,6 +106,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const ownNodeId = useDevices((s) => s.status?.nodeId ?? null);
   const navProjects = useNav((s) => s.projects);
   const [editing, setEditing] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   /** Set once the current edit session is committed or cancelled (blur after Enter/Esc must be a no-op). */
@@ -111,6 +118,7 @@ export const ThreadHeader = memo(function ThreadHeader({
 
   useEffect(() => {
     setEditing(false);
+    setContextOpen(false);
   }, [threadId]);
 
   useEffect(() => {
@@ -133,6 +141,24 @@ export const ThreadHeader = memo(function ThreadHeader({
   }, [editing]);
 
   if (!live) {
+    if (IS_PHONE_APP) {
+      return (
+        <header ref={headerRef} data-surface="bar" className={cn(BAR, "mobile-top px-2")} aria-busy="true">
+          <div className="flex min-h-12 items-center gap-2 py-1.5">
+            {onBack && (
+              <Button type="button" variant="ghost" size="icon-sm" className="size-8 shrink-0" onClick={onBack} aria-label={t("mobile.back")}>
+                <ChevronLeft className="size-5" aria-hidden />
+              </Button>
+            )}
+            <Skeleton className="size-7 shrink-0 rounded-md" />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton className="h-3.5 w-40 max-w-full" />
+              <Skeleton className="h-3 w-28 max-w-full" />
+            </div>
+          </div>
+        </header>
+      );
+    }
     return (
       <header ref={headerRef} data-surface="bar" className={BAR} aria-busy="true">
         <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
@@ -193,6 +219,170 @@ export const ThreadHeader = memo(function ThreadHeader({
       setEditing(false);
     }
   };
+
+  const actionsMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className={cn("text-muted-foreground", IS_PHONE_APP && "size-8")}
+          aria-label={t("chat.chatActions")}
+        >
+          <MoreHorizontal className={IS_PHONE_APP ? "size-4" : undefined} />
+        </Button>
+      </DropdownMenuTrigger>
+      {/* No focus back to the trigger on close: it would blur the rename field right away (= commit). */}
+      <DropdownMenuContent align="end" className="w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <DropdownMenuItem onClick={startEdit}>
+          <Pencil />
+          {t("chat.rename")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void setChatPinned(threadId, live.pinnedAt === null)}>
+          {live.pinnedAt !== null ? <PinOff /> : <Pin />}
+          {t(live.pinnedAt !== null ? "chat.unpin" : "chat.pin")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void setChatArchived(threadId, live.archivedAt === null)}>
+          {live.archivedAt !== null ? <ArchiveRestore /> : <Archive />}
+          {t(live.archivedAt !== null ? "chat.unarchive" : "chat.archive")}
+        </DropdownMenuItem>
+        {workspace === null && (
+          <ThreadMoveSubmenu
+            threadId={threadId}
+            currentProjectId={live.projectId}
+            device={device ?? deviceOfProject(live.projectId)}
+          />
+        )}
+        {IS_PHONE_APP && live.hasContext && (
+          <DropdownMenuItem onSelect={() => setContextOpen(true)}>
+            <Layers />
+            {t("project.ctxTitle")}
+          </DropdownMenuItem>
+        )}
+        {!IS_PHONE_APP && localFolderPath && (
+          <DropdownMenuItem onClick={() => void openFolder(localFolderPath)}>
+            <FolderOpen />
+            {t("common.openFolder")}
+          </DropdownMenuItem>
+        )}
+        {!IS_PHONE_APP && linkedProjectId && (
+          <DropdownMenuItem onClick={() => useUi.getState().openProject(linkedProjectId)}>
+            <FolderKanban />
+            {t("chat.openProject")}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onClick={() => useChatDeletion.getState().request(threadId)}>
+          <Trash2 />
+          {t("chat.deleteChat")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  if (IS_PHONE_APP) {
+    return (
+      <>
+        <header ref={headerRef} data-surface="bar" className={cn(BAR, "mobile-top px-1.5")}>
+          <div className="flex min-h-12 items-center gap-1 py-1.5">
+            {onBack && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onBack}
+                aria-label={t("mobile.back")}
+                className="size-7 shrink-0 text-foreground"
+              >
+                <ChevronLeft className="size-5" aria-hidden />
+              </Button>
+            )}
+
+            <div className="relative mr-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-md border bg-card">
+              <AgentLogo agent={live.agent} size={14} />
+              {statusMeta.active && (
+                <span className="absolute -right-0.5 -top-0.5 flex size-2 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
+                  <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
+                  <span className="relative size-2 rounded-full bg-live ring-2 ring-background" />
+                </span>
+              )}
+              {live.status === "error" && (
+                <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-destructive ring-2 ring-background" aria-hidden />
+              )}
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-col">
+              {editing ? (
+                <Input
+                  ref={inputRef}
+                  type="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={onInputKeyDown}
+                  onBlur={() => void commit()}
+                  aria-label={t("chat.chatName")}
+                  className="h-7 rounded-md bg-transparent px-1.5 text-sm font-semibold dark:bg-transparent"
+                />
+              ) : (
+                <h1 className="truncate text-sm font-semibold leading-tight text-foreground">
+                  {displayTitle || t("common.untitledChat")}
+                </h1>
+              )}
+              <MobileHeaderSubline
+                cwd={workspace ? workspace.cwd : live.cwd}
+                device={device}
+                workspace={workspace}
+                active={statusMeta.active}
+                runStartedAt={live.runStartedAt}
+                backgroundTasks={live.backgroundTasks}
+                isError={live.status === "error"}
+                statusText={describeStatus(live.status, live.detail)}
+              />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              {subagentCount > 0 && onViewTabChange && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-pressed={viewTab === "agents"}
+                  aria-label={viewTab === "agents" ? t("chat.tabConversation") : `${t("chat.tabAgents")} (${subagentCount})`}
+                  onClick={() => onViewTabChange(viewTab === "agents" ? "chat" : "agents")}
+                  className={cn(
+                    "relative size-8",
+                    viewTab === "agents" ? "bg-accent text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  <Network className="size-4" aria-hidden />
+                  {runningSubagents > 0 ? (
+                    <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-live" aria-hidden />
+                  ) : (
+                    <span className="absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-muted px-0.5 font-mono text-[9px] leading-none tabular-nums text-foreground">
+                      {subagentCount}
+                    </span>
+                  )}
+                </Button>
+              )}
+              <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} compact />
+              <ExtensionsIndicator
+                threadId={threadId}
+                agent={live.agent}
+                projectId={linkedProjectId}
+                device={device}
+                compact
+              />
+              {actionsMenu}
+            </div>
+          </div>
+        </header>
+
+        {live.hasContext && (
+          <ThreadContextSheet threadId={threadId} open={contextOpen} onOpenChange={setContextOpen} />
+        )}
+      </>
+    );
+  }
 
   return (
     <header ref={headerRef} data-surface="bar" className={BAR}>
@@ -316,52 +506,7 @@ export const ThreadHeader = memo(function ThreadHeader({
               {t("chat.stop")}
             </Button>
           )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t("chat.chatActions")}>
-                <MoreHorizontal />
-              </Button>
-            </DropdownMenuTrigger>
-            {/* No focus back to the trigger on close: it would blur the rename field right away (= commit). */}
-            <DropdownMenuContent align="end" className="w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
-              <DropdownMenuItem onClick={startEdit}>
-                <Pencil />
-                {t("chat.rename")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void setChatPinned(threadId, live.pinnedAt === null)}>
-                {live.pinnedAt !== null ? <PinOff /> : <Pin />}
-                {t(live.pinnedAt !== null ? "chat.unpin" : "chat.pin")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void setChatArchived(threadId, live.archivedAt === null)}>
-                {live.archivedAt !== null ? <ArchiveRestore /> : <Archive />}
-                {t(live.archivedAt !== null ? "chat.unarchive" : "chat.archive")}
-              </DropdownMenuItem>
-              {workspace === null && (
-                <ThreadMoveSubmenu
-                  threadId={threadId}
-                  currentProjectId={live.projectId}
-                  device={device ?? deviceOfProject(live.projectId)}
-                />
-              )}
-              {localFolderPath && (
-                <DropdownMenuItem onClick={() => void openFolder(localFolderPath)}>
-                  <FolderOpen />
-                  {t("common.openFolder")}
-                </DropdownMenuItem>
-              )}
-              {linkedProjectId && (
-                <DropdownMenuItem onClick={() => useUi.getState().openProject(linkedProjectId)}>
-                  <FolderKanban />
-                  {t("chat.openProject")}
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onClick={() => useChatDeletion.getState().request(threadId)}>
-                <Trash2 />
-                {t("chat.deleteChat")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {actionsMenu}
         </div>
       </div>
     </header>
@@ -510,6 +655,73 @@ const HeaderMeta = memo(function HeaderMeta({
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
+      )}
+    </div>
+  );
+});
+
+/** Single-line subtitle for the unified phone header: device · folder (+ live timer / error when relevant). */
+const MobileHeaderSubline = memo(function MobileHeaderSubline({
+  cwd,
+  device,
+  workspace,
+  active,
+  runStartedAt,
+  backgroundTasks,
+  isError,
+  statusText,
+}: {
+  cwd: string | null;
+  device: string | null;
+  workspace: WorkspaceTarget | null;
+  active: boolean;
+  runStartedAt: number | null;
+  backgroundTasks: number;
+  isError: boolean;
+  statusText: string;
+}) {
+  const ownNodeId = useDevices((s) => s.status?.nodeId ?? null);
+  const aiHostName = useDevices((s) =>
+    device ? (s.devices?.hosts.find((h) => h.nodeId === device)?.name ?? null) : null,
+  );
+  const aiLabel = device ? (aiHostName ?? t("shell.unknownDevice")) : null;
+  const workspaceLabel = workspace
+    ? workspace.deviceId === ownNodeId
+      ? t("chat.thisPc")
+      : workspace.deviceName || t("shell.unknownDevice")
+    : null;
+  const deviceText = workspace
+    ? `${aiLabel ?? t("chat.thisPc")} → ${workspaceLabel ?? t("shell.unknownDevice")}`
+    : aiLabel;
+  const folder = cwd ? folderName(cwd) : null;
+
+  return (
+    <div className="flex min-w-0 items-center gap-1 text-[11px] leading-tight text-muted-foreground">
+      {deviceText && <span className="max-w-28 shrink-0 truncate">{deviceText}</span>}
+      {folder && (
+        <span className="inline-flex min-w-0 items-center gap-0.5">
+          {deviceText && <span aria-hidden>·</span>}
+          <FolderOpen className="size-2.5 shrink-0" aria-hidden />
+          <span className="truncate font-mono">{folder}</span>
+        </span>
+      )}
+      {active && runStartedAt !== null && (
+        <span className="inline-flex shrink-0 items-center gap-1 text-live">
+          {(deviceText || folder) && <span aria-hidden>·</span>}
+          <LiveTimer startedAt={runStartedAt} className="font-sans text-live" />
+        </span>
+      )}
+      {!active && backgroundTasks > 0 && (
+        <span className="inline-flex shrink-0 items-center gap-1 text-live">
+          {(deviceText || folder) && <span aria-hidden>·</span>}
+          <span>{backgroundTasks}</span>
+        </span>
+      )}
+      {isError && (
+        <span className="inline-flex shrink-0 items-center gap-1 text-destructive">
+          {(deviceText || folder) && <span aria-hidden>·</span>}
+          <span className="truncate">{statusText}</span>
+        </span>
       )}
     </div>
   );
