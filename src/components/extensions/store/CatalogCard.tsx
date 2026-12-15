@@ -51,8 +51,12 @@ export const CatalogCard = memo(function CatalogCard({ plugin, onOpen, onInstall
               {plugin.version}
             </Badge>
           )}
-          <Badge variant="outline" className="max-w-36 truncate font-mono text-[10px] text-muted-foreground">
-            @{plugin.marketplace}
+          <Badge
+            variant="outline"
+            title={`@${plugin.marketplace}`}
+            className="max-w-52 min-w-0 justify-start font-mono text-[10px] text-muted-foreground"
+          >
+            <span className="truncate">@{plugin.marketplace}</span>
           </Badge>
         </div>
 

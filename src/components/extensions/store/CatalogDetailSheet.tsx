@@ -86,8 +86,12 @@ export function CatalogDetailSheet({ plugin, onOpenChange, onInstall }: CatalogD
                     {plugin.version}
                   </Badge>
                 )}
-                <Badge variant="outline" className="max-w-full truncate font-mono text-[10px] text-muted-foreground">
-                  @{plugin.marketplace}
+                <Badge
+                  variant="outline"
+                  title={`@${plugin.marketplace}`}
+                  className="max-w-full min-w-0 justify-start font-mono text-[10px] text-muted-foreground"
+                >
+                  <span className="truncate">@{plugin.marketplace}</span>
                 </Badge>
                 {plugin.author && (
                   <span className="text-xs text-muted-foreground">
