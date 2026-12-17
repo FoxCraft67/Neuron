@@ -55,7 +55,8 @@ function InputGroupAddon({
       data-align={align}
       className={cn(inputGroupAddonVariants({ align }), className)}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button")) {
+        const target = e.target as Node | null
+        if (!target || !e.currentTarget.contains(target) || (target instanceof Element && target.closest("button"))) {
           return
         }
         e.currentTarget.parentElement?.querySelector<HTMLElement>("input, textarea")?.focus()

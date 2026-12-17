@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock, Eye, Layers, Pencil } from "lucide-react";
+import { Clock, Eye, Layers, Pencil, X } from "lucide-react";
 import type { ContextBundle } from "@/bindings/ContextBundle";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,9 +10,18 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { ipc } from "@/lib/ipc";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useUi } from "@/stores/ui";
 import { ContextBundleView } from "./ContextBundleView";
 import { SourceList } from "./SourceList";
@@ -80,43 +89,81 @@ export function DraftContextPreview({ projectId }: DraftContextPreviewProps) {
       )}
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="xs">
-              <Eye aria-hidden />
-              <span>{t("project.ctxView")}</span>
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-[460px] max-w-[calc(100vw-2rem)] gap-0 p-0">
-            <PopoverHeader className="border-b p-3">
-              <PopoverTitle>{t("project.ctxPreviewTitle")}</PopoverTitle>
-              <PopoverDescription className="flex items-center gap-1.5 text-xs">
-                <Clock className="size-3 shrink-0" aria-hidden />
-                <span>{t("project.ctxPreviewFrozen")}</span>
-              </PopoverDescription>
-            </PopoverHeader>
-
-            <div className="min-w-0 p-3">
-              <ContextBundleView bundle={bundle} size="xs" className="max-h-80" />
-            </div>
-
-            <div className="flex justify-end border-t p-2">
-              <Button variant="ghost" size="sm" onClick={handleEdit}>
-                <Pencil aria-hidden />
-                <span>{t("project.ctxEdit")}</span>
+        {IS_PHONE_APP ? (
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger asChild>
+              <Button variant="ghost" size="xs">
+                <Eye aria-hidden />
+                <span>{t("project.ctxView")}</span>
               </Button>
-            </div>
-          </PopoverContent>
-        </Popover>
+            </SheetTrigger>
+            <SheetContent
+              side="bottom"
+              showCloseButton={false}
+              onOpenAutoFocus={(e) => e.preventDefault()}
+              className="mobile-bottom flex max-h-[82vh] flex-col gap-0 rounded-t-2xl p-0 text-left"
+            >
+              <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30" aria-hidden />
+              <div className="flex items-start justify-between gap-2 border-b px-4 pt-2.5 pb-3">
+                <div className="min-w-0 flex-1">
+                  <SheetTitle className="text-sm font-semibold">{t("project.ctxPreviewTitle")}</SheetTitle>
+                  <SheetDescription className="mt-0.5 flex items-center gap-1.5 text-xs">
+                    <Clock className="size-3 shrink-0" aria-hidden />
+                    <span>{t("project.ctxPreviewFrozen")}</span>
+                  </SheetDescription>
+                </div>
+                <SheetClose asChild>
+                  <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.close")}>
+                    <X className="size-4" />
+                  </Button>
+                </SheetClose>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                <ContextBundleView bundle={bundle} size="xs" />
+              </div>
+            </SheetContent>
+          </Sheet>
+        ) : (
+          <>
+            <Popover open={open} onOpenChange={setOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="ghost" size="xs">
+                  <Eye aria-hidden />
+                  <span>{t("project.ctxView")}</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-[460px] max-w-[calc(100vw-2rem)] gap-0 p-0">
+                <PopoverHeader className="border-b p-3">
+                  <PopoverTitle>{t("project.ctxPreviewTitle")}</PopoverTitle>
+                  <PopoverDescription className="flex items-center gap-1.5 text-xs">
+                    <Clock className="size-3 shrink-0" aria-hidden />
+                    <span>{t("project.ctxPreviewFrozen")}</span>
+                  </PopoverDescription>
+                </PopoverHeader>
 
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={() => useUi.getState().openProject(projectId, "context")}
-        >
-          <Pencil aria-hidden />
-          <span>{t("common.edit")}</span>
-        </Button>
+                <div className="min-w-0 p-3">
+                  <ContextBundleView bundle={bundle} size="xs" className="max-h-80" />
+                </div>
+
+                <div className="flex justify-end border-t p-2">
+                  <Button variant="ghost" size="sm" onClick={handleEdit}>
+                    <Pencil aria-hidden />
+                    <span>{t("project.ctxEdit")}</span>
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => useUi.getState().openProject(projectId, "context")}
+            >
+              <Pencil aria-hidden />
+              <span>{t("common.edit")}</span>
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );

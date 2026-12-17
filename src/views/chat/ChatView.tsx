@@ -28,7 +28,7 @@ const EMPTY_ITEMS: ChatItem[] = [];
 /** Window within which a second Escape press confirms stopping the running agent. */
 const STOP_CONFIRM_MS = 600;
 
-export function ChatView({ threadId }: { threadId: string }) {
+export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () => void }) {
   const thread = useChat((s) => s.threads[threadId]);
   const active = useLive((s) => {
     const t = s.threads[threadId];
@@ -152,6 +152,7 @@ export function ChatView({ threadId }: { threadId: string }) {
         onViewTabChange={setViewTab}
         subagentCount={subagentCount}
         runningSubagents={runningSubagents}
+        onBack={onBack}
       />
 
       {viewTab === "agents" && subagentCount > 0 ? (

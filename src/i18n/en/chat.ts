@@ -95,6 +95,7 @@ const chat: Translation<typeof fr> = {
   usageResetIn: "Resets in {time}",
   usageUpdated: "Updated {time}",
   // ContextMeter
+  contextWindowTitle: "Context window",
   contextMeter: "Context {percent} · {used} / {window}",
   contextMeterUnknown: "Context {used}",
   contextMeterAria: "Context window: {label}",
@@ -248,6 +249,7 @@ const chat: Translation<typeof fr> = {
   modeSwitchTitle: "{hint} (Shift+Tab)",
   // ModelPicker
   model: "Model",
+  modelAndReasoning: "Model and reasoning",
   agentDefault: "{agent} · default",
   searchModel: "Search models…",
   loadingModels: "Loading models…",

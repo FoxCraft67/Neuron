@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ChevronDown, ShieldCheck } from "lucide-react";
 import { cn } from "cn";
+import type { AgentKind } from "@/bindings/AgentKind";
+import type { ModelInfo } from "@/bindings/ModelInfo";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -13,8 +15,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { effectiveEffort, pickModelChoice } from "@/lib/modelEffort";
 import { type ChatSettings, PERMISSION_MODES, permissionLabel } from "@/lib/models";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useDeviceProviders } from "@/stores/models";
 import { EffortPicker } from "./EffortPicker";
+import { MobileModelEffortSheet } from "./MobileModelEffortSheet";
 import { ModeSwitch, TOGGLE_PLAN_EVENT } from "./ModeSwitch";
 import { ModelPicker } from "./ModelPicker";
 import { t } from "@/i18n";
@@ -81,34 +85,51 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
     return () => window.removeEventListener(TOGGLE_PLAN_EVENT, handler);
   }, []);
 
+  const handleModelChange = (agent: AgentKind, next: ModelInfo | null) => {
+    // Keep the effort only if the new model explicitly supports it.
+    const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
+    const { model, effort } = pickModelChoice(next, currentEffort);
+    onChange({ ...value, agent, model, effort });
+  };
+
   return (
     <>
-      <ModelPicker
-        agent={value.agent}
-        model={value.model}
-        device={device}
-        lockAgent={lockAgent}
-        disabled={disabled}
-        onChange={(agent, next) => {
-          // Keep the effort only if the new model explicitly supports it.
-          const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
-          const { model, effort } = pickModelChoice(next, currentEffort);
-          onChange({ ...value, agent, model, effort });
-        }}
-      />
+      {IS_PHONE_APP ? (
+        <MobileModelEffortSheet
+          agent={value.agent}
+          model={value.model}
+          effort={value.effort}
+          device={device}
+          lockAgent={lockAgent}
+          disabled={disabled}
+          onChangeModel={handleModelChange}
+          onChangeEffort={(effort, model) => onChange({ ...value, effort, model })}
+        />
+      ) : (
+        <ModelPicker
+          agent={value.agent}
+          model={value.model}
+          device={device}
+          lockAgent={lockAgent}
+          disabled={disabled}
+          onChange={handleModelChange}
+        />
+      )}
 
       {/* Generic CLIs: no reasoning level nor permission prompts. */}
       {value.agent !== "generic" && (
         <>
-          <EffortPicker
-            agent={value.agent}
-            model={value.model}
-            effort={value.effort}
-            device={device}
-            className={TRIGGER}
-            disabled={disabled}
-            onChange={(effort, model) => onChange({ ...value, effort, model })}
-          />
+          {!IS_PHONE_APP && (
+            <EffortPicker
+              agent={value.agent}
+              model={value.model}
+              effort={value.effort}
+              device={device}
+              className={TRIGGER}
+              disabled={disabled}
+              onChange={(effort, model) => onChange({ ...value, effort, model })}
+            />
+          )}
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -129,7 +150,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
                 <ChevronDown className="size-3.5 opacity-60" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-72">
+            <DropdownMenuContent align="start" className="w-72 max-w-[calc(100vw-2rem)]">
               <DropdownMenuLabel className="text-xs text-muted-foreground">{t("chat.permissions")}</DropdownMenuLabel>
               <DropdownMenuRadioGroup
                 value={shownMode}

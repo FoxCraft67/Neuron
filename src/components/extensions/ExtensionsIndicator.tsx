@@ -17,6 +17,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { AGENTS } from "@/lib/agents";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { extensionsCacheKey, useExtensions } from "@/stores/extensions";
 import { useUi } from "@/stores/ui";
 import { pluginSkillKey, scopeLabel } from "./extensionMeta";
@@ -27,9 +28,11 @@ interface ExtensionsIndicatorProps {
   agent: AgentKind;
   projectId: string | null;
   device: string | null;
+  /** Icon-only trigger for narrow phone headers. */
+  compact?: boolean;
 }
 
-export function ExtensionsIndicator({ threadId, agent, projectId, device }: ExtensionsIndicatorProps) {
+export function ExtensionsIndicator({ threadId, agent, projectId, device, compact }: ExtensionsIndicatorProps) {
   const [open, setOpen] = useState(false);
   const [previewSkill, setPreviewSkill] = useState<SkillEntry | null>(null);
 
@@ -82,29 +85,51 @@ export function ExtensionsIndicator({ threadId, agent, projectId, device }: Exte
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={t("extensions.indicatorAria", {
-                  plugins: activePlugins.length,
-                  mcp: activeMcps.length,
-                  skills: customSkills.length,
-                })}
-                className="animate-in fade-in-0 duration-150"
-              >
-                <Blocks aria-hidden />
-                <span className="hidden md:inline">{t("extensions.indicatorButton")}</span>
-                <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+        {compact ? (
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("extensions.indicatorAria", {
+                plugins: activePlugins.length,
+                mcp: activeMcps.length,
+                skills: customSkills.length,
+              })}
+              className="relative size-8 text-muted-foreground animate-in fade-in-0 duration-150"
+            >
+              <Blocks className="size-4" aria-hidden />
+              {totalCount > 0 && (
+                <span className="absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-muted px-0.5 font-mono text-[9px] leading-none tabular-nums text-foreground">
                   {totalCount}
                 </span>
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{t("extensions.indicatorTooltip")}</TooltipContent>
-        </Tooltip>
+              )}
+            </Button>
+          </PopoverTrigger>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t("extensions.indicatorAria", {
+                    plugins: activePlugins.length,
+                    mcp: activeMcps.length,
+                    skills: customSkills.length,
+                  })}
+                  className="animate-in fade-in-0 duration-150"
+                >
+                  <Blocks aria-hidden />
+                  <span className="hidden md:inline">{t("extensions.indicatorButton")}</span>
+                  <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                    {totalCount}
+                  </span>
+                </Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{t("extensions.indicatorTooltip")}</TooltipContent>
+          </Tooltip>
+        )}
 
         <PopoverContent align="end" className="w-[380px] max-w-[calc(100vw-2rem)] gap-0 p-0">
           <PopoverHeader className="border-b p-3">
@@ -215,18 +240,20 @@ export function ExtensionsIndicator({ threadId, agent, projectId, device }: Exte
             </section>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-1.5 border-t p-2">
-            {projectId && (
-              <Button variant="ghost" size="xs" onClick={handleOpenProject}>
-                <FolderKanban className="size-3.5" aria-hidden />
-                <span>{t("extensions.indicatorOpenProject")}</span>
+          {!IS_PHONE_APP && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5 border-t p-2">
+              {projectId && (
+                <Button variant="ghost" size="xs" onClick={handleOpenProject}>
+                  <FolderKanban className="size-3.5" aria-hidden />
+                  <span>{t("extensions.indicatorOpenProject")}</span>
+                </Button>
+              )}
+              <Button variant="ghost" size="xs" onClick={handleOpenSettings}>
+                <ExternalLink className="size-3.5" aria-hidden />
+                <span>{t("extensions.indicatorOpenSettings")}</span>
               </Button>
-            )}
-            <Button variant="ghost" size="xs" onClick={handleOpenSettings}>
-              <ExternalLink className="size-3.5" aria-hidden />
-              <span>{t("extensions.indicatorOpenSettings")}</span>
-            </Button>
-          </div>
+            </div>
+          )}
         </PopoverContent>
       </Popover>
 
