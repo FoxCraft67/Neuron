@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Clock, X } from "lucide-react";
 import type { ContextBundle } from "@/bindings/ContextBundle";
 import { Button } from "@/components/ui/button";
@@ -31,17 +31,20 @@ type LoadState =
  */
 export function ThreadContextSheet({ threadId, open, onOpenChange }: ThreadContextSheetProps) {
   const [state, setState] = useState<LoadState | null>(null);
+  const loadedThreadRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    if (state?.threadId === threadId && state.status === "ok") return;
+    if (!open || loadedThreadRef.current === threadId) return;
     let cancelled = false;
     setState({ threadId, status: "loading" });
 
     ipc
       .threadContext(threadId)
       .then((bundle) => {
-        if (!cancelled) setState({ threadId, status: "ok", bundle });
+        if (!cancelled) {
+          loadedThreadRef.current = threadId;
+          setState({ threadId, status: "ok", bundle });
+        }
       })
       .catch(() => {
         if (!cancelled) setState({ threadId, status: "error" });
@@ -50,7 +53,7 @@ export function ThreadContextSheet({ threadId, open, onOpenChange }: ThreadConte
     return () => {
       cancelled = true;
     };
-  }, [open, threadId, state?.threadId, state?.status]);
+  }, [open, threadId]);
 
   const current = state?.threadId === threadId ? state : null;
   const bundle = current?.status === "ok" ? current.bundle : null;

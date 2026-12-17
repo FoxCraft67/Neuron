@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ChevronDown, ShieldCheck } from "lucide-react";
 import { cn } from "cn";
+import type { AgentKind } from "@/bindings/AgentKind";
+import type { ModelInfo } from "@/bindings/ModelInfo";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -83,6 +85,13 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
     return () => window.removeEventListener(TOGGLE_PLAN_EVENT, handler);
   }, []);
 
+  const handleModelChange = (agent: AgentKind, next: ModelInfo | null) => {
+    // Keep the effort only if the new model explicitly supports it.
+    const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
+    const { model, effort } = pickModelChoice(next, currentEffort);
+    onChange({ ...value, agent, model, effort });
+  };
+
   return (
     <>
       {IS_PHONE_APP ? (
@@ -93,11 +102,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
           device={device}
           lockAgent={lockAgent}
           disabled={disabled}
-          onChangeModel={(agent, next) => {
-            const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
-            const { model, effort } = pickModelChoice(next, currentEffort);
-            onChange({ ...value, agent, model, effort });
-          }}
+          onChangeModel={handleModelChange}
           onChangeEffort={(effort, model) => onChange({ ...value, effort, model })}
         />
       ) : (
@@ -107,12 +112,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
           device={device}
           lockAgent={lockAgent}
           disabled={disabled}
-          onChange={(agent, next) => {
-            // Keep the effort only if the new model explicitly supports it.
-            const currentEffort = effectiveEffort(providers, value.agent, value.model, value.effort);
-            const { model, effort } = pickModelChoice(next, currentEffort);
-            onChange({ ...value, agent, model, effort });
-          }}
+          onChange={handleModelChange}
         />
       )}
 

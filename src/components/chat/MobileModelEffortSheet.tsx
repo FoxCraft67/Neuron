@@ -141,8 +141,7 @@ export const MobileModelEffortSheet = memo(function MobileModelEffortSheet({
           ) : (
             <div className="flex flex-col gap-3">
               {visibleProviders.map((p) => {
-                const locked = Boolean(lockAgent) && p.agent !== agent;
-                const rowDisabled = locked || !p.available;
+                const rowDisabled = !p.available;
                 return (
                   <section key={p.agent} className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">

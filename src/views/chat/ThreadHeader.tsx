@@ -712,13 +712,18 @@ const MobileHeaderSubline = memo(function MobileHeaderSubline({
         </span>
       )}
       {!active && backgroundTasks > 0 && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-live">
+        <span
+          className="inline-flex shrink-0 items-center gap-1 text-live"
+          title={t("chat.backgroundTaskCount", { n: backgroundTasks })}
+          aria-label={t("chat.backgroundTaskCount", { n: backgroundTasks })}
+        >
           {(deviceText || folder) && <span aria-hidden>·</span>}
-          <span>{backgroundTasks}</span>
+          <span className="size-1.5 shrink-0 rounded-full bg-live" aria-hidden />
+          <span aria-hidden>{backgroundTasks}</span>
         </span>
       )}
       {isError && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-destructive">
+        <span className="inline-flex min-w-0 shrink items-center gap-1 text-destructive">
           {(deviceText || folder) && <span aria-hidden>·</span>}
           <span className="truncate">{statusText}</span>
         </span>

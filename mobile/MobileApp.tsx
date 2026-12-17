@@ -204,6 +204,8 @@ const TABS: { id: Tab; icon: typeof MessagesSquare; label: () => string }[] = [
   { id: "settings", icon: Settings, label: () => t("mobile.tabSettings") },
 ];
 
+const goBack = () => window.history.back();
+
 /** Phone app: chats of the paired computers, their pairing, and this phone's settings. */
 export function MobileApp() {
   const [tab, setTab] = useState<Tab>("home");
@@ -235,7 +237,6 @@ export function MobileApp() {
     return <main className="flex h-full items-center justify-center p-8 text-muted-foreground">{t("shell.notInTauri")}</main>;
   }
 
-  const goBack = () => window.history.back();
   const above = inChat || picking;
   const heading =
     view.kind === "draft"

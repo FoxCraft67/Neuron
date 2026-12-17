@@ -691,6 +691,22 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const leadingControls = (
+    <>
+      <InputGroupButton
+        variant="ghost"
+        size="icon-sm"
+        className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+        aria-label={t("chat.attachFiles")}
+        title={t("chat.attachFilesHint")}
+        onClick={() => void pickFiles()}
+      >
+        <Paperclip />
+      </InputGroupButton>
+      {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
+    </>
+  );
+
   return (
     // Opaque from the input card down: the chat never shows through it. Only a short fade above it.
     <div
@@ -789,94 +805,45 @@ export const Composer = memo(function Composer({
               }
               className="min-h-0 max-h-[60vh] flex-none overflow-y-auto px-3.5 pt-3 text-sm leading-6 field-sizing-fixed"
             />
-            {IS_PHONE_APP ? (
-              <InputGroupAddon align="block-end" className="flex-wrap items-center gap-x-1 gap-y-1.5">
+            <InputGroupAddon
+              align="block-end"
+              className={IS_PHONE_APP ? "flex-wrap items-center gap-x-1 gap-y-1.5" : undefined}
+            >
+              {IS_PHONE_APP ? (
+                leadingControls
+              ) : (
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{leadingControls}</div>
+              )}
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                {threadId && <ComposerContextMeter threadId={threadId} />}
+                {!IS_PHONE_APP && threadId && <ComposerContextIndicator threadId={threadId} />}
+                {active && threadId && (
+                  <InputGroupButton
+                    variant="outline"
+                    size="icon-sm"
+                    className={cn(
+                      "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
+                      stopConfirm && "border-destructive/60 text-destructive",
+                    )}
+                    aria-label={t("chat.stopAgent")}
+                    title={t("chat.stop")}
+                    onClick={() => threadId && void useChat.getState().stop(threadId)}
+                  >
+                    <Square className="size-3.5 fill-current" />
+                  </InputGroupButton>
+                )}
                 <InputGroupButton
-                  variant="ghost"
+                  variant="default"
                   size="icon-sm"
-                  className="size-7 rounded-full text-muted-foreground hover:text-foreground"
-                  aria-label={t("chat.attachFiles")}
-                  title={t("chat.attachFilesHint")}
-                  onClick={() => void pickFiles()}
+                  className="size-7 rounded-full active:scale-95"
+                  aria-label={t("chat.send")}
+                  disabled={!canSend}
+                  onClick={() => void sendCurrent()}
                 >
-                  <Paperclip />
+                  <ArrowUp />
                 </InputGroupButton>
-                {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
-                <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                  {threadId && <ComposerContextMeter threadId={threadId} />}
-                  {active && threadId && (
-                    <InputGroupButton
-                      variant="outline"
-                      size="icon-sm"
-                      className={cn(
-                        "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
-                        stopConfirm && "border-destructive/60 text-destructive",
-                      )}
-                      aria-label={t("chat.stopAgent")}
-                      title={t("chat.stop")}
-                      onClick={() => threadId && void useChat.getState().stop(threadId)}
-                    >
-                      <Square className="size-3.5 fill-current" />
-                    </InputGroupButton>
-                  )}
-                  <InputGroupButton
-                    variant="default"
-                    size="icon-sm"
-                    className="size-7 rounded-full active:scale-95"
-                    aria-label={t("chat.send")}
-                    disabled={!canSend}
-                    onClick={() => void sendCurrent()}
-                  >
-                    <ArrowUp />
-                  </InputGroupButton>
-                </div>
-              </InputGroupAddon>
-            ) : (
-              <InputGroupAddon align="block-end">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                  <InputGroupButton
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7 rounded-full text-muted-foreground hover:text-foreground"
-                    aria-label={t("chat.attachFiles")}
-                    title={t("chat.attachFilesHint")}
-                    onClick={() => void pickFiles()}
-                  >
-                    <Paperclip />
-                  </InputGroupButton>
-                  {toolbar ?? (threadId ? <ThreadSettingsBar threadId={threadId} /> : null)}
-                </div>
-                <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                  {threadId && <ComposerContextMeter threadId={threadId} />}
-                  {threadId && <ComposerContextIndicator threadId={threadId} />}
-                  {active && threadId && (
-                    <InputGroupButton
-                      variant="outline"
-                      size="icon-sm"
-                      className={cn(
-                        "size-7 rounded-full animate-in fade-in-0 zoom-in-75 duration-150",
-                        stopConfirm && "border-destructive/60 text-destructive",
-                      )}
-                      aria-label={t("chat.stopAgent")}
-                      title={t("chat.stop")}
-                      onClick={() => threadId && void useChat.getState().stop(threadId)}
-                    >
-                      <Square className="size-3.5 fill-current" />
-                    </InputGroupButton>
-                  )}
-                  <InputGroupButton
-                    variant="default"
-                    size="icon-sm"
-                    className="size-7 rounded-full active:scale-95"
-                    aria-label={t("chat.send")}
-                    disabled={!canSend}
-                    onClick={() => void sendCurrent()}
-                  >
-                    <ArrowUp />
-                  </InputGroupButton>
-                </div>
-              </InputGroupAddon>
-            )}
+              </div>
+            </InputGroupAddon>
           </InputGroup>
           {dragging && (
             <div
