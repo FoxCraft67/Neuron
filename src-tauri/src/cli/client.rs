@@ -1,6 +1,6 @@
 //! Commands that talk to the running instance over the control channel.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -272,7 +272,7 @@ async fn pair(dir: &Path, level: Option<AccessLevel>) -> AppResult<i32> {
         )));
     }
     let before: RemoteDevices = control::call(dir, "remote_devices", Value::Null).await?;
-    let known: HashSet<String> = before.clients.into_iter().map(|c| c.node_id).collect();
+    let known: HashMap<String, Option<i64>> = before.clients.into_iter().map(|c| (c.node_id, c.last_seen)).collect();
     let code: crate::remote::pairing::PairingCode =
         control::call(dir, "remote_start_pairing", json!({ "level": level })).await?;
     let minutes = crate::remote::pairing::CODE_TTL_MS / 60_000;
@@ -317,13 +317,16 @@ async fn pair(dir: &Path, level: Option<AccessLevel>) -> AppResult<i32> {
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
         let devices: RemoteDevices = control::call(dir, "remote_devices", Value::Null).await?;
-        if let Some(new) = devices.clients.iter().find(|c| !known.contains(&c.node_id)) {
+        if let Some(paired) = devices.clients.iter().find(|c| {
+            known.get(&c.node_id).is_none_or(|&prev| c.last_seen.is_some_and(|seen| prev.is_none_or(|p| seen > p)))
+        }) {
             println!(
                 "{}",
                 crate::tr!(
-                    "✓ {} appairé : il peut piloter cet appareil.",
-                    "✓ {} paired: it can control this device.",
-                    new.name
+                    "✓ {} appairé (niveau : {}) : il peut piloter cet appareil.",
+                    "✓ {} paired (level: {}): it can control this device.",
+                    paired.name,
+                    paired.level.as_str()
                 )
             );
             return Ok(0);

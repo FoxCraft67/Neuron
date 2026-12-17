@@ -6,9 +6,10 @@
 import { create } from "zustand";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
+import { deviceOfThread } from "@/lib/deviceRouting";
 import { ipc } from "@/lib/ipc";
 import { keepIfSame } from "@/lib/sameValue";
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useUi } from "@/stores/ui";
@@ -99,13 +100,15 @@ interface LiveState {
   dismissFinishedFromDock: (ids: string[]) => void;
   /** A deleted chat leaves the dock and every live view. */
   remove: (id: string) => void;
+  /** Forget every cached thread belonging to a forgotten remote device. */
+  removeByDevice: (device: string) => void;
 }
 
 function fromSummary(s: ThreadSummary, previous?: LiveThread): LiveThread {
-  const active = STATUS[s.status].active;
+  const active = statusMeta(s.status).active;
   // Live-only fields survive a refresh only while the thread stays in the same active/inactive phase;
   // otherwise (e.g. a finished thread restarted, or data re-seeded) they are derived from the summary again.
-  const samePhase = previous !== undefined && STATUS[previous.status].active === active;
+  const samePhase = previous !== undefined && statusMeta(previous.status).active === active;
   return {
     ...s,
     planAutoApprove: s.planAutoApprove ?? false,
@@ -120,6 +123,8 @@ function fromSummary(s: ThreadSummary, previous?: LiveThread): LiveThread {
 
 /** Events buffered per unhydrated thread while its `getThread` call is in flight. */
 const pendingEvents = new Map<string, AgentEventEnvelope[]>();
+/** Monotonic removal counters so an in-flight `getThread` started before `remove(id)` never re-inserts a ghost thread. */
+const removeSeqs = new Map<string, number>();
 const MAX_QUEUED_EVENTS = 64;
 
 export const useLive = create<LiveState>((set, get) => ({
@@ -140,17 +145,15 @@ export const useLive = create<LiveState>((set, get) => ({
         if (didSummaryAdvance(prev, s)) {
           advancedIds.push(s.id);
         }
-        // Never let an older DB snapshot overwrite fresher live state (status, tokens, timers)…
+        // Never let an older DB snapshot overwrite fresher live state (status, tokens, timers,
+        // and event-driven fields like `title`, `permissionMode`, `planAutoApprove`)…
         const next =
           prev && prev.lastEventAt > s.updatedAt
-            ? // …but static fields (edited outside the event stream) always follow the database.
+            ? // …only static fields edited outside the event stream follow the older DB snapshot.
               {
                 ...prev,
-                title: s.title,
                 model: s.model,
                 effort: s.effort,
-                permissionMode: s.permissionMode,
-                planAutoApprove: s.planAutoApprove ?? false,
                 cwd: s.cwd,
                 projectId: s.projectId,
                 projectName: s.projectName,
@@ -174,8 +177,8 @@ export const useLive = create<LiveState>((set, get) => ({
         const dismissedAt = state.dockDismissed[s.id];
         if (
           dismissedAt !== undefined &&
-          STATUS[s.status].active &&
-          (!prev || !STATUS[prev.status].active) &&
+          statusMeta(s.status).active &&
+          (!prev || !statusMeta(prev.status).active) &&
           s.updatedAt > dismissedAt
         ) {
           dockDismissed ??= { ...state.dockDismissed };
@@ -211,11 +214,13 @@ export const useLive = create<LiveState>((set, get) => ({
         queue.push(envelope);
       }
       if (isFirst) {
+        const startedRemoveSeq = removeSeqs.get(threadId) ?? 0;
         ipc
           .getThread(threadId)
           .then((summary) => {
             const queued = pendingEvents.get(threadId) ?? [];
             pendingEvents.delete(threadId);
+            if ((removeSeqs.get(threadId) ?? 0) !== startedRemoveSeq) return;
             get().hydrate([summary], useUi.getState().focusedThreadId);
             let latestQueuedAttention: Attention | null = null;
             for (const item of queued) {
@@ -227,7 +232,12 @@ export const useLive = create<LiveState>((set, get) => ({
               } else if (ev.kind === "ThreadError" && ev.fatal) latestQueuedAttention = "error";
               else if (ev.kind === "UserMessage") latestQueuedAttention = null;
 
-              if (item.ts > summary.updatedAt) {
+              const liveOnly =
+                ev.kind === "BackgroundTasksChanged" ||
+                ev.kind === "ContextUsage" ||
+                ev.kind === "PermissionRequest" ||
+                ev.kind === "PermissionResolved";
+              if (liveOnly || item.ts > summary.updatedAt) {
                 get().applyEvent(item, useUi.getState().focusedThreadId);
               }
             }
@@ -269,8 +279,8 @@ export const useLive = create<LiveState>((set, get) => ({
 
       switch (event.kind) {
         case "ThreadStatusChanged": {
-          const wasActive = STATUS[t.status].active;
-          const isActive = STATUS[event.status].active;
+          const wasActive = statusMeta(t.status).active;
+          const isActive = statusMeta(event.status).active;
           next = {
             ...next,
             status: event.status,
@@ -374,7 +384,7 @@ export const useLive = create<LiveState>((set, get) => ({
       let changed = false;
       for (const id of ids) {
         const thread = state.threads[id];
-        if (thread && STATUS[thread.status].active) continue;
+        if (thread && statusMeta(thread.status).active) continue;
         dockDismissed[id] = now;
         changed = true;
         if (id in state.attention) {
@@ -387,7 +397,9 @@ export const useLive = create<LiveState>((set, get) => ({
       return attention ? { dockDismissed, attention } : { dockDismissed };
     }),
 
-  remove: (id) =>
+  remove: (id) => {
+    pendingEvents.delete(id);
+    removeSeqs.set(id, (removeSeqs.get(id) ?? 0) + 1);
     set((state) => {
       if (!(id in state.threads) && !(id in state.attention) && !(id in state.dockDismissed)) return state;
       const threads = { ...state.threads };
@@ -400,19 +412,46 @@ export const useLive = create<LiveState>((set, get) => ({
         writeDismissed(dockDismissed);
       }
       return { threads, attention, dockDismissed };
-    }),
+    });
+  },
+
+  removeByDevice: (device) => {
+    const ids = Object.keys(get().threads).filter((id) => deviceOfThread(id) === device);
+    for (const id of ids) {
+      pendingEvents.delete(id);
+      removeSeqs.set(id, (removeSeqs.get(id) ?? 0) + 1);
+    }
+    if (ids.length === 0) return;
+    const drop = new Set(ids);
+    set((state) => {
+      const threads = { ...state.threads };
+      const attention = { ...state.attention };
+      const dockDismissed = { ...state.dockDismissed };
+      let dismissedChanged = false;
+      for (const id of drop) {
+        delete threads[id];
+        delete attention[id];
+        if (id in dockDismissed) {
+          delete dockDismissed[id];
+          dismissedChanged = true;
+        }
+      }
+      if (dismissedChanged) writeDismissed(dockDismissed);
+      return { threads, attention, dockDismissed };
+    });
+  },
 }));
 
 /** Ids shown in the dock: active threads first (newest run first), then recently finished. */
 export function selectDockIds(state: LiveState, now: number): string[] {
   const all = Object.values(state.threads).filter((t) => !(t.id in state.dockDismissed));
   const active = all
-    .filter((t) => STATUS[t.status].active)
+    .filter((t) => statusMeta(t.status).active)
     .sort((a, b) => b.runStartedAt - a.runStartedAt);
   const recent = all
     .filter(
       (t) =>
-        !STATUS[t.status].active &&
+        !statusMeta(t.status).active &&
         t.status !== "idle" &&
         (t.id in state.attention || t.backgroundTasks > 0 || now - (t.endedAt ?? t.updatedAt) < DOCK_LINGER_MS),
     )

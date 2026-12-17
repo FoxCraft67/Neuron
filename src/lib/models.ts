@@ -126,8 +126,11 @@ export function formatModelShort(raw: string): string {
   // `gemini-2.5-flash-lite`, `gemini-3-pro-high`
   const gemini = /^gemini-(.+)$/i.exec(cleaned);
   if (gemini) {
-    const parts = gemini[1]!.split("-").map((p) => (/^\d/.test(p) ? p : p[0]!.toUpperCase() + p.slice(1)));
-    return `Gemini ${parts.join(" ")}`;
+    const parts = gemini[1]!
+      .split("-")
+      .filter(Boolean)
+      .map((p) => (/^\d/.test(p) ? p : p[0]!.toUpperCase() + p.slice(1)));
+    return parts.length > 0 ? `Gemini ${parts.join(" ")}` : "Gemini";
   }
 
   // `gpt-5.3-codex`, `gpt-4.1-mini`

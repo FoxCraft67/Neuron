@@ -36,3 +36,14 @@ export function setConnectedHosts(ids: readonly string[]): void {
 export function connectedHosts(): readonly string[] {
   return hosts;
 }
+
+/** Remove every routing entry for a forgotten remote device (called from `useDevices.forget`). */
+export function forgetDeviceRouting(nodeId: string): void {
+  for (const [tid, dev] of threadDevice) {
+    if (dev === nodeId) threadDevice.delete(tid);
+  }
+  for (const [pid, dev] of projectDevice) {
+    if (dev === nodeId) projectDevice.delete(pid);
+  }
+  hosts = hosts.filter((h) => h !== nodeId);
+}

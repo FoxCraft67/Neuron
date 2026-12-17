@@ -13,12 +13,12 @@ import {
 } from "@/components/ui/card";
 import { ipc, ipcErrorMessage, isTauri } from "@/lib/ipc";
 import { useModels } from "@/stores/models";
-import { useSettings } from "@/stores/settings";
 import { toast } from "@/stores/toast";
 import { CardEmpty } from "@/views/project/CardEmpty";
 import { GenericCliDeleteDialog } from "./GenericCliDeleteDialog";
 import { GenericCliEditor } from "./GenericCliEditor";
 import { GenericCliRow, type ProfileTestState } from "./GenericCliRow";
+import { useSettingsPatch } from "./useSettingsPatch";
 import { t } from "@/i18n";
 
 type EditorMode = { kind: "new" } | { kind: "edit"; id: string } | null;
@@ -29,6 +29,7 @@ interface GenericClisSectionProps {
 
 export function GenericClisSection({ settings }: GenericClisSectionProps) {
   const profiles = settings.genericClis;
+  const patch = useSettingsPatch();
   const [editorMode, setEditorMode] = useState<EditorMode>(null);
   const [tests, setTests] = useState<Record<string, ProfileTestState>>({});
   const [deleteTarget, setDeleteTarget] = useState<GenericCliProfile | null>(null);
@@ -67,22 +68,19 @@ export function GenericClisSection({ settings }: GenericClisSectionProps) {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
     try {
-      const base = useSettings.getState().settings ?? settings;
-      const nextClis = base.genericClis.filter((item) => item.id !== deleteTarget.id);
-      await useSettings.getState().save({ ...base, genericClis: nextClis });
+      const targetId = deleteTarget.id;
+      const ok = await patch((base) => ({
+        ...base,
+        genericClis: base.genericClis.filter((item) => item.id !== targetId),
+      }));
+      if (!ok) return;
       toast({ tone: "ok", title: t("settings.cliDeleted") });
       void useModels.getState().load(true);
-      handleDismissTest(deleteTarget.id);
-      if (editorMode?.kind === "edit" && editorMode.id === deleteTarget.id) {
+      handleDismissTest(targetId);
+      if (editorMode?.kind === "edit" && editorMode.id === targetId) {
         setEditorMode(null);
       }
       setDeleteTarget(null);
-    } catch (err: unknown) {
-      toast({
-        tone: "danger",
-        title: t("settings.cliDeleteFailed"),
-        description: ipcErrorMessage(err),
-      });
     } finally {
       setDeleting(false);
     }

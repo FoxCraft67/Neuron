@@ -40,9 +40,12 @@ export function useCliUpdates(): void {
           10_000,
         );
         if (useSettings.getState().settings?.notifications.enabled !== false && !document.hasFocus()) {
-          void notify.ensurePermission().then((ok) => {
-            if (ok) notify.send(title, body, CLI_UPDATE_NOTIFICATION_TARGET);
-          });
+          void notify
+            .ensurePermission()
+            .then((ok) => {
+              if (ok) notify.send(title, body, CLI_UPDATE_NOTIFICATION_TARGET);
+            })
+            .catch(() => undefined);
         }
       })
       .then(keep)

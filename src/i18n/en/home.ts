@@ -115,6 +115,7 @@ const home: Translation<typeof fr> = {
   tooltipNoActivity: "No activity",
   // quotaFormat
   window5h: "5h window",
+  windowWeekly: "Weekly limit",
   windowCumulative: "Cumulative",
   credits: "Credits",
   unitTokens: "Tokens",

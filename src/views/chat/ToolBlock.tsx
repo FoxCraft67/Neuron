@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { LiveTimer } from "@/components/ui/LiveTimer";
 import { ToolBody } from "./ToolBody";
-import { TOOL_STATUS, toolIcon } from "./toolMeta";
+import { toolIcon, toolStatusMeta } from "./toolMeta";
 import { t } from "@/i18n";
 
 type ToolItem = Extract<ChatItem, { kind: "tool" }>;
@@ -29,7 +29,7 @@ export const ToolBlock = memo(function ToolBlock({
     prevExpandSeq.current = expandSeq;
   }, [expandSeq]);
   const open = manual ?? (defaultOpen || item.status === "error");
-  const statusMeta = TOOL_STATUS[item.status];
+  const statusMeta = toolStatusMeta(item.status);
   const isLive = item.status === "running" || item.status === "background";
   const Icon = toolIcon(item.name);
 

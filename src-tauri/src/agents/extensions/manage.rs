@@ -573,12 +573,14 @@ pub(crate) fn toggle_claude_project_mcp(
     }
 
     let serialized = serde_json::to_vec_pretty(&root)?;
-    let tmp = path.with_extension("json.neuron-tmp");
+    static CLAUDE_JSON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CLAUDE_JSON_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp_name = format!(".claude.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
+    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
     std::fs::write(&tmp, &serialized)?;
     if let Err(err) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
-        // Fallback on Windows when rename over existing file fails.
-        std::fs::write(&path, &serialized).map_err(|_| AppError::Io(err))?;
+        return Err(AppError::Io(err));
     }
     Ok(())
 }
@@ -938,7 +940,12 @@ pub fn delete_skill(file_path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> Ap
         // Unlink ONLY the symlink or Windows junction — NEVER recurse into external target files.
         #[cfg(windows)]
         {
-            if safe_target.is_dir() {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+            let is_dir_link = std::fs::symlink_metadata(&safe_target)
+                .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                .unwrap_or(false);
+            if is_dir_link {
                 std::fs::remove_dir(&safe_target)?;
             } else {
                 std::fs::remove_file(&safe_target)?;

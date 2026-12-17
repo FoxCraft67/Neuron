@@ -193,6 +193,13 @@ pub async fn refresh(db: Db, events: Arc<dyn EventSink>) {
     if now_ms() - LAST_REFRESH.load(Ordering::Relaxed) < MIN_REFRESH_MS || REFRESHING.swap(true, Ordering::AcqRel) {
         return;
     }
+    struct ResetRefreshing;
+    impl Drop for ResetRefreshing {
+        fn drop(&mut self) {
+            REFRESHING.store(false, Ordering::Release);
+        }
+    }
+    let _guard = ResetRefreshing;
     let cwd = std::env::temp_dir();
     match run(&cwd).await {
         Ok(windows) if !windows.is_empty() => store(&db, events.as_ref(), windows).await,
@@ -205,7 +212,6 @@ pub async fn refresh(db: Db, events: Arc<dyn EventSink>) {
             tracing::debug!(%err, "claude quota unavailable");
         }
     }
-    REFRESHING.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

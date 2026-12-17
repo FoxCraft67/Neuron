@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useNow } from "@/hooks/useNow";
 import { type MessageKey, t } from "@/i18n";
 import { normalize } from "@/lib/fuzzy";
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useDevices } from "@/stores/devices";
 import { useLive } from "@/stores/live";
 import { useNav } from "@/stores/nav";
@@ -55,7 +55,7 @@ export function ChatsScreen({ onNewChat }: { onNewChat: () => void }) {
       if (chat.archivedAt !== null) continue;
       const status = live[chat.id]?.status ?? chat.status;
       if (filter === "attention" && attention[chat.id] === undefined) continue;
-      if (filter === "running" && !STATUS[status].active) continue;
+      if (filter === "running" && !statusMeta(status).active) continue;
       if (q && !normalize(`${chat.title} ${chat.projectName ?? ""}`).includes(q)) continue;
       const group = groupOf(chat, today);
       const ids = out.get(group) ?? [];

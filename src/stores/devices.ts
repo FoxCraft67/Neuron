@@ -11,10 +11,15 @@ import type { RemoteDevices } from "@/bindings/RemoteDevices";
 import type { RemoteStatus } from "@/bindings/RemoteStatus";
 import type { WorkspaceGrant } from "@/bindings/WorkspaceGrant";
 import type { WorkspaceScope } from "@/bindings/WorkspaceScope";
-import { setConnectedHosts } from "@/lib/deviceRouting";
-import { isTauri, remote } from "@/lib/ipc";
+import { deviceOfThread, forgetDeviceRouting, setConnectedHosts } from "@/lib/deviceRouting";
+import { clearRemoteDeviceCache, isTauri, remote } from "@/lib/ipc";
 import { keepIfSame, sameValue } from "@/lib/sameValue";
+import { useActivity } from "@/stores/activity";
+import { useAgentGraph } from "@/stores/agentGraph";
+import { useChat } from "@/stores/chat";
 import { useDashboard } from "@/stores/dashboard";
+import { useLive } from "@/stores/live";
+import { useModels } from "@/stores/models";
 import { useNav } from "@/stores/nav";
 
 interface DevicesState {
@@ -178,6 +183,17 @@ export const useDevices = create<DevicesState>((set, get) => ({
 
   forget: async (nodeId) => {
     await remote.forget(nodeId);
+    // Purge cached timelines, live dock rows, models, and routing entries belonging to the forgotten host.
+    const liveIds = Object.keys(useLive.getState().threads).filter((id) => deviceOfThread(id) === nodeId);
+    const chatIds = Object.keys(useChat.getState().threads).filter((id) => deviceOfThread(id) === nodeId);
+    const graphIds = Object.keys(useAgentGraph.getState().threads).filter((id) => deviceOfThread(id) === nodeId);
+    useLive.getState().removeByDevice(nodeId);
+    useActivity.getState().clearDevice(nodeId);
+    for (const id of new Set([...liveIds, ...chatIds])) useChat.getState().forget(id);
+    for (const id of new Set([...liveIds, ...graphIds])) useAgentGraph.getState().forget(id);
+    useModels.getState().forgetDevice(nodeId);
+    clearRemoteDeviceCache(nodeId);
+    forgetDeviceRouting(nodeId);
     await get().load();
   },
 }));

@@ -1,4 +1,4 @@
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useEffect } from "react";
 import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { NotificationSettings } from "@/bindings/NotificationSettings";
@@ -6,6 +6,7 @@ import type { TurnOutcome } from "@/bindings/TurnOutcome";
 import { type MessageKey, t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { CLI_UPDATE_NOTIFICATION_TARGET, events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useActivity } from "@/stores/activity";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
@@ -69,13 +70,19 @@ function notificationText(threadId: string, why: Attention, detail: string | nul
 /** Last status notified per chat: one notification per transition. */
 const notified = new Map<string, Attention>();
 
+/** Drop per-thread bridge caches when a thread is deleted or forgotten. */
+export function clearThreadBridgeState(threadId: string): void {
+  summaries.delete(threadId);
+  notified.delete(threadId);
+}
+
 function wantsAlert(why: Attention, prefs: NotificationSettings): boolean {
   return why === "done" ? prefs.onFinished : why === "approval" ? prefs.onPermission : prefs.onError;
 }
 
-/** Whether an in-app toast should be raised for `threadId` (local chats always; remote chats only if enabled). */
+/** Whether an in-app toast should be raised for `threadId` (local chats and phone app always; desktop remote chats per prefs). */
 function shouldToast(threadId: string, why: Attention): boolean {
-  if (deviceOfThread(threadId) === null) return true;
+  if (IS_PHONE_APP || deviceOfThread(threadId) === null) return true;
   const prefs = useSettings.getState().settings?.notifications;
   return Boolean(prefs?.enabled && prefs.remoteDevices && wantsAlert(why, prefs));
 }
@@ -100,9 +107,12 @@ function maybeNotify(threadId: string, why: Attention | null, detail: string | n
   }
   notified.set(threadId, why);
   const { title, body } = notificationText(threadId, why, detail);
-  void notify.ensurePermission().then((ok) => {
-    if (ok) notify.send(title, body, threadId);
-  });
+  void notify
+    .ensurePermission()
+    .then((ok) => {
+      if (ok) notify.send(title, body, threadId);
+    })
+    .catch(() => undefined);
 }
 
 /**
@@ -112,7 +122,7 @@ function maybeNotify(threadId: string, why: Attention | null, detail: string | n
 export function useAgentEventBridge(): void {
   useEffect(() => {
     let disposed = false;
-    void useSettings.getState().load().catch(() => undefined);
+    if (!IS_PHONE_APP) void useSettings.getState().load().catch(() => undefined);
     let unlisten: (() => void) | null = null;
     let unlistenQuotas: (() => void) | null = null;
     let unlistenClicks: (() => void) | null = null;
@@ -221,9 +231,9 @@ export function useAgentEventBridge(): void {
         const phaseChanged =
           statusBefore === undefined ||
           statusAfter === undefined ||
-          STATUS[statusBefore].active !== STATUS[statusAfter].active;
+          statusMeta(statusBefore).active !== statusMeta(statusAfter).active;
         if (kind === "TokenUsageUpdate" || kind === "ThreadError" || (kind === "ThreadStatusChanged" && phaseChanged)) {
-          useDashboard.getState().scheduleRefresh();
+          if (!IS_PHONE_APP) useDashboard.getState().scheduleRefresh();
           useNav.getState().scheduleRefresh();
         }
       })

@@ -95,6 +95,20 @@ pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>
                 crate::tr!("Sous-agent : {d}", "Sub-agent: {d}")
             }),
         ),
+        "invoke_subagent" => (
+            ThreadStatus::Running,
+            str_field(input, &["Role", "TypeName", "Prompt"]).map(|d| {
+                let d = truncate(d, 48);
+                crate::tr!("Sous-agent : {d}", "Sub-agent: {d}")
+            }),
+        ),
+        "browser_subagent" => (
+            ThreadStatus::Running,
+            str_field(input, &["TaskName", "Task"]).map(|d| {
+                let d = truncate(d, 48);
+                crate::tr!("Navigateur : {d}", "Browser: {d}")
+            }),
+        ),
         "taskcreate" | "taskupdate" | "tasklist" | "taskget" | "update_steps" | "todo_list" => {
             (ThreadStatus::Thinking, None)
         }
@@ -309,6 +323,14 @@ mod tests {
         assert_eq!(
             tool_activity("mcp__neuron__neuron_chats_send", &json!({"action": "wait", "id": "a1b2c3d4-9999"})),
             (ThreadStatus::Running, Some("attente du chat a1b2c3d4".into()))
+        );
+        assert_eq!(
+            tool_activity("invoke_subagent", &json!({"Role": "Rust Backend Auditor", "TypeName": "research"})),
+            (ThreadStatus::Running, Some("Sous-agent : Rust Backend Auditor".into()))
+        );
+        assert_eq!(
+            tool_activity("browser_subagent", &json!({"TaskName": "Verify UI layout"})),
+            (ThreadStatus::Running, Some("Navigateur : Verify UI layout".into()))
         );
     }
 }

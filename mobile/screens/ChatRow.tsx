@@ -4,7 +4,7 @@ import { LiveTimer } from "@/components/ui/LiveTimer";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { formatRelative } from "@/lib/format";
 import { deviceOfThread } from "@/lib/deviceRouting";
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useDevices } from "@/stores/devices";
 import { useLive } from "@/stores/live";
 import { useUi } from "@/stores/ui";
@@ -17,7 +17,7 @@ export function ChatRow({ id, now, showDevice }: { id: string; now: number; show
   const hostName = useDevices((s) => (device ? s.devices?.hosts.find((h) => h.nodeId === device)?.name : undefined));
   if (!thread) return null;
 
-  const meta = STATUS[thread.status];
+  const meta = statusMeta(thread.status);
   const where = [thread.projectName, showDevice ? hostName : undefined].filter(Boolean).join(" · ");
 
   return (

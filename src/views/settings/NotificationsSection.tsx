@@ -58,7 +58,7 @@ export function NotificationsSection({ settings }: NotificationsSectionProps) {
     }));
     if (!ok || !tauri) return;
 
-    const granted = await notify.ensurePermission();
+    const granted = await notify.ensurePermission().catch(() => false);
     setPermissionBlocked(!granted);
   };
 
@@ -76,7 +76,7 @@ export function NotificationsSection({ settings }: NotificationsSectionProps) {
     if (!tauri || testing) return;
     setTesting(true);
     try {
-      const granted = await notify.ensurePermission();
+      const granted = await notify.ensurePermission().catch(() => false);
       if (!granted) {
         setPermissionBlocked(true);
         setTestSent(false);

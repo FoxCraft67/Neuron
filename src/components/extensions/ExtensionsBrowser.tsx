@@ -104,6 +104,9 @@ export function ExtensionsBrowser({ mode, projectId = null, device = null, initi
   const showStore = mode === "global" && !device;
   const [agentFilter, setAgentFilter] = useState<AgentKind | "all">("all");
   const [tab, setTab] = useState<ExtensionsTab>(initialTab === "store" && !showStore ? "plugins" : initialTab);
+  useEffect(() => {
+    setTab(initialTab === "store" && !showStore ? "plugins" : initialTab);
+  }, [initialTab, showStore]);
   const activeTab: ExtensionsTab = tab === "store" && !showStore ? "plugins" : tab;
   const [search, setSearch] = useState("");
   const [builtinOpen, setBuiltinOpen] = useState(false);

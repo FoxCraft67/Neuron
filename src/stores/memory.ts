@@ -7,7 +7,7 @@ import type { AgyMcpStatus } from "@/bindings/AgyMcpStatus";
 import type { Memory } from "@/bindings/Memory";
 import type { MemoryCategory } from "@/bindings/MemoryCategory";
 import type { MemoryInfo } from "@/bindings/MemoryInfo";
-import { events, ipc, isTauri } from "@/lib/ipc";
+import { events, ipc, ipcErrorMessage, isTauri } from "@/lib/ipc";
 
 interface MemoryState {
   items: Memory[];
@@ -25,6 +25,7 @@ interface MemoryState {
 }
 
 let subscribed = false;
+let loadSeq = 0;
 
 export const useMemory = create<MemoryState>((set, get) => ({
   items: [],
@@ -37,13 +38,18 @@ export const useMemory = create<MemoryState>((set, get) => ({
     if (!isTauri()) return;
     if (!subscribed) {
       subscribed = true;
-      void events.onMemoryChanged(() => void get().load());
+      void events.onMemoryChanged(() => void get().load()).catch(() => {
+        subscribed = false;
+      });
     }
+    const seq = ++loadSeq;
     try {
       const [items, info] = await Promise.all([ipc.listMemories(), get().info ?? ipc.memoryInfo()]);
+      if (seq !== loadSeq) return;
       set({ items, info, loaded: true, error: null });
     } catch (err) {
-      set({ loaded: true, error: err instanceof Error ? err.message : String(err) });
+      if (seq !== loadSeq) return;
+      set({ loaded: true, error: ipcErrorMessage(err) });
     }
   },
   refreshAgy: async () => {

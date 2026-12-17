@@ -562,6 +562,64 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
     let file = server.paths.file_path.clone();
     let source = format!("agent:{}", server.agent);
     let outcome: AppResult<String> = db.blocking(move |c| {
+        if matches!(op, "save" | "update" | "delete") {
+            return super::with_write_tx(c, |tx| {
+                // Edits made in memory.md since the last sync are seen before mutating.
+                super::import_if_changed_in_tx(tx, &file, now_ms())?;
+                match op {
+                    "save" => {
+                        let category = parse_category_arg(&args)?.unwrap_or(MemoryCategory::Other);
+                        let content = args.get("content").and_then(Value::as_str).unwrap_or_default();
+                        // `content` is no longer required by the schema (one tool for every action).
+                        if content.trim().is_empty() {
+                            return Err(AppError::Invalid(crate::tr!("content manquant", "missing content")));
+                        }
+                        let duplicate = memories::list(tx)?
+                            .into_iter()
+                            .any(|m| m.content.trim().eq_ignore_ascii_case(content.trim()));
+                        if duplicate {
+                            return Ok(crate::tr!(
+                                "Déjà en mémoire, rien à ajouter.",
+                                "Already in memory, nothing to add."
+                            ));
+                        }
+                        let saved = memories::insert(tx, category, content, &source, now_ms())?;
+                        export(tx, &file)?;
+                        Ok(crate::tr!(
+                            "Enregistré [{}] dans « {} » : {}",
+                            "Saved [{}] in “{}”: {}",
+                            short(&saved.id),
+                            saved.category.label(),
+                            saved.content
+                        ))
+                    }
+                    "update" => {
+                        let id = resolve_id(tx, args.get("id").and_then(Value::as_str).unwrap_or_default())?;
+                        let current = memories::get(tx, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))?;
+                        let category = parse_category_arg(&args)?.unwrap_or(current.category);
+                        let content =
+                            args.get("content").and_then(Value::as_str).unwrap_or(&current.content).to_string();
+                        let saved = memories::update(tx, &id, category, &content, now_ms())?;
+                        export(tx, &file)?;
+                        Ok(crate::tr!(
+                            "Modifié [{}] dans « {} » : {}",
+                            "Updated [{}] in “{}”: {}",
+                            short(&saved.id),
+                            saved.category.label(),
+                            saved.content
+                        ))
+                    }
+                    "delete" => {
+                        let id = resolve_id(tx, args.get("id").and_then(Value::as_str).unwrap_or_default())?;
+                        let current = memories::get(tx, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))?;
+                        memories::delete(tx, &id)?;
+                        export(tx, &file)?;
+                        Ok(crate::tr!("Supprimé : {}", "Deleted: {}", current.content))
+                    }
+                    _ => unreachable!(),
+                }
+            });
+        }
         // Edits made in memory.md since the last sync are seen by the agent.
         import_if_changed(c, &file, now_ms())?;
         match op {
@@ -599,50 +657,6 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))
-            }
-            "save" => {
-                let category = parse_category_arg(&args)?.unwrap_or(MemoryCategory::Other);
-                let content = args.get("content").and_then(Value::as_str).unwrap_or_default();
-                // `content` is no longer required by the schema (one tool for every action).
-                if content.trim().is_empty() {
-                    return Err(AppError::Invalid(crate::tr!("content manquant", "missing content")));
-                }
-                let duplicate =
-                    memories::list(c)?.into_iter().any(|m| m.content.trim().eq_ignore_ascii_case(content.trim()));
-                if duplicate {
-                    return Ok(crate::tr!("Déjà en mémoire, rien à ajouter.", "Already in memory, nothing to add."));
-                }
-                let saved = memories::insert(c, category, content, &source, now_ms())?;
-                export(c, &file)?;
-                Ok(crate::tr!(
-                    "Enregistré [{}] dans « {} » : {}",
-                    "Saved [{}] in “{}”: {}",
-                    short(&saved.id),
-                    saved.category.label(),
-                    saved.content
-                ))
-            }
-            "update" => {
-                let id = resolve_id(c, args.get("id").and_then(Value::as_str).unwrap_or_default())?;
-                let current = memories::get(c, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))?;
-                let category = parse_category_arg(&args)?.unwrap_or(current.category);
-                let content = args.get("content").and_then(Value::as_str).unwrap_or(&current.content).to_string();
-                let saved = memories::update(c, &id, category, &content, now_ms())?;
-                export(c, &file)?;
-                Ok(crate::tr!(
-                    "Modifié [{}] dans « {} » : {}",
-                    "Updated [{}] in “{}”: {}",
-                    short(&saved.id),
-                    saved.category.label(),
-                    saved.content
-                ))
-            }
-            "delete" => {
-                let id = resolve_id(c, args.get("id").and_then(Value::as_str).unwrap_or_default())?;
-                let current = memories::get(c, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))?;
-                memories::delete(c, &id)?;
-                export(c, &file)?;
-                Ok(crate::tr!("Supprimé : {}", "Deleted: {}", current.content))
             }
             other => Err(AppError::Invalid(crate::tr!("outil inconnu : {other}", "unknown tool: {other}"))),
         }

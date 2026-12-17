@@ -63,9 +63,12 @@ export function useUpdates(): void {
           onClick: () => useUi.getState().openSettings("updates"),
         });
         if (useSettings.getState().settings?.notifications.enabled === false) return;
-        void notify.ensurePermission().then((ok) => {
-          if (ok) notify.send(title, body, UPDATE_NOTIFICATION_TARGET);
-        });
+        void notify
+          .ensurePermission()
+          .then((ok) => {
+            if (ok) notify.send(title, body, UPDATE_NOTIFICATION_TARGET);
+          })
+          .catch(() => undefined);
       })
       .then(keep)
       .catch(() => undefined);

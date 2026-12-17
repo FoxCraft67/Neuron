@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/Kbd";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useChat } from "@/stores/chat";
 import { ToolBody } from "./ToolBody";
 import { t } from "@/i18n";
@@ -18,12 +19,12 @@ export const PermissionCard = memo(function PermissionCard({
   item: PermissionItem;
   threadId: string;
 }) {
-  const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const allowRef = useRef<HTMLButtonElement>(null);
   const isPending = item.state === "pending";
 
   useEffect(() => {
-    if (!isPending) return;
+    if (!isPending || IS_PHONE_APP) return;
     // Never steal focus from a field the user is typing in: their next Enter would silently
     // approve the tool instead of sending their message.
     const focused = document.activeElement;
@@ -34,15 +35,25 @@ export const PermissionCard = memo(function PermissionCard({
   }, [isPending]);
 
   const respond = (allow: boolean) => {
-    if (!isPending || submitted) return;
-    setSubmitted(true);
-    void useChat.getState().respondPermission(threadId, item.id, allow);
-    // The answered card's buttons unmount: hand focus back to the composer.
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+    if (!isPending || submitting) return;
+    setSubmitting(true);
+    void useChat
+      .getState()
+      .respondPermission(threadId, item.id, allow)
+      .then((done) => {
+        if (done) {
+          // The answered card's buttons unmount: hand focus back to the composer on desktop.
+          if (!IS_PHONE_APP) {
+            requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+          }
+        } else {
+          setSubmitting(false);
+        }
+      });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!isPending || submitted) return;
+    if (!isPending || submitting) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -101,11 +112,11 @@ export const PermissionCard = memo(function PermissionCard({
         <ToolBody name={item.toolName} input={item.input} output={null} />
       </div>
       <div className="col-start-2 mt-3 flex flex-wrap items-center gap-2">
-        <Button ref={allowRef} size="sm" className="active:scale-[0.97]" disabled={submitted} onClick={() => respond(true)}>
+        <Button ref={allowRef} size="sm" className="active:scale-[0.97]" disabled={submitting} onClick={() => respond(true)}>
           <Check />
           {t("chat.allow")}
         </Button>
-        <Button variant="outline" size="sm" className="active:scale-[0.97]" disabled={submitted} onClick={() => respond(false)}>
+        <Button variant="outline" size="sm" className="active:scale-[0.97]" disabled={submitting} onClick={() => respond(false)}>
           <X />
           {t("chat.deny")}
         </Button>

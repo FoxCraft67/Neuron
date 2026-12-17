@@ -38,6 +38,9 @@ interface ExtensionsState {
 }
 
 const inflight = new Map<string, Promise<AgentExtensionsSnapshot | null>>();
+/** Monotonic generation per key (and global invalidation epoch) so stale responses never overwrite newer loads. */
+const keyGen = new Map<string, number>();
+let globalEpoch = 0;
 
 /** Older paired hosts (pre-0.2.27) omit `plugins`; keep every list an array so views never throw. */
 function normalizeSnapshot(raw: Partial<AgentExtensionsSnapshot>): AgentExtensionsSnapshot {
@@ -63,6 +66,10 @@ export const useExtensions = create<ExtensionsState>((set, get) => ({
     const pending = inflight.get(key);
     if (pending && !force) return pending;
 
+    const gen = (keyGen.get(key) ?? 0) + 1;
+    keyGen.set(key, gen);
+    const epoch = globalEpoch;
+
     set((s) => ({
       entries: {
         ...s.entries,
@@ -79,6 +86,7 @@ export const useExtensions = create<ExtensionsState>((set, get) => ({
       .listAgentExtensions(query)
       .then((raw) => {
         const snapshot = normalizeSnapshot(raw);
+        if (epoch !== globalEpoch || keyGen.get(key) !== gen) return snapshot;
         set((s) => ({
           entries: {
             ...s.entries,
@@ -88,6 +96,7 @@ export const useExtensions = create<ExtensionsState>((set, get) => ({
         return snapshot;
       })
       .catch((err: unknown) => {
+        if (epoch !== globalEpoch || keyGen.get(key) !== gen) return null;
         const message = ipcErrorMessage(err);
         set((s) => ({
           entries: {
@@ -113,6 +122,8 @@ export const useExtensions = create<ExtensionsState>((set, get) => ({
   },
 
   invalidateAll: () => {
+    globalEpoch += 1;
+    inflight.clear();
     set((s) => {
       const next: Record<string, ExtensionsEntry> = {};
       for (const [k, v] of Object.entries(s.entries)) {

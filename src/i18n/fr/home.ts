@@ -114,6 +114,7 @@ const home = {
   tooltipNoActivity: "Aucune activité",
   // quotaFormat
   window5h: "Fenêtre 5h",
+  windowWeekly: "Limite hebdomadaire",
   windowCumulative: "Cumul",
   credits: "Crédits",
   unitTokens: "Tokens",

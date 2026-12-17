@@ -15,7 +15,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ipc, ipcErrorMessage, isTauri } from "@/lib/ipc";
 import { useModels } from "@/stores/models";
-import { useSettings } from "@/stores/settings";
 import { toast } from "@/stores/toast";
 import { GenericCliCommandPreview } from "./GenericCliCommandPreview";
 import {
@@ -26,6 +25,7 @@ import {
 import { GenericCliTestResult } from "./GenericCliTestResult";
 import { SettingRow } from "./SettingRow";
 import { SettingSwitch } from "./SettingSwitch";
+import { useSettingsPatch } from "./useSettingsPatch";
 import { t } from "@/i18n";
 
 interface GenericCliEditorProps {
@@ -37,13 +37,13 @@ interface GenericCliEditorProps {
 }
 
 export function GenericCliEditor({
-  settings,
   editingProfile,
   editingIndex,
   onCancel,
   onSaved,
 }: GenericCliEditorProps) {
   const tauri = isTauri();
+  const patch = useSettingsPatch();
   const [name, setName] = useState(editingProfile?.name ?? "");
   const [command, setCommand] = useState(editingProfile?.command ?? "");
   const [argsText, setArgsText] = useState(() => editingProfile?.args.join("\n") ?? "");
@@ -99,7 +99,6 @@ export function GenericCliEditor({
     if (!canSave || saving) return;
     setSaving(true);
     try {
-      const base = useSettings.getState().settings ?? settings;
       const draft: GenericCliProfile = {
         id: editingProfile ? editingProfile.id : "",
         name: trimmedName,
@@ -107,21 +106,17 @@ export function GenericCliEditor({
         args: parsedArgs,
         pty,
       };
-      const nextClis =
-        editingIndex !== null && editingIndex >= 0 && editingIndex < base.genericClis.length
-          ? base.genericClis.map((item, idx) => (idx === editingIndex ? draft : item))
-          : [...base.genericClis, draft];
-
-      await useSettings.getState().save({ ...base, genericClis: nextClis });
+      const ok = await patch((base) => {
+        const nextClis =
+          editingIndex !== null && editingIndex >= 0 && editingIndex < base.genericClis.length
+            ? base.genericClis.map((item, idx) => (idx === editingIndex ? draft : item))
+            : [...base.genericClis, draft];
+        return { ...base, genericClis: nextClis };
+      });
+      if (!ok) return;
       toast({ tone: "ok", title: t("settings.cliSaved") });
       void useModels.getState().load(true);
       onSaved();
-    } catch (err: unknown) {
-      toast({
-        tone: "danger",
-        title: t("settings.cliSaveFailed"),
-        description: ipcErrorMessage(err),
-      });
     } finally {
       setSaving(false);
     }

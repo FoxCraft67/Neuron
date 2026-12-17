@@ -257,12 +257,21 @@ pub async fn refresh(db: Db, events: Arc<dyn EventSink>) {
     if now_ms() - LAST_REFRESH.load(Ordering::Relaxed) < MIN_REFRESH_MS || REFRESHING.swap(true, Ordering::AcqRel) {
         return;
     }
+    struct ResetRefreshing;
+    impl Drop for ResetRefreshing {
+        fn drop(&mut self) {
+            REFRESHING.store(false, Ordering::Release);
+        }
+    }
+    let _guard = ResetRefreshing;
     let cwd = std::env::temp_dir();
     match run("quota", &cwd).await {
         Ok(result) => store(&db, events.as_ref(), windows(&result)).await,
-        Err(err) => tracing::debug!(%err, "agy quota unavailable"),
+        Err(err) => {
+            LAST_REFRESH.store(now_ms(), Ordering::Relaxed);
+            tracing::debug!(%err, "agy quota unavailable");
+        }
     }
-    REFRESHING.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

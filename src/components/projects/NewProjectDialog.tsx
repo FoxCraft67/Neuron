@@ -106,8 +106,12 @@ export function NewProjectDialog() {
   };
 
   const pickLocal = async (current: string | null, apply: (path: string) => void) => {
-    const picked = await ipc.pickDirectory(current ?? undefined);
-    if (picked) apply(picked);
+    try {
+      const picked = await ipc.pickDirectory(current ?? undefined);
+      if (picked) apply(picked);
+    } catch (err) {
+      toast({ tone: "danger", title: t("common.error"), description: ipcErrorMessage(err) });
+    }
   };
 
   const trimmed = name.trim();

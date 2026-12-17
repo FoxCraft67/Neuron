@@ -43,6 +43,9 @@ pub fn run() {
             std::fs::create_dir_all(&attachments_dir)?;
             app.asset_protocol_scope()
                 .allow_directory(&attachments_dir, true)?;
+            // Prune stale cached attachments (> 7 days or > 100 MiB) on startup in the background.
+            let prune_dir = attachments_dir.clone();
+            tauri::async_runtime::spawn_blocking(move || prune_attachments_cache(&prune_dir));
             neuron_lib::remote::spawn_start(&state);
             app.manage(state);
             Ok(())
@@ -53,11 +56,13 @@ pub fn run() {
             commands::remote_set_internet,
             commands::remote_set_device_name,
             commands::remote_nearby,
+            commands::remote_stop_scanning,
             commands::remote_pair,
             commands::remote_pair_invite,
             commands::remote_devices,
             commands::remote_forget,
             commands::remote_call,
+            commands::remote_host_capabilities,
             commands::remote_upload_attachments,
             commands::remote_fetch_attachments,
             commands::import_attachments,
@@ -66,6 +71,8 @@ pub fn run() {
             commands::list_projects,
             commands::running_threads,
             commands::reconnect,
+            commands::open_link,
+            commands::frontend_log,
             commands::check_update,
             commands::install_update,
             commands::can_install_updates,
@@ -73,4 +80,41 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neuron");
+}
+
+fn prune_attachments_cache(dir: &std::path::Path) {
+    use std::time::{Duration, SystemTime};
+    const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+    const MAX_BYTES: u64 = 100 * 1024 * 1024;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut files: Vec<(std::path::PathBuf, SystemTime, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if now.duration_since(modified).unwrap_or_default() > MAX_AGE {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        files.push((path, modified, meta.len()));
+    }
+    let mut total: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
+    if total <= MAX_BYTES {
+        return;
+    }
+    files.sort_by_key(|(_, m, _)| *m);
+    for (path, _, sz) in files {
+        if total <= MAX_BYTES {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(sz);
+        }
+    }
 }

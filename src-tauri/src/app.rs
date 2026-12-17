@@ -224,6 +224,7 @@ pub fn run() {
             commands::remote::remote_start_pairing,
             commands::remote::remote_cancel_pairing,
             commands::remote::remote_nearby,
+            commands::remote::remote_stop_scanning,
             commands::remote::remote_pair,
             commands::remote::remote_pair_invite,
             commands::remote::remote_devices,

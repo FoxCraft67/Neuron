@@ -1,4 +1,4 @@
-import { memo, useCallback } from "react";
+import { memo, useCallback, useRef } from "react";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
 import type { ChatSettings } from "@/lib/models";
@@ -20,9 +20,11 @@ export const ThreadSettingsBar = memo(function ThreadSettingsBar({ threadId }: {
   const planAutoApprove = useLive((s) => s.threads[threadId]?.planAutoApprove ?? false);
   const known = useLive((s) => threadId in s.threads);
   const device = deviceOfThread(threadId);
+  const reqSeqRef = useRef(0);
 
   const onChange = useCallback(
     (next: ChatSettings) => {
+      const seq = ++reqSeqRef.current;
       const wantedPlanBypass = next.permissionMode === "plan" && Boolean(next.planAutoApprove);
       ipc
         .updateThreadSettings(threadId, {
@@ -32,6 +34,7 @@ export const ThreadSettingsBar = memo(function ThreadSettingsBar({ threadId }: {
           planAutoApprove: wantedPlanBypass,
         })
         .then((summary) => {
+          if (seq !== reqSeqRef.current) return;
           useLive.getState().hydrate([summary]);
           if (wantedPlanBypass && summary.planAutoApprove !== true) {
             toast({
@@ -41,9 +44,10 @@ export const ThreadSettingsBar = memo(function ThreadSettingsBar({ threadId }: {
             });
           }
         })
-        .catch((err: unknown) =>
-          toast({ tone: "danger", title: t("chat.settingNotApplied"), description: ipcErrorMessage(err) }),
-        );
+        .catch((err: unknown) => {
+          if (seq !== reqSeqRef.current) return;
+          toast({ tone: "danger", title: t("chat.settingNotApplied"), description: ipcErrorMessage(err) });
+        });
     },
     [threadId],
   );

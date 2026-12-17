@@ -5,6 +5,7 @@ import type { ChatItem } from "@/bindings/ChatItem";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useChat } from "@/stores/chat";
 import { type Question, parseQuestions } from "./questions";
 import { t } from "@/i18n";
@@ -75,10 +76,10 @@ const OptionRow = memo(function OptionRow({
 export const QuestionCard = memo(function QuestionCard({ item, threadId }: { item: PermissionItem; threadId: string }) {
   const questions = useMemo(() => parseQuestions(item.input), [item.input]);
   const [choices, setChoices] = useState<Choice[]>(() => questions.map(() => EMPTY));
-  const [sent, setSent] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // Answered: the tool block above shows the questions with their answers.
-  if (item.state !== "pending" || sent) return null;
+  if (item.state !== "pending") return null;
 
   const update = (i: number, fn: (c: Choice) => Choice) =>
     setChoices((all) => all.map((c, j) => (j === i ? fn(c) : c)));
@@ -97,11 +98,18 @@ export const QuestionCard = memo(function QuestionCard({ item, threadId }: { ite
   const ready = answers.every((a) => a.length > 0);
 
   const respond = (allow: boolean) => {
-    if (sent) return;
-    setSent(true);
+    if (submitting) return;
+    setSubmitting(true);
     const map = allow ? Object.fromEntries(questions.map((q, i) => [q.question, answers[i] ?? ""])) : null;
-    void useChat.getState().respondPermission(threadId, item.id, allow, null, map);
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+    void useChat
+      .getState()
+      .respondPermission(threadId, item.id, allow, null, map)
+      .then((done) => {
+        if (done && !IS_PHONE_APP) {
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+        }
+        setSubmitting(false);
+      });
   };
 
   return (
@@ -163,10 +171,17 @@ export const QuestionCard = memo(function QuestionCard({ item, threadId }: { ite
       })}
 
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={!ready}>
+        <Button type="submit" size="sm" disabled={!ready || submitting}>
           {t("chat.answer")}
         </Button>
-        <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" onClick={() => respond(false)}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={submitting}
+          className="text-muted-foreground"
+          onClick={() => respond(false)}
+        >
           {t("chat.skip")}
         </Button>
       </div>

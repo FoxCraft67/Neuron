@@ -16,6 +16,7 @@ use crate::agents::task_plan::{PlanTaskDraft, TaskPlanOp, parse_status};
 struct ActiveSubagent {
     id: String,
     role: Option<String>,
+    conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +179,47 @@ fn extract_tool_output(update: &Value, is_error: bool) -> String {
     }
 
     if is_error { crate::tr!("L'outil a échoué.", "Tool failed.") } else { String::new() }
+}
+
+fn extract_conversation_id(update: &Value, output: &str) -> Option<String> {
+    let from_val = |v: &Value| {
+        v.get("conversationId")
+            .or_else(|| v.get("conversation_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(raw) = update.get("rawOutput")
+        && let Some(cid) = from_val(raw)
+    {
+        return Some(cid);
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(output.trim())
+        && let Some(cid) = from_val(&parsed)
+    {
+        return Some(cid);
+    }
+    // Fallback: look for `"conversationId": "<id>"` or `conversationId: <id>` inside prose/formatted output.
+    for needle in ["\"conversationId\"", "\"conversation_id\"", "conversationId", "conversation_id"] {
+        if let Some(idx) = output.find(needle) {
+            let after = &output[idx + needle.len()..];
+            if let Some(colon) = after.find(':') {
+                let rest = after[colon + 1..].trim_start();
+                let cid = if let Some(rest) = rest.strip_prefix('"') {
+                    rest.find('"').map(|end| rest[..end].trim())
+                } else {
+                    rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']' | ')' | ';'))
+                        .next()
+                        .map(str::trim)
+                };
+                if let Some(cid) = cid.filter(|s| !s.is_empty()) {
+                    return Some(cid.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn subagent_event(id: String, status: SubagentStatus) -> AdapterEvent {
@@ -344,8 +386,11 @@ impl AcpParser {
                         .or_else(|| type_name.clone());
                     let model = resolve_subagent_model(s_(&input, "Model").as_deref(), self.current_model.as_deref());
                     let prompt = s_(&input, "Prompt");
-                    self.subagents
-                        .push(ActiveSubagent { id: tool_id.to_string(), role: role.or_else(|| label.clone()) });
+                    self.subagents.push(ActiveSubagent {
+                        id: tool_id.to_string(),
+                        role: role.or_else(|| label.clone()),
+                        conversation_id: None,
+                    });
                     self.message_counts.insert(tool_id.to_string(), 1);
                     let mut event = subagent_event(tool_id.to_string(), SubagentStatus::Running);
                     if let AdapterEvent::Subagent {
@@ -366,8 +411,11 @@ impl AcpParser {
                     out.push(event);
                 }
                 "browser_subagent" => {
-                    self.subagents
-                        .push(ActiveSubagent { id: tool_id.to_string(), role: Some("browser_subagent".into()) });
+                    self.subagents.push(ActiveSubagent {
+                        id: tool_id.to_string(),
+                        role: Some("browser_subagent".into()),
+                        conversation_id: None,
+                    });
                     self.message_counts.insert(tool_id.to_string(), 1);
                     let mut event = subagent_event(tool_id.to_string(), SubagentStatus::Running);
                     if let AdapterEvent::Subagent { description, subagent_type, message_count, .. } = &mut event {
@@ -378,11 +426,12 @@ impl AcpParser {
                     out.push(event);
                 }
                 "send_message" => {
-                    // Without conversation_id mapping in ACP, update the sub-agent card unambiguously when
-                    // a single sub-agent is active (or its role matches Recipient).
                     let target = s_(&input, "Recipient").or_else(|| s_(&input, "recipient"));
                     let matched_id = if let Some(t) = target.as_deref() {
-                        self.subagents.iter().find(|sub| sub.role.as_deref() == Some(t)).map(|sub| sub.id.clone())
+                        self.subagents
+                            .iter()
+                            .find(|sub| sub.conversation_id.as_deref() == Some(t) || sub.role.as_deref() == Some(t))
+                            .map(|sub| sub.id.clone())
                     } else {
                         None
                     }
@@ -441,15 +490,39 @@ impl AcpParser {
             } else if name == "manage_subagents" && !is_error {
                 let action = input.get("Action").and_then(Value::as_str);
                 let kill_all = action == Some("kill_all");
-                let kill_count = input.get("ConversationIds").and_then(Value::as_array).map_or(0, Vec::len);
-                if kill_all
-                    || (action == Some("kill") && !self.subagents.is_empty() && kill_count >= self.subagents.len())
-                {
+                let kill_ids: Vec<&str> = input
+                    .get("ConversationIds")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if kill_all {
                     out.extend(self.end_subagents(SubagentStatus::Completed));
+                } else if action == Some("kill") && !kill_ids.is_empty() {
+                    let mut ended = Vec::new();
+                    self.subagents.retain(|sub| {
+                        let matched = sub.conversation_id.as_deref().is_some_and(|cid| kill_ids.contains(&cid));
+                        if matched {
+                            ended.push(sub.id.clone());
+                        }
+                        !matched
+                    });
+                    if ended.is_empty() && !self.subagents.is_empty() && kill_ids.len() >= self.subagents.len() {
+                        out.extend(self.end_subagents(SubagentStatus::Completed));
+                    } else {
+                        out.extend(ended.into_iter().map(|id| subagent_event(id, SubagentStatus::Completed)));
+                    }
                 }
-            } else if name == "invoke_subagent" && is_error {
-                self.subagents.retain(|s| s.id != tool_id);
-                out.push(subagent_event(tool_id.to_string(), SubagentStatus::Failed));
+            } else if name == "invoke_subagent" {
+                if is_error {
+                    self.subagents.retain(|s| s.id != tool_id);
+                    out.push(subagent_event(tool_id.to_string(), SubagentStatus::Failed));
+                } else if let Some(cid) = extract_conversation_id(update, &final_output)
+                    && let Some(sub) = self.subagents.iter_mut().find(|s| s.id == tool_id)
+                {
+                    sub.conversation_id = Some(cid);
+                }
             } else if name == "browser_subagent" {
                 self.subagents.retain(|s| s.id != tool_id);
                 let mut event = subagent_event(
@@ -772,5 +845,85 @@ mod tests {
         let err = json!({"code": -32002, "message": "Resource not found"});
         let msg = format_rpc_error(&err);
         assert!(msg.to_lowercase().contains("not found") && msg.to_lowercase().contains("session"));
+    }
+
+    #[test]
+    fn tracks_invoke_subagent_conversation_id_for_send_message_and_selective_kill() {
+        let mut p = AcpParser::new("test");
+
+        // Spawn two concurrent Antigravity subagents via invoke_subagent.
+        let s1 = p.on_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "name": "invoke_subagent",
+            "status": "in_progress",
+            "rawInput": {"TypeName": "research", "Role": "Backend Auditor", "Prompt": "Audit Rust"}
+        }));
+        assert!(s1.iter().any(|e| matches!(
+            e,
+            AdapterEvent::Subagent { tool_call_id, status: SubagentStatus::Running, agent, .. }
+                if tool_call_id == "call_1" && agent.as_deref() == Some("antigravity")
+        )));
+
+        let s2 = p.on_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_2",
+            "name": "invoke_subagent",
+            "status": "in_progress",
+            "rawInput": {"TypeName": "research", "Role": "Frontend Auditor", "Prompt": "Audit React"}
+        }));
+        assert!(
+            s2.iter().any(|e| matches!(e, AdapterEvent::Subagent { tool_call_id, .. } if tool_call_id == "call_2"))
+        );
+
+        // Immediate ToolCallResult carries conversationId and must NOT finish the async subagent.
+        let r1 = p.on_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "rawOutput": {"conversationId": "conv-aaa"}
+        }));
+        assert!(!r1.iter().any(|e| matches!(e, AdapterEvent::Subagent { .. })));
+
+        let r2 = p.on_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_2",
+            "status": "completed",
+            "rawOutput": "Launched subagent conversationId: conv-bbb"
+        }));
+        assert!(!r2.iter().any(|e| matches!(e, AdapterEvent::Subagent { .. })));
+
+        // send_message routes precisely to conv-bbb -> call_2 and increments message_count.
+        let msg = p.on_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_msg",
+            "name": "send_message",
+            "status": "in_progress",
+            "rawInput": {"Recipient": "conv-bbb", "Message": "Check Zustand stores"}
+        }));
+        assert!(msg.iter().any(|e| matches!(
+            e,
+            AdapterEvent::Subagent { tool_call_id, status: SubagentStatus::Running, message_count: Some(2), .. }
+                if tool_call_id == "call_2"
+        )));
+
+        // Selective kill of conv-aaa closes ONLY call_1, keeping call_2 active.
+        let kill = p.on_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_kill",
+            "name": "manage_subagents",
+            "status": "completed",
+            "rawInput": {"Action": "kill", "ConversationIds": ["conv-aaa"]},
+            "rawOutput": "killed"
+        }));
+        assert!(kill.iter().any(|e| matches!(
+            e,
+            AdapterEvent::Subagent { tool_call_id, status: SubagentStatus::Completed, .. } if tool_call_id == "call_1"
+        )));
+        assert!(
+            !kill.iter().any(|e| matches!(e, AdapterEvent::Subagent { tool_call_id, .. } if tool_call_id == "call_2"))
+        );
+        assert_eq!(p.subagents.len(), 1);
+        assert_eq!(p.subagents[0].id, "call_2");
     }
 }

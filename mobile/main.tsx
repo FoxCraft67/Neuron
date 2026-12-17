@@ -13,6 +13,10 @@ if (!root) throw new Error("#root element missing");
 
 if (isTauri()) {
   window.addEventListener("error", (e) => void ipc.log("error", `Uncaught: ${e.message}\n${e.error?.stack ?? ""}`));
+  window.addEventListener(
+    "unhandledrejection",
+    (e) => void ipc.log("error", `Unhandled rejection: ${e.reason instanceof Error ? e.reason.stack ?? e.reason.message : String(e.reason)}`),
+  );
 }
 document.documentElement.lang = getLang();
 // The phone keeps its look on the device. Lighter glass there (refraction on floating panes only).

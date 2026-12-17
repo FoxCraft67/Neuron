@@ -166,7 +166,7 @@ where
     // stdout → parser → events, then wait for exit
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        loop {
+        'read: loop {
             match lines.next_line().await {
                 Ok(Some(line)) => {
                     for event in parse(&line) {
@@ -175,19 +175,27 @@ where
                             continue;
                         }
                         if ev_tx.send(event).is_err() {
-                            break;
+                            break 'read;
                         }
                     }
                 }
-                Ok(None) => break,
+                Ok(None) => break 'read,
                 Err(err) => {
                     tracing::warn!(thread = %thread_id, %err, "agent stdout read failed");
-                    break;
+                    break 'read;
                 }
             }
         }
-        let code = child.wait().await.ok().and_then(|s| s.code());
-        let stderr_tail = tail_rx.await.unwrap_or_default();
+        let code = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|s| s.code());
+        let stderr_tail = tokio::time::timeout(std::time::Duration::from_secs(1), tail_rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let _ = ev_tx.send(AdapterEvent::Exited { code, stderr_tail });
     });
 

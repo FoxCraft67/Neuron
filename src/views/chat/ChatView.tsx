@@ -7,7 +7,9 @@ import { useScrollRoot } from "@/components/shell/ScrollRoot";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useHotkey } from "@/hooks/useHotkey";
-import { STATUS } from "@/lib/status";
+import { deviceOfThread } from "@/lib/deviceRouting";
+import { IS_PHONE_APP } from "@/lib/platform";
+import { statusMeta } from "@/lib/status";
 import { EMPTY_GRAPH_NODES, useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useLive } from "@/stores/live";
@@ -15,6 +17,7 @@ import { AgentsGraphView } from "./AgentsGraphView";
 import { Composer } from "./Composer";
 import { type ChatViewTab, ThreadHeader } from "./ThreadHeader";
 import { PlanFollowUp } from "./PlanFollowUp";
+import { shouldShowPlanFollowUp } from "./planFollowUpGuard";
 import { Timeline } from "./Timeline";
 import { TimelineSkeleton } from "./TimelineSkeleton";
 import { useStickToBottom } from "./useStickToBottom";
@@ -30,13 +33,12 @@ const STOP_CONFIRM_MS = 600;
 
 export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () => void }) {
   const thread = useChat((s) => s.threads[threadId]);
-  const active = useLive((s) => {
-    const t = s.threads[threadId];
-    return t ? STATUS[t.status].active : false;
-  });
+  const threadStatus = useLive((s) => s.threads[threadId]?.status ?? "idle");
+  const active = statusMeta(threadStatus).active;
   const projectId = useLive((s) => s.threads[threadId]?.projectId ?? null);
   const agent = useLive((s) => s.threads[threadId]?.agent ?? "claude_code");
   const planMode = useLive((s) => s.threads[threadId]?.permissionMode === "plan");
+  const isLocalThread = !IS_PHONE_APP && deviceOfThread(threadId) === null;
   const revealing = useReveal(selectAnyRevealing);
   const subagentCount = useAgentGraph((s) => s.threads[threadId]?.nodes.length ?? 0);
   const runningSubagents = useAgentGraph((s) =>
@@ -46,7 +48,12 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
 
   const scrollRoot = useScrollRoot();
   const contentRef = useRef<HTMLDivElement>(null);
-  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentRef);
+  const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
+  const setContentRef = useCallback((el: HTMLDivElement | null) => {
+    contentRef.current = el;
+    setContentEl(el);
+  }, []);
+  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentEl);
 
   useEffect(() => {
     void useChat.getState().load(threadId);
@@ -161,7 +168,7 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
         </div>
       ) : (
         <div
-          ref={contentRef}
+          ref={setContentRef}
           className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
         >
           {!loaded && (loading || thread === undefined) ? (
@@ -196,8 +203,8 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
             <Timeline items={items} threadId={threadId} agent={agent} active={active} />
           )}
           {loaded && working && <WorkingIndicator threadId={threadId} />}
-          {/* Codex / Antigravity: no plan approval of their own, offer to run the plan once they answered. */}
-          {loaded && planMode && !active && agent !== "claude_code" && agent !== "generic" && items[items.length - 1]?.kind === "turn" && (
+          {/* Codex / Antigravity: no plan approval of their own, offer to run the plan only after a completed Plan turn. */}
+          {shouldShowPlanFollowUp({ loaded, planMode, active, threadStatus, agent, lastItem: last }) && (
             <PlanFollowUp threadId={threadId} />
           )}
           {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
@@ -205,8 +212,10 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
         </div>
       )}
 
-      {/* The last error card already offers the fix. */}
-      {!(last?.kind === "error" && last.issue !== null) && <AgentAccessNotice agent={agent} timelineGutter />}
+      {/* The last error card already offers the fix; never show local CLI access notices for remote/mobile chats. */}
+      {isLocalThread && !(last?.kind === "error" && last.issue !== null) && (
+        <AgentAccessNotice agent={agent} timelineGutter />
+      )}
 
       <Composer
         threadId={threadId}

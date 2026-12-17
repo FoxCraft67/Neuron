@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { IS_LINUX } from "@/lib/platform";
 
 const BOTTOM_THRESHOLD_PX = 120;
@@ -18,7 +18,7 @@ export interface StickToBottom {
  */
 export function useStickToBottom(
   root: HTMLElement | null,
-  contentRef: RefObject<HTMLElement | null>,
+  content: HTMLElement | null,
 ): StickToBottom {
   const [showPill, setShowPill] = useState(false);
   const atBottomRef = useRef(true);
@@ -44,7 +44,6 @@ export function useStickToBottom(
 
     root.addEventListener("scroll", onScroll, { passive: true });
 
-    const content = contentRef.current;
     let observer: ResizeObserver | null = null;
     if (content) {
       let prevHeight = content.getBoundingClientRect().height;
@@ -76,7 +75,7 @@ export function useStickToBottom(
         rafRef.current = null;
       }
     };
-  }, [root, contentRef]);
+  }, [root, content]);
 
   const scrollToBottom = useCallback(
     (smooth = false) => {

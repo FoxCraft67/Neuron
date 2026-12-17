@@ -316,7 +316,10 @@ fn apply_local_data(discoverer: &DropGuard, data: &EndpointData) {
     discoverer.remove_all();
     let mut by_port: HashMap<u16, Vec<IpAddr>> = HashMap::new();
     for addr in data.ip_addrs() {
-        by_port.entry(addr.port()).or_default().push(addr.ip());
+        // mDNS is LAN-only: never advertise global IPv6 addresses that `serve_pairing` rejects as non-local.
+        if crate::remote::node::is_local_ip(addr.ip()) {
+            by_port.entry(addr.port()).or_default().push(addr.ip());
+        }
     }
     for (port, ips) in by_port {
         discoverer.add(port, ips);

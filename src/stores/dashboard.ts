@@ -3,6 +3,7 @@ import type { DashboardSnapshot } from "@/bindings/DashboardSnapshot";
 import type { ProviderUpdate } from "@/bindings/ProviderUpdate";
 import type { UsageRange } from "@/bindings/UsageRange";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { keepIfSame } from "@/lib/sameValue";
 import { useLive } from "@/stores/live";
 
@@ -32,6 +33,7 @@ export const useDashboard = create<DashboardState>((set, get) => ({
   loading: true,
 
   load: async () => {
+    if (IS_PHONE_APP) return;
     const seq = ++requestSeq;
     try {
       const snapshot = await ipc.dashboardSnapshot(get().range);
@@ -72,7 +74,7 @@ export const useDashboard = create<DashboardState>((set, get) => ({
   },
 
   scheduleRefresh: () => {
-    if (refreshTimer) return;
+    if (IS_PHONE_APP || refreshTimer) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       void get().load();

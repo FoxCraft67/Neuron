@@ -3,6 +3,7 @@
  * mounted once in AppShell). The backend stops the chat's agent, then deletes it with its history.
  */
 import { create } from "zustand";
+import { clearThreadBridgeState } from "@/hooks/useAgentEventBridge";
 import { t } from "@/i18n";
 import { ipc, ipcErrorMessage, remote } from "@/lib/ipc";
 import { useActivity } from "@/stores/activity";
@@ -52,6 +53,7 @@ export const useChatDeletion = create<ChatDeletionState>((set, get) => ({
     const ui = useUi.getState();
     if (ui.view.kind === "thread" && ui.view.id === id) ui.navigate({ kind: "home" });
     useLive.getState().remove(id);
+    clearThreadBridgeState(id);
     useChat.getState().forget(id);
     useActivity.getState().clear(id);
     useAgentGraph.getState().forget(id);

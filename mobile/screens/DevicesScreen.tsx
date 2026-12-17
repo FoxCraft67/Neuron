@@ -23,7 +23,9 @@ async function scanInvite(): Promise<string | null | "denied"> {
 }
 
 function openAppSettings() {
-  void import("@tauri-apps/plugin-barcode-scanner").then((scanner) => scanner.openAppSettings());
+  void import("@tauri-apps/plugin-barcode-scanner")
+    .then((scanner) => scanner.openAppSettings())
+    .catch(() => undefined);
 }
 
 /** Paired computers, and pairing a new one: QR code, pasted invitation, or a computer of this network + its code. */
@@ -48,6 +50,7 @@ export function DevicesScreen() {
     return () => {
       alive = false;
       window.clearInterval(timer);
+      void remote.stopScanning().catch(() => undefined);
     };
   }, []);
 

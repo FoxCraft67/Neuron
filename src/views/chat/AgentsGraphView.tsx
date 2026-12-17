@@ -36,10 +36,9 @@ export const AgentsGraphView = memo(function AgentsGraphView({
   const liveStatus = useLive((s) => s.threads[threadId]?.status);
   const liveModel = useLive((s) => s.threads[threadId]?.model ?? null);
   const liveTokens = useLive((s) => s.threads[threadId]?.tokens ?? 0);
-  const rootStartedAt = useLive((s) => {
-    const th = s.threads[threadId];
-    return th ? th.runStartedAt : Date.now();
-  });
+  const [fallbackStart] = useState(() => Date.now());
+  const rawRootStartedAt = useLive((s) => s.threads[threadId]?.runStartedAt ?? null);
+  const rootStartedAt = rawRootStartedAt ?? fallbackStart;
   const rootEndedAt = useLive((s) => s.threads[threadId]?.endedAt ?? null);
 
   const [selectedId, setSelectedId] = useState<string>(() => {

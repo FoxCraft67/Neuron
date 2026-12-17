@@ -47,7 +47,13 @@ pub fn apply(conn: &mut Connection) -> AppResult<u32> {
         if version <= current {
             continue;
         }
-        let tx = conn.transaction()?;
+        // `BEGIN IMMEDIATE` acquires the write lock up front (honoring `busy_timeout`) instead of failing
+        // on a DEFERRED read→write upgrade when two processes open an unmigrated DB simultaneously.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if current_version(&tx)? >= version {
+            tx.commit()?;
+            continue;
+        }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;

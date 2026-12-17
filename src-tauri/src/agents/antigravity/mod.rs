@@ -238,6 +238,9 @@ pub fn auto_permission_decision(
     }
 
     if permission_mode == "bypassPermissions" {
+        if matches!(tool_name, "ExitPlanMode" | "AskUserQuestion" | "ask_question") {
+            return None;
+        }
         return Some(true);
     }
 

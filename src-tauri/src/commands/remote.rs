@@ -87,6 +87,13 @@ pub async fn remote_nearby(state: State<'_, Shared>) -> AppResult<Vec<NearbyDevi
     client::nearby(state.inner()).await
 }
 
+/// Stop scanning the local network for nearby devices when no longer needed.
+#[tauri::command]
+pub async fn remote_stop_scanning(state: State<'_, Shared>) -> AppResult<()> {
+    state.remote.stop_scanning(state.inner()).await;
+    Ok(())
+}
+
 /// Pairs with a nearby device showing `code`; this device can then control it. Returns its name.
 #[tauri::command]
 pub async fn remote_pair(state: State<'_, Shared>, node_id: String, code: String) -> AppResult<String> {

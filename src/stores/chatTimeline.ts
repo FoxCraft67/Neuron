@@ -214,7 +214,17 @@ export function reduceTimeline(
         return { items: settled, missedMessage: false };
       }
       return {
-        items: [...settled, { kind: "turn", id: makeLocalId("turn"), usage: d, durationMs: event.durationMs, ts }],
+        items: [
+          ...settled,
+          {
+            kind: "turn",
+            id: makeLocalId("turn"),
+            usage: d,
+            durationMs: event.durationMs,
+            ts,
+            ...(event.permissionMode ? { permissionMode: event.permissionMode } : {}),
+          },
+        ],
         missedMessage: false,
       };
     }

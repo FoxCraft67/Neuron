@@ -236,6 +236,13 @@ impl Remote {
         self.sync(ctx).await?.ok_or_else(|| AppError::Other("remote endpoint not started".into()))
     }
 
+    /// Stops nearby scanning and shuts down the endpoint if no paired hosts or hosting require it.
+    pub async fn stop_scanning<C: RemoteCtx>(&self, ctx: &Arc<C>) {
+        if self.scanning.swap(false, Ordering::Relaxed) {
+            let _ = self.sync(ctx).await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         if let Some(node) = self.node.lock().await.take() {
             node.shutdown().await;
@@ -256,11 +263,15 @@ fn spawn_reconnect<C: RemoteCtx>(ctx: &Arc<C>, node: &Arc<Node>) {
             let Some(state) = weak_state.upgrade() else { break };
             let hosts = state.db().call(|c| store::list_hosts(c)).await.unwrap_or_default();
             let connected = node.connected_hosts();
-            for host in hosts.into_iter().filter(|h| !connected.contains(&h.node_id)) {
-                if let Err(err) = node.connect_host(&host.node_id).await {
-                    tracing::debug!(%err, host = %host.name, "remote: paired host not reachable");
+            let dials = hosts.into_iter().filter(|h| !connected.contains(&h.node_id)).map(|host| {
+                let node = Arc::clone(&node);
+                async move {
+                    if let Err(err) = node.connect_host(&host.node_id).await {
+                        tracing::debug!(%err, host = %host.name, "remote: paired host not reachable");
+                    }
                 }
-            }
+            });
+            futures_util::future::join_all(dials).await;
             drop(node);
             drop(state);
             tokio::time::sleep(RECONNECT_EVERY).await;

@@ -23,10 +23,14 @@ use crate::agents::antigravity::{
 };
 use crate::agents::events::TokenUsage;
 use crate::agents::process::{THREAD_ID_ENV, command, spawn_error, spawn_tail};
-use crate::agents::{AdapterEvent, PermissionDecision, SessionCommand, SessionHandle, SessionSpec, UserTurn};
+use crate::agents::{
+    AdapterEvent, PermissionDecision, SessionCommand, SessionHandle, SessionSpec, UserTurn, kill_process_tree,
+};
 use crate::error::{AppError, AppResult};
 
 const CLOSE_GRACE: Duration = Duration::from_millis(400);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 struct PendingPermission {
@@ -219,9 +223,24 @@ async fn run_loop(
     }
 
     let mut phase = Phase::Initializing { init_req_id };
+    let handshake_deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
 
     'main: loop {
+        let waiting_handshake = !matches!(phase, Phase::Ready { .. });
         tokio::select! {
+            _ = tokio::time::sleep_until(handshake_deadline), if waiting_handshake => {
+                startup_error_emitted = true;
+                tracing::warn!(thread = %spec.thread_id, "agy acp handshake timed out");
+                let _ = ev_tx.send(AdapterEvent::TurnComplete {
+                    usage: TokenUsage::default(),
+                    duration_ms: None,
+                    error: Some(crate::tr!(
+                        "Antigravity (`agy acp`) n'a pas répondu à l'initialisation dans le délai imparti.",
+                        "Antigravity (`agy acp`) did not respond during initialization within the timeout."
+                    )),
+                });
+                break 'main;
+            }
             line = lines.next_line() => {
                 let line = match line {
                     Ok(Some(l)) => l,
@@ -319,6 +338,11 @@ async fn run_loop(
                     if method == "session/update" {
                         if let Some(update) = msg.pointer("/params/update") {
                             for ev in parser.on_update(update) {
+                                if let AdapterEvent::ModeChanged(ref mode) = ev {
+                                    permission_mode = mode.clone();
+                                    let (_, bypass) = acp_mode(&permission_mode, is_remote);
+                                    parser.set_bypass_mode(bypass);
+                                }
                                 if ev_tx.send(ev).is_err() {
                                     break 'main;
                                 }
@@ -658,7 +682,12 @@ async fn run_loop(
                             });
                             let _ = write_json(&mut stdin, &cancel).await;
                         } else {
-                            // Interrupted before `Ready`: end the process cleanly.
+                            // Interrupted before `Ready`: kill the process immediately so `stop()` doesn't wait 5 s.
+                            if let Some(pid) = child.id() {
+                                let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+                            } else {
+                                let _ = child.kill().await;
+                            }
                             break 'main;
                         }
                     }
@@ -692,12 +721,30 @@ async fn run_loop(
     }
 
     drop(stdin);
-    let code = child.wait().await.ok().and_then(|s| s.code());
-    let stderr_tail = tail_rx.await.unwrap_or_default();
+    let code = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+        Ok(res) => res.ok().and_then(|s| s.code()),
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+            } else {
+                let _ = child.kill().await;
+            }
+            tokio::time::timeout(Duration::from_secs(1), child.wait())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|s| s.code())
+        }
+    };
+    let stderr_tail =
+        tokio::time::timeout(Duration::from_secs(1), tail_rx).await.ok().and_then(Result::ok).unwrap_or_default();
 
-    // If `agy acp` exited during `initialize` (e.g. an older `agy` CLI without the `acp` subcommand),
-    // report a clear upgrade message before `Exited`.
-    if !shutdown_requested && !startup_error_emitted && matches!(phase, Phase::Initializing { .. }) {
+    // If `agy acp` exited during `initialize` or `session/new|resume` (e.g. an older `agy` CLI without the `acp`
+    // subcommand or startup failure), report a clear message before `Exited`.
+    if !shutdown_requested
+        && !startup_error_emitted
+        && matches!(phase, Phase::Initializing { .. } | Phase::CreatingSession { .. })
+    {
         let lower = stderr_tail.to_lowercase();
         let error = if lower.contains("unknown") || lower.contains("usage of agy") || lower.contains("not found") {
             crate::tr!(

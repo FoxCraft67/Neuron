@@ -8,6 +8,8 @@ import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { SubagentSource } from "@/bindings/SubagentSource";
 import type { SubagentStatus } from "@/bindings/SubagentStatus";
 import { t } from "@/i18n";
+import { deviceOfThread } from "@/lib/deviceRouting";
+import { shouldCloseSubagentOnToolResult } from "./agentGraphReducer";
 import { nextFrame } from "@/lib/frame";
 import { stripAppDirectives } from "@/lib/appDirectives";
 import { STATUS } from "@/lib/status";
@@ -63,6 +65,7 @@ interface ActivityState {
   subagents: Record<string, Record<string, SubagentInfo>>;
   apply: (envelope: AgentEventEnvelope) => void;
   clear: (threadId: string) => void;
+  clearDevice: (device: string) => void;
 }
 
 /** Lines kept per chat (sub-agent lines included). */
@@ -100,7 +103,17 @@ function describeInput(name: string, input: unknown): string {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
     const pick =
-      str(o.command) ?? str(o.file_path) ?? str(o.path) ?? str(o.pattern) ?? str(o.url) ?? str(o.query) ?? str(o.description);
+      str(o.command) ??
+      str(o.file_path) ??
+      str(o.path) ??
+      str(o.pattern) ??
+      str(o.url) ??
+      str(o.query) ??
+      str(o.description) ??
+      str(o.Role) ??
+      str(o.TypeName) ??
+      str(o.TaskName) ??
+      str(o.Task);
     if (pick) return `${name} ${oneLine(pick)}`;
   }
   return name;
@@ -294,9 +307,10 @@ export const useActivity = create<ActivityState>((set, get) => {
             });
           }
           if (isBackground) return;
-          // `command` / `process` sub-agents get their own SubagentUpdate from the backend (background ones keep running).
+          // `command` / `process` sub-agents and Antigravity's async `invoke_subagent` get their own terminal
+          // SubagentUpdate from the backend: only legacy sync Claude `Agent`/`Task` tools close on ToolCallResult.
           const sub = get().subagents[threadId]?.[event.toolCallId];
-          if (sub && sub.source === "task" && sub.status === "running") {
+          if (sub && sub.status === "running" && shouldCloseSubagentOnToolResult(sub.source, sub.agent)) {
             setSubagent(threadId, { ...sub, status: event.isError ? "failed" : "completed", endedAt: ts });
             schedulePrune(threadId, event.toolCallId);
           }
@@ -377,6 +391,24 @@ export const useActivity = create<ActivityState>((set, get) => {
         const subagents = { ...state.subagents };
         delete lines[threadId];
         delete subagents[threadId];
+        return { lines, subagents };
+      });
+    },
+
+    clearDevice: (device) => {
+      const state = get();
+      const ids = new Set<string>();
+      for (const tid of Object.keys(state.lines)) if (deviceOfThread(tid) === device) ids.add(tid);
+      for (const tid of Object.keys(state.subagents)) if (deviceOfThread(tid) === device) ids.add(tid);
+      if (ids.size === 0) return;
+      for (const tid of ids) cancelAllPrunes(tid);
+      set((s) => {
+        const lines = { ...s.lines };
+        const subagents = { ...s.subagents };
+        for (const tid of ids) {
+          delete lines[tid];
+          delete subagents[tid];
+        }
         return { lines, subagents };
       });
     },

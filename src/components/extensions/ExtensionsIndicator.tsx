@@ -16,7 +16,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
-import { AGENTS } from "@/lib/agents";
+import { agentMeta } from "@/lib/agents";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { extensionsCacheKey, useExtensions } from "@/stores/extensions";
 import { useUi } from "@/stores/ui";
@@ -135,7 +135,7 @@ export function ExtensionsIndicator({ threadId, agent, projectId, device, compac
           <PopoverHeader className="border-b p-3">
             <PopoverTitle>{t("extensions.indicatorTitle")}</PopoverTitle>
             <PopoverDescription className="text-xs">
-              {t("extensions.indicatorSubtitle", { agent: AGENTS[agent].label })}
+              {t("extensions.indicatorSubtitle", { agent: agentMeta(agent).label })}
               {device && <span className="block text-[11px] text-muted-foreground/80">{t("extensions.indicatorRemoteNote")}</span>}
             </PopoverDescription>
           </PopoverHeader>

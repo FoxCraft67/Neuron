@@ -108,8 +108,11 @@ export function setLocalTheme(theme: Theme): void {
   applyLook({ theme, wallpaper: null, backdrop: "none" });
 }
 
+let lookSeq = 0;
+
 /** Desktop main window: the look of the settings, once the backend has applied the window's backdrop. */
 export async function syncDesktopLook(appearance: AppearanceSettings): Promise<void> {
+  const seq = ++lookSeq;
   const image = appearance.useWallpaper ? appearance.wallpaper : null;
   const backdrop: WindowBackdropMode =
     appearance.theme === "glass" && !image
@@ -118,5 +121,6 @@ export async function syncDesktopLook(appearance: AppearanceSettings): Promise<v
           .then((b) => b.mode)
           .catch((): WindowBackdropMode => "none")
       : "none";
+  if (seq !== lookSeq) return;
   applyLook({ theme: appearance.theme, wallpaper: image, backdrop });
 }

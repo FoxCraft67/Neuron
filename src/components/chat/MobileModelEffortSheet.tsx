@@ -14,7 +14,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { t } from "@/i18n";
-import { AGENTS } from "@/lib/agents";
+import { agentMeta } from "@/lib/agents";
 import { describeEffortControl, effectiveEffort, resolveModelId } from "@/lib/modelEffort";
 import { effortLabel } from "@/lib/models";
 import { findModel, useDeviceModelsLoading, useDeviceProviders, useModels } from "@/stores/models";
@@ -53,7 +53,7 @@ export const MobileModelEffortSheet = memo(function MobileModelEffortSheet({
   const loading = useDeviceModelsLoading(device);
 
   const current = findModel(providers, agent, model);
-  const modelLabel = current?.label ?? model ?? t("chat.agentDefault", { agent: AGENTS[agent].label });
+  const modelLabel = current?.label ?? model ?? t("chat.agentDefault", { agent: agentMeta(agent).label });
   const control = describeEffortControl(providers, agent, model);
   const shownEffort = effectiveEffort(providers, agent, model, effort);
 

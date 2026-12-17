@@ -88,18 +88,15 @@ pub fn search(conn: &Connection, text: &str, limit: usize) -> AppResult<Vec<Memo
     Ok(hits)
 }
 
-/// Make the table match `desired` (category, content) — used when importing `memory.md`.
-/// Rows whose (category, content) still exist are kept (ids and dates preserved); others are
-/// deleted; new lines are inserted with `source`. Returns (inserted, deleted).
-pub fn replace_all(
-    conn: &mut Connection,
+/// Make the table match `desired` (category, content) inside an already-open transaction.
+pub fn replace_all_in_tx(
+    conn: &Connection,
     desired: &[(MemoryCategory, String)],
     source: &str,
     now: i64,
 ) -> AppResult<(usize, usize)> {
-    let tx = conn.transaction()?;
     let existing = {
-        let mut stmt = tx.prepare(&format!("{SELECT} ORDER BY m.created_at, m.rowid"))?;
+        let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY m.created_at, m.rowid"))?;
         stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
     };
     let mut kept = vec![false; existing.len()];
@@ -115,20 +112,34 @@ pub fn replace_all(
     let mut deleted = 0;
     for (m, keep) in existing.iter().zip(&kept) {
         if !keep {
-            tx.execute("DELETE FROM memories WHERE id = ?1", [&m.id])?;
+            conn.execute("DELETE FROM memories WHERE id = ?1", [&m.id])?;
             deleted += 1;
         }
     }
     for (offset, (category, content)) in to_insert.iter().enumerate() {
         // Keep the file order for new lines created in the same import.
         let at = now + i64::try_from(offset).unwrap_or(0);
-        tx.execute(
+        conn.execute(
             "INSERT INTO memories (id, category, content, source, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
             params![uuid::Uuid::new_v4().to_string(), category.as_db(), content, source, at],
         )?;
     }
-    tx.commit()?;
     Ok((to_insert.len(), deleted))
+}
+
+/// Make the table match `desired` (category, content) — used when importing `memory.md`.
+/// Rows whose (category, content) still exist are kept (ids and dates preserved); others are
+/// deleted; new lines are inserted with `source`. Returns (inserted, deleted).
+pub fn replace_all(
+    conn: &mut Connection,
+    desired: &[(MemoryCategory, String)],
+    source: &str,
+    now: i64,
+) -> AppResult<(usize, usize)> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let counts = replace_all_in_tx(&tx, desired, source, now)?;
+    tx.commit()?;
+    Ok(counts)
 }
 
 #[cfg(test)]

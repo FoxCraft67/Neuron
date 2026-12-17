@@ -89,3 +89,9 @@ export const TOOL_STATUS: Record<
   denied: { label: "chat.denied", text: "text-warn", border: "border-warn/40" },
   cancelled: { label: "chat.toolCancelled", text: "text-muted-foreground", border: "border-border" },
 };
+
+/** Safe lookup resistant to unknown tool statuses emitted by newer paired hosts. */
+export function toolStatusMeta(status: ToolStatus | string | undefined | null) {
+  if (status && status in TOOL_STATUS) return TOOL_STATUS[status as ToolStatus];
+  return TOOL_STATUS.ok;
+}

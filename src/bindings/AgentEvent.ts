@@ -33,7 +33,11 @@ changes: Array<FileChange>, } | { "kind": "BackgroundTasksChanged", running: num
 /**
  * Total time of the turn (send → answer), in milliseconds.
  */
-durationMs: number | null, } | { "kind": "ContextUsage", usedTokens: number, windowTokens: number | null, compactPercent: number | null, compactedAt: number | null, } | { "kind": "ThreadStatusChanged", status: ThreadStatus, detail: string | null, } | { "kind": "TurnSummary", outcome: TurnOutcome, summary: string, } | { "kind": "ThreadTitleChanged", title: string, } | { "kind": "PermissionModeChanged", mode: string, planAutoApprove: boolean, } | { "kind": "ThreadError", message: string, fatal: boolean, 
+durationMs: number | null, 
+/**
+ * Effective permission mode the turn ran under (`"plan"` only when the whole turn stayed in Plan mode).
+ */
+permissionMode?: string, } | { "kind": "ContextUsage", usedTokens: number, windowTokens: number | null, compactPercent: number | null, compactedAt: number | null, } | { "kind": "ThreadStatusChanged", status: ThreadStatus, detail: string | null, } | { "kind": "TurnSummary", outcome: TurnOutcome, summary: string, } | { "kind": "ThreadTitleChanged", title: string, } | { "kind": "PermissionModeChanged", mode: string, planAutoApprove: boolean, } | { "kind": "ThreadError", message: string, fatal: boolean, 
 /**
  * Set when Neuron can offer the fix (install the CLI, sign in).
  */

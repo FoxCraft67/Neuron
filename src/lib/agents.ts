@@ -53,5 +53,11 @@ export const AGENTS: Record<AgentKind, AgentMeta> = {
   },
 };
 
+/** Safe lookup resistant to unknown agent kinds emitted by newer paired hosts. */
+export function agentMeta(agent: AgentKind | string | undefined | null): AgentMeta {
+  if (agent && agent in AGENTS) return AGENTS[agent as AgentKind];
+  return AGENTS.generic;
+}
+
 // Costs: see `components/ui/CostLabel` — Claude Code reports its cost, Codex/Antigravity are estimated by the
 // backend from the public API price (`src-tauri/src/pricing.rs`).

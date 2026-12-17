@@ -280,9 +280,21 @@ pub fn export(conn: &Connection, path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Import `memory.md` when it was edited outside Neuron. Creates the file when missing.
-/// Returns true when the database changed.
-pub fn import_if_changed(conn: &mut Connection, path: &Path, now: i64) -> AppResult<bool> {
+/// Serializes a memory DB + `memory.md` + `FILE_HASH_KEY` sequence across processes (app + `--mcp-memory`)
+/// using SQLite's `BEGIN IMMEDIATE` write lock (which honors `busy_timeout`).
+pub fn with_write_tx<T, F>(conn: &mut Connection, f: F) -> AppResult<T>
+where
+    F: FnOnce(&Connection) -> AppResult<T>,
+{
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let out = f(&tx)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// Import `memory.md` when it was edited outside Neuron, assuming the caller already holds a write transaction.
+/// Creates the file when missing. Returns true when the database changed.
+pub fn import_if_changed_in_tx(conn: &Connection, path: &Path, now: i64) -> AppResult<bool> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -297,13 +309,19 @@ pub fn import_if_changed(conn: &mut Connection, path: &Path, now: i64) -> AppRes
     }
     let text = String::from_utf8_lossy(&bytes);
     let desired = parse_file(&text);
-    let (inserted, deleted) = memories::replace_all(conn, &desired, "file", now)?;
+    let (inserted, deleted) = memories::replace_all_in_tx(conn, &desired, "file", now)?;
     // Remember this exact file so it isn't re-imported; it is normalized on the next export.
     settings::set(conn, FILE_HASH_KEY, &serde_json::Value::String(hash))?;
     if inserted + deleted > 0 {
         tracing::info!(inserted, deleted, "memory.md imported");
     }
     Ok(inserted + deleted > 0)
+}
+
+/// Import `memory.md` when it was edited outside Neuron. Creates the file when missing.
+/// Returns true when the database changed.
+pub fn import_if_changed(conn: &mut Connection, path: &Path, now: i64) -> AppResult<bool> {
+    with_write_tx(conn, |tx| import_if_changed_in_tx(tx, path, now))
 }
 
 /// Memory block injected into a new chat (strict rules first). None when the memory is empty.

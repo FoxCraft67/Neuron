@@ -24,6 +24,7 @@ import { useLive } from "@/stores/live";
 import { getSidebarChatIds, useNav } from "@/stores/nav";
 import { useUi } from "@/stores/ui";
 import { AppSidebar } from "./AppSidebar";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { LiveDock } from "./LiveDock";
 import { ScrollRootContext } from "./ScrollRoot";
 import { SiteHeader } from "./SiteHeader";
@@ -155,28 +156,32 @@ export function AppShell() {
                       view.kind === "thread" ? "view-fade" : "view-enter",
                     )}
                   >
-                    <Suspense fallback={null}>
-                      {view.kind === "home" && <MissionControl />}
-                      {view.kind === "draft" && (
-                        <DraftChat
-                          key={`draft-${view.projectId ?? view.device ?? ""}`}
-                          projectId={view.projectId}
-                          agent={view.agent}
-                          device={view.device}
-                        />
-                      )}
-                      {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
-                      {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
-                      {view.kind === "memory" && <MemoryView />}
-                      {view.kind === "extensions" && <ExtensionsView tab={view.tab} />}
-                      {view.kind === "settings" && <SettingsView section={view.section} />}
-                    </Suspense>
+                    <ErrorBoundary key={viewKey} compact>
+                      <Suspense fallback={null}>
+                        {view.kind === "home" && <MissionControl />}
+                        {view.kind === "draft" && (
+                          <DraftChat
+                            key={`draft-${view.projectId ?? view.device ?? ""}`}
+                            projectId={view.projectId}
+                            agent={view.agent}
+                            device={view.device}
+                          />
+                        )}
+                        {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} />}
+                        {view.kind === "project" && <ProjectView key={view.id} projectId={view.id} tab={view.tab} />}
+                        {view.kind === "memory" && <MemoryView />}
+                        {view.kind === "extensions" && <ExtensionsView tab={view.tab} />}
+                        {view.kind === "settings" && <SettingsView section={view.section} />}
+                      </Suspense>
+                    </ErrorBoundary>
                   </div>
                 </div>
                 <div aria-hidden data-surface="main-frame" className="pointer-events-none absolute inset-0 hidden" />
               </div>
             </ScrollRootContext.Provider>
-            <LiveDock />
+            <ErrorBoundary compact>
+              <LiveDock />
+            </ErrorBoundary>
           </div>
         </SidebarInset>
       </SidebarProvider>

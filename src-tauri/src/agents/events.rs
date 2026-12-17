@@ -201,6 +201,10 @@ pub enum AgentEvent {
         /// Total time of the turn (send → answer), in milliseconds.
         #[ts(type = "number | null")]
         duration_ms: Option<i64>,
+        /// Effective permission mode the turn ran under (`"plan"` only when the whole turn stayed in Plan mode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        permission_mode: Option<String>,
     },
     /// Current context window usage for this chat (last request's tokens, model's window size, observed
     /// auto-compaction threshold for this model, and last compaction timestamp when one happened).

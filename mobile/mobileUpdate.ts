@@ -49,13 +49,21 @@ interface MobileUpdateState {
   openInBrowser: (url?: string) => Promise<void>;
 }
 
-/** Waits for the app to come back to the foreground (once). */
+let activeVisibleHandler: (() => void) | null = null;
+
+/** Waits for the app to come back to the foreground (once; replaces any previous waiter). */
 function onNextVisible(run: () => void): void {
+  if (activeVisibleHandler) {
+    document.removeEventListener("visibilitychange", activeVisibleHandler);
+    activeVisibleHandler = null;
+  }
   const handler = () => {
     if (document.visibilityState !== "visible") return;
     document.removeEventListener("visibilitychange", handler);
+    if (activeVisibleHandler === handler) activeVisibleHandler = null;
     run();
   };
+  activeVisibleHandler = handler;
   document.addEventListener("visibilitychange", handler);
 }
 

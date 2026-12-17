@@ -1,3 +1,4 @@
+import test from "node:test";
 import {
   columnsForWidth,
   computeAgentGraphLayout,
@@ -243,3 +244,7 @@ export function runAgentGraphLayoutTests(): void {
   const rowSizes = [...phoneRows.values()].map((r) => r.length);
   assert(rowSizes.slice(0, 9).every((len) => len === 2) && rowSizes[9] === 1, "9 rows of 2 + 1 row of 1");
 }
+
+test("agent graph layout invariants", () => {
+  runAgentGraphLayoutTests();
+});

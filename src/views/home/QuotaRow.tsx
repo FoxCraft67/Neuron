@@ -49,7 +49,13 @@ export const QuotaRow = memo(function QuotaRow({ usage }: QuotaRowProps) {
             <Badge variant="secondary">{WINDOW_LABEL[provider.windowKind]}</Badge>
           </div>
           {provider.plan && (
-            <p className="truncate text-xs text-muted-foreground">{provider.plan}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {provider.plan === "Fenêtre glissante 5h"
+                ? t("home.window5h")
+                : provider.plan === "Limite hebdomadaire"
+                  ? t("home.windowWeekly")
+                  : provider.plan}
+            </p>
           )}
         </div>
 

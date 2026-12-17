@@ -18,7 +18,7 @@ const clampSidebar = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SI
 /** Upper bound for manual composer resizing, never taking more than 60% of the viewport height. */
 export function composerMaxHeight(): number {
   const viewportCap = typeof window !== "undefined" ? Math.floor(window.innerHeight * 0.6) : COMPOSER_MAX_HEIGHT;
-  return Math.max(COMPOSER_AUTO_MAX_HEIGHT, Math.min(COMPOSER_MAX_HEIGHT, viewportCap));
+  return Math.max(COMPOSER_MIN_HEIGHT, Math.min(COMPOSER_MAX_HEIGHT, viewportCap));
 }
 
 const clampComposer = (h: number) => Math.round(Math.min(composerMaxHeight(), Math.max(COMPOSER_MIN_HEIGHT, h)));

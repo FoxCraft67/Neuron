@@ -14,6 +14,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_apk_installer::ApkInstallerExt;
 use tauri_plugin_mobile_attachments::{self as mobile_attachments, MobileAttachmentsExt};
+use tauri_plugin_opener::OpenerExt;
 
 /// Progress of the APK download ([`release::MobileUpdateProgress`]).
 const UPDATE_PROGRESS_EVENT: &str = "mobile-update://progress";
@@ -221,8 +222,51 @@ pub fn running_threads() -> Vec<String> {
     Vec::new()
 }
 
-/// Back on screen (or the network changed): notify iroh of any network change and reconnect the paired hosts
-/// now instead of waiting for the next periodic try; the webview then refreshes its lists and open chat.
+#[tauri::command]
+pub async fn remote_host_capabilities(
+    state: State<'_, MobileShared>,
+    device: String,
+) -> AppResult<neuron_lib::remote::workspace::RemoteCapabilities> {
+    let val = client::call(state.inner(), &device, "remote_capabilities".into(), None).await?;
+    serde_json::from_value(val)
+        .map_err(|err| AppError::Invalid(format!("remote_capabilities: {err}")))
+}
+
+#[tauri::command]
+pub async fn remote_stop_scanning(state: State<'_, MobileShared>) -> AppResult<()> {
+    state.remote.stop_scanning(state.inner()).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_link(app: AppHandle, target: String) -> AppResult<()> {
+    let trimmed = target.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err(AppError::Invalid(neuron_lib::tr!(
+            "lien non pris en charge sur téléphone",
+            "link not supported on phone"
+        )));
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|err| AppError::Other(err.to_string()))
+}
+
+#[tauri::command]
+pub fn frontend_log(level: String, message: String) {
+    match level.as_str() {
+        "error" => tracing::error!(target: "frontend", "{message}"),
+        "warn" => tracing::warn!(target: "frontend", "{message}"),
+        _ => tracing::info!(target: "frontend", "{message}"),
+    }
+}
+
+/// Back on screen (or the network changed): notify iroh of any network change, probe cached connections
+/// to evict half-open zombies, and reconnect paired hosts in parallel.
 #[tauri::command]
 pub async fn reconnect(state: State<'_, MobileShared>) -> AppResult<()> {
     let Some(node) = state.remote.sync(state.inner()).await? else {
@@ -234,14 +278,20 @@ pub async fn reconnect(state: State<'_, MobileShared>) -> AppResult<()> {
         .call(|c| neuron_lib::db::remote::list_hosts(c))
         .await?;
     let connected = node.connected_hosts();
-    for host in hosts
-        .into_iter()
-        .filter(|h| !connected.contains(&h.node_id))
-    {
-        if let Err(err) = node.connect_host(&host.node_id).await {
-            tracing::debug!(%err, host = %host.name, "paired host not reachable");
-        }
+    let mut set = tokio::task::JoinSet::new();
+    for host in hosts {
+        let node = std::sync::Arc::clone(&node);
+        let was_connected = connected.contains(&host.node_id);
+        set.spawn(async move {
+            if was_connected && node.probe_host(&host.node_id).await {
+                return;
+            }
+            if let Err(err) = node.connect_host(&host.node_id).await {
+                tracing::debug!(%err, host = %host.name, "paired host not reachable");
+            }
+        });
     }
+    while set.join_next().await.is_some() {}
     Ok(())
 }
 

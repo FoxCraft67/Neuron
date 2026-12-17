@@ -8,6 +8,7 @@
     "dev:isolated": "node scripts/dev-isolated.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -b --noEmit",
     "tauri": "tauri",
     "mobile:vite": "vite --config mobile/vite.config.ts",

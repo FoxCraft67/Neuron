@@ -14,40 +14,44 @@ import { t } from "@/i18n";
  * - When the queue drains after a failure, the store falls back to the last value the backend accepted.
  */
 let queue: Promise<unknown> = Promise.resolve();
-let pending = 0;
-let latest: AppSettings | null = null;
+let queuedUpdates: ((s: AppSettings) => AppSettings)[] = [];
 let confirmed: AppSettings | null = null;
 
 export type SettingsPatch = (update: (s: AppSettings) => AppSettings) => Promise<boolean>;
+
+function recomputeOptimistic(base: AppSettings): AppSettings {
+  return queuedUpdates.reduce((acc, fn) => fn(acc), base);
+}
 
 export function useSettingsPatch(): SettingsPatch {
   return useCallback((update) => {
     const current = useSettings.getState().settings;
     if (!current) return Promise.resolve(false);
 
-    if (pending === 0) confirmed = current;
-    const next = update(current);
-    latest = next;
-    pending += 1;
-    useSettings.setState({ settings: next });
+    if (queuedUpdates.length === 0) confirmed = current;
+    queuedUpdates.push(update);
+    useSettings.setState({ settings: update(current) });
 
     const run = queue.then(async (): Promise<boolean> => {
+      const base = confirmed ?? useSettings.getState().settings;
       let ok = false;
-      try {
-        confirmed = await useSettings.getState().save(next);
-        ok = true;
-      } catch (err: unknown) {
-        toast({
-          tone: "danger",
-          title: t("settings.saveFailed"),
-          description: ipcErrorMessage(err),
-        });
+      if (base) {
+        const candidate = update(base);
+        try {
+          confirmed = await useSettings.getState().save(candidate);
+          ok = true;
+        } catch (err: unknown) {
+          toast({
+            tone: "danger",
+            title: t("settings.saveFailed"),
+            description: ipcErrorMessage(err),
+          });
+        }
       }
-      pending -= 1;
-      if (pending > 0) {
-        if (latest) useSettings.setState({ settings: latest });
-      } else if (!ok && confirmed) {
-        useSettings.setState({ settings: confirmed });
+      const idx = queuedUpdates.indexOf(update);
+      if (idx >= 0) queuedUpdates.splice(idx, 1);
+      if (confirmed) {
+        useSettings.setState({ settings: recomputeOptimistic(confirmed) });
       }
       return ok;
     });

@@ -67,6 +67,7 @@ export function useCatalogQuery({
       if (!silent) setLoading(true);
       setLoadingMore(false);
       setError(null);
+      const limit = silent ? Math.max(PAGE_SIZE, itemsRef.current.length) : PAGE_SIZE;
 
       void ipc
         .searchPluginCatalog({
@@ -75,7 +76,7 @@ export function useCatalogQuery({
           marketplace,
           sort,
           offset: 0,
-          limit: PAGE_SIZE,
+          limit,
           hideInstalled,
           refresh,
         })
@@ -105,12 +106,14 @@ export function useCatalogQuery({
     };
   }, [fetchFirstPage]);
 
-  // Silent refresh of the first page until every catalog has been read.
+  // Silent refresh preserving current pagination depth until every catalog has been read.
   useEffect(() => {
     if (pendingAgents.length === 0) return;
-    const timer = setTimeout(() => fetchFirstPage(false, true), PENDING_POLL_MS);
+    const timer = setTimeout(() => {
+      if (!busyRef.current) fetchFirstPage(false, true);
+    }, PENDING_POLL_MS);
     return () => clearTimeout(timer);
-  }, [pendingAgents, fetchFirstPage]);
+  }, [pendingAgents, loadingMore, fetchFirstPage]);
 
   const reload = useCallback(
     (refresh: boolean) => {

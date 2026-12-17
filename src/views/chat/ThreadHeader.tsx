@@ -52,12 +52,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { AGENTS } from "@/lib/agents";
+import { agentMeta } from "@/lib/agents";
 import { RENAME_CHAT_EVENT, moveChatToProject, renameChat, setChatArchived, setChatPinned } from "@/lib/chatActions";
 import { deviceOfProject, deviceOfThread } from "@/lib/deviceRouting";
 import { HeaderUsage } from "./HeaderUsage";
 import { openFolder } from "@/lib/openFolder";
-import { describeStatus, STATUS, TONE_TEXT } from "@/lib/status";
+import { describeStatus, statusMeta, TONE_TEXT } from "@/lib/status";
 import { useChat } from "@/stores/chat";
 import { useChatDeletion } from "@/stores/chatDeletion";
 import { useDevices } from "@/stores/devices";
@@ -178,8 +178,8 @@ export const ThreadHeader = memo(function ThreadHeader({
   }
 
   const displayTitle = live.title;
-  const statusMeta = STATUS[live.status];
-  const agentMeta = AGENTS[live.agent];
+  const currentStatus = statusMeta(live.status);
+  const currentAgent = agentMeta(live.agent);
   const device = deviceOfThread(threadId);
   const workspace = live.workspace;
   const localFolderPath =
@@ -300,7 +300,7 @@ export const ThreadHeader = memo(function ThreadHeader({
 
             <div className="relative mr-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-md border bg-card">
               <AgentLogo agent={live.agent} size={14} />
-              {statusMeta.active && (
+              {currentStatus.active && (
                 <span className="absolute -right-0.5 -top-0.5 flex size-2 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
                   <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
                   <span className="relative size-2 rounded-full bg-live ring-2 ring-background" />
@@ -332,7 +332,7 @@ export const ThreadHeader = memo(function ThreadHeader({
                 cwd={workspace ? workspace.cwd : live.cwd}
                 device={device}
                 workspace={workspace}
-                active={statusMeta.active}
+                active={currentStatus.active}
                 runStartedAt={live.runStartedAt}
                 backgroundTasks={live.backgroundTasks}
                 isError={live.status === "error"}
@@ -390,7 +390,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
           <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
             <AgentLogo agent={live.agent} size={18} />
-            {statusMeta.active && (
+            {currentStatus.active && (
               <span className="absolute -right-0.5 -top-0.5 flex size-2.5 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
                 <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
                 <span className="relative size-2.5 rounded-full bg-live ring-2 ring-background" />
@@ -422,7 +422,7 @@ export const ThreadHeader = memo(function ThreadHeader({
               </button>
             )}
             <HeaderMeta
-              agentLabel={agentMeta.label}
+              agentLabel={currentAgent.label}
               agent={live.agent}
               model={live.model}
               effort={live.effort}
@@ -469,17 +469,17 @@ export const ThreadHeader = memo(function ThreadHeader({
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           {/* Status only while it says something: working, waiting for an approval, failed (not « Terminé »). */}
-          {(statusMeta.active || live.status === "error") && (
+          {(currentStatus.active || live.status === "error") && (
             <Badge
               variant="outline"
-              className={cn("hidden max-w-44 gap-1.5 bg-card sm:inline-flex lg:max-w-60", TONE_TEXT[statusMeta.tone])}
+              className={cn("hidden max-w-44 gap-1.5 bg-card sm:inline-flex lg:max-w-60", TONE_TEXT[currentStatus.tone])}
             >
               <StatusDot status={live.status} />
               <span className="truncate">{describeStatus(live.status, live.detail)}</span>
-              {statusMeta.active && <LiveTimer startedAt={live.runStartedAt} className="font-sans text-muted-foreground" />}
+              {currentStatus.active && <LiveTimer startedAt={live.runStartedAt} className="font-sans text-muted-foreground" />}
             </Badge>
           )}
-          {!statusMeta.active && live.backgroundTasks > 0 && (
+          {!currentStatus.active && live.backgroundTasks > 0 && (
             <Badge
               variant="outline"
               className="inline-flex max-w-60 gap-1.5 border-live/30 bg-card text-live"
@@ -495,7 +495,7 @@ export const ThreadHeader = memo(function ThreadHeader({
             projectId={linkedProjectId}
             device={device}
           />
-          {statusMeta.active && (
+          {currentStatus.active && (
             <Button
               variant="outline"
               size="sm"

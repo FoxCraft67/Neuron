@@ -81,9 +81,9 @@ export function StartChatCard() {
   const lastCheckedDeviceRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (lastCheckedDeviceRef.current === aiDevice) return;
-    if (!providersLoaded) return;
+    if (!providersLoaded || deviceProviders.length === 0) return;
     lastCheckedDeviceRef.current = aiDevice;
-    if (deviceProviders.length === 0) return;
+    let sanitizedLocal: ChatSettings | null = null;
     setSettings((cur) => {
       if (cur.model !== null && !findModel(deviceProviders, cur.agent, cur.model)) {
         return { ...cur, model: null, effort: null };
@@ -91,11 +91,12 @@ export function StartChatCard() {
       const nextEffort = sanitizeEffort(deviceProviders, cur.agent, cur.model, cur.effort);
       if (nextEffort !== cur.effort) {
         const next = { ...cur, effort: nextEffort };
-        saveChatDefaults(next);
+        if (aiDevice === null) sanitizedLocal = next;
         return next;
       }
       return cur;
     });
+    if (sanitizedLocal) saveChatDefaults(sanitizedLocal);
   }, [aiDevice, deviceProviders, providersLoaded]);
 
   // Grow textarea with content up to 160 px (JS height: WebKitGTK has no field-sizing).

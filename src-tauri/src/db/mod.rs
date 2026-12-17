@@ -93,15 +93,18 @@ impl Db {
 }
 
 fn configure(conn: &Connection, file_backed: bool) -> AppResult<()> {
-    if file_backed {
-        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
-    }
+    // Set `busy_timeout` BEFORE `journal_mode = WAL`: changing/checking WAL takes a brief lock and must wait
+    // rather than failing immediately with `SQLITE_BUSY` when another process (e.g. `--mcp-memory`) is writing.
     conn.execute_batch(
-        "PRAGMA synchronous = NORMAL;
+        "PRAGMA busy_timeout = 5000;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;",
     )?;
+    if file_backed {
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    } else {
+        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+    }
     Ok(())
 }
 
@@ -114,5 +117,27 @@ mod tests {
         let db = Db::open_in_memory().expect("open");
         let fk: i64 = db.call(|c| Ok(c.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?)).await.expect("query");
         assert_eq!(fk, 1);
+        let timeout: i64 =
+            db.call(|c| Ok(c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?)).await.expect("timeout");
+        assert_eq!(timeout, 5000);
+    }
+
+    #[tokio::test]
+    async fn file_backed_db_enables_wal_and_busy_timeout() {
+        let dir = std::env::temp_dir().join(format!("neuron-db-wal-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = Db::open(&dir.join("test.db")).expect("open file db");
+        let (mode, timeout): (String, i64) = db
+            .call(|c| {
+                let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+                let timeout: i64 = c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+                Ok((mode, timeout))
+            })
+            .await
+            .expect("pragmas");
+        assert_eq!(mode.to_lowercase(), "wal");
+        assert_eq!(timeout, 5000);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -563,12 +563,18 @@ mod transport {
         if needed == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let mut buf = vec![0u8; needed as usize];
+        if (needed as usize) < std::mem::size_of::<TokenUser>() {
+            return Err(std::io::Error::other("GetTokenInformation returned too-small TokenUser buffer"));
+        }
+        // Allocate with pointer-width alignment (Vec<usize>) and read unaligned for full soundness.
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let ok = unsafe { GetTokenInformation(token, TOKEN_USER_CLASS, buf.as_mut_ptr().cast(), needed, &mut needed) };
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let user_sid = unsafe { (*(buf.as_ptr().cast::<TokenUser>())).user.sid };
+        let token_user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TokenUser>()) };
+        let user_sid = token_user.user.sid;
         let mut sid_w: *mut u16 = std::ptr::null_mut();
         if unsafe { ConvertSidToStringSidW(user_sid, &mut sid_w) } == 0 || sid_w.is_null() {
             return Err(std::io::Error::last_os_error());
@@ -632,8 +638,30 @@ mod transport {
         let Listener { name, first } = listener;
         let mut server = first;
         loop {
-            server.connect().await?;
-            let conn = std::mem::replace(&mut server, create(&name, false)?);
+            if let Err(err) = server.connect().await {
+                tracing::warn!(%err, "control: pipe connect failed, recreating instance");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                server = loop {
+                    match create(&name, false) {
+                        Ok(next) => break next,
+                        Err(e) => {
+                            tracing::warn!(%e, "control: pipe recreate failed");
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
+                };
+                continue;
+            }
+            let next = loop {
+                match create(&name, false) {
+                    Ok(n) => break n,
+                    Err(e) => {
+                        tracing::warn!(%e, "control: next pipe instance creation failed, retrying");
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+            };
+            let conn = std::mem::replace(&mut server, next);
             let ctl = Arc::clone(&ctl);
             tauri::async_runtime::spawn(async move { handle(conn, &ctl).await });
         }
@@ -694,7 +722,14 @@ mod transport {
     pub async fn serve(listener: Listener, ctl: Arc<Control>) -> AppResult<()> {
         let owner_uid = listener.owner_uid;
         loop {
-            let (stream, _) = listener.inner.accept().await?;
+            let (stream, _) = match listener.inner.accept().await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    tracing::warn!(%err, "control: unix accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
             match stream.peer_cred() {
                 Ok(cred) if cred.uid() == owner_uid => {}
                 Ok(cred) => {

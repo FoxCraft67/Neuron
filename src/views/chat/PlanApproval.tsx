@@ -3,6 +3,7 @@ import { Check, Pencil } from "lucide-react";
 import type { ChatItem } from "@/bindings/ChatItem";
 import { Button } from "@/components/ui/button";
 import { permissionLabel } from "@/lib/models";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { useChat } from "@/stores/chat";
 import { useLive } from "@/stores/live";
 import { t } from "@/i18n";
@@ -24,13 +25,14 @@ const BYPASS_RUN_MODE = { mode: "bypassPermissions", label: "chat.runBypass", pr
  */
 export const PlanApproval = memo(function PlanApproval({ item, threadId }: { item: PermissionItem; threadId: string }) {
   const [chosen, setChosen] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const planAutoApprove = useLive((s) => s.threads[threadId]?.planAutoApprove ?? false);
   const primaryRef = useRef<HTMLButtonElement>(null);
-  const pending = item.state === "pending" && chosen === null;
+  const pending = item.state === "pending";
   const modes = planAutoApprove ? [...RUN_MODES, BYPASS_RUN_MODE] : RUN_MODES;
 
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || IS_PHONE_APP) return;
     const focused = document.activeElement;
     if ((focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) && focused.value.trim() !== "") {
       return;
@@ -39,14 +41,24 @@ export const PlanApproval = memo(function PlanApproval({ item, threadId }: { ite
   }, [pending]);
 
   const respond = (allow: boolean, mode: string) => {
-    if (!pending) return;
-    setChosen(allow ? mode : "plan");
-    void useChat.getState().respondPermission(threadId, item.id, allow, mode);
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+    if (!pending || submitting) return;
+    setSubmitting(true);
+    void useChat
+      .getState()
+      .respondPermission(threadId, item.id, allow, mode)
+      .then((done) => {
+        if (done) {
+          setChosen(allow ? mode : "plan");
+          if (!IS_PHONE_APP) {
+            requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus());
+          }
+        }
+        setSubmitting(false);
+      });
   };
 
   if (!pending) {
-    const approved = item.state === "allowed" || (chosen !== null && chosen !== "plan");
+    const approved = item.state === "allowed";
     return (
       <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
         {approved ? <Check className="size-3.5 text-ok" /> : <Pencil className="size-3.5" />}
@@ -78,13 +90,20 @@ export const PlanApproval = memo(function PlanApproval({ item, threadId }: { ite
             ref={r.primary ? primaryRef : undefined}
             size="sm"
             variant={r.primary ? "default" : "outline"}
+            disabled={submitting}
             className={r.mode === "bypassPermissions" ? "text-warn hover:text-warn" : undefined}
             onClick={() => respond(true, r.mode)}
           >
             {t(r.label)}
           </Button>
         ))}
-        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => respond(false, "plan")}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={submitting}
+          className="text-muted-foreground"
+          onClick={() => respond(false, "plan")}
+        >
           {t("chat.keepPlanning")}
         </Button>
       </div>

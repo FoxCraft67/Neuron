@@ -6,6 +6,8 @@ import { AgentAccessButton } from "@/components/agents/AgentAccessButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AGENTS } from "@/lib/agents";
+import { deviceOfThread } from "@/lib/deviceRouting";
+import { IS_PHONE_APP } from "@/lib/platform";
 import { STATUS } from "@/lib/status";
 import { accessIssue, MANAGED_AGENTS, useAccess } from "@/stores/access";
 import { useChat } from "@/stores/chat";
@@ -55,7 +57,9 @@ export const ErrorItem = memo(function ErrorItem({
   }, [active, resending, threadId]);
 
   const resendDisabled = active || resending;
-  const fixable = item.issue !== null && MANAGED_AGENTS.includes(agent);
+  // Never run local CLI access checks or show local install/login buttons for remote/mobile chats.
+  const isLocal = !IS_PHONE_APP && deviceOfThread(threadId) === null;
+  const fixable = isLocal && item.issue !== null && MANAGED_AGENTS.includes(agent);
   if (!fixable || item.issue === null) {
     return (
       <Alert variant="destructive" className="px-4 py-3">

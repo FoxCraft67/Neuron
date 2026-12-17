@@ -43,6 +43,13 @@ struct BackgroundTask {
     task_id: Option<String>,
 }
 
+struct PendingPermission {
+    tool_name: String,
+    description: String,
+    input: Value,
+    seq: u64,
+}
+
 struct ActiveSession {
     commands: mpsc::UnboundedSender<SessionCommand>,
     pid: Option<u32>,
@@ -54,8 +61,10 @@ struct ActiveSession {
     bg_tasks: HashMap<String, BackgroundTask>,
     /// Unique per spawn, so a late `Exited` from an old process never removes a newer session.
     generation: u64,
-    /// Pending permission requests: request id → (tool name, tool input echoed back on allow).
-    pending: HashMap<String, (String, Value)>,
+    /// Pending permission requests: request id → live approval details (included in history while unanswered).
+    pending: HashMap<String, PendingPermission>,
+    /// Monotonic sequence for ordering live pending permissions deterministically in history.
+    pending_seq: u64,
     /// Events Neuron itself feeds into the pump, in order with the CLI's (status after an approval).
     inject: mpsc::UnboundedSender<AdapterEvent>,
     stop_requested: bool,
@@ -66,6 +75,8 @@ struct ActiveSession {
     busy: bool,
     /// When the current turn's first prompt was sent (total time shown under the turn).
     turn_started: Option<Instant>,
+    /// Effective permission mode of the current turn (`"plan"` only if the turn stayed in Plan mode).
+    turn_permission_mode: Option<String>,
     /// Last time the session became idle (idle-shutdown reaper).
     idle_since: Instant,
     /// Cross-device workspace target when this session operates on another paired device.
@@ -80,6 +91,19 @@ struct ActiveSession {
     task_plan: TaskPlanTracker,
     /// Scoped MCP session token issued for this active session (revoked on shutdown/exit).
     mcp_token: Option<String>,
+}
+
+impl ActiveSession {
+    fn pids(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = self.pid.into_iter().collect();
+        if let Some(turn) = &self.turn_pid {
+            let pid = turn.load(std::sync::atomic::Ordering::Acquire);
+            if pid != 0 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
 }
 
 pub struct AgentRegistry {
@@ -529,20 +553,38 @@ impl AgentRegistry {
                     return Err(err);
                 }
             };
-            // Stopped while the process was starting: keep it (the next message reuses it) but never send this one.
-            if self.pending_stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread_id) {
+            // Stopped while the process was starting (or right after insertion): never send this prompt.
+            let stopped_before_send =
+                self.pending_stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread_id)
+                    || self.lock().get(thread_id).is_some_and(|s| s.stop_requested);
+            if stopped_before_send {
                 tracing::info!(thread = %thread_id, "prompt dropped: stopped while the agent was starting");
                 return Ok(());
             }
             let turn = crate::agents::UserTurn { text: text.clone(), attachments: attachments.clone() };
-            if sender.send(SessionCommand::Prompt(turn)).is_ok() {
-                if let Some(s) = self.lock().get_mut(thread_id) {
-                    if !s.busy {
-                        s.turn_started = Some(Instant::now());
+            let sent_ok = {
+                let mut sessions = self.lock();
+                if let Some(s) = sessions.get_mut(thread_id) {
+                    if s.stop_requested {
+                        tracing::info!(thread = %thread_id, "prompt dropped: session already stopping");
+                        return Ok(());
                     }
-                    s.busy = true;
-                    s.task_plan.mark_new_turn();
+                    if sender.send(SessionCommand::Prompt(turn)).is_ok() {
+                        if !s.busy {
+                            s.turn_started = Some(Instant::now());
+                            s.turn_permission_mode = Some(s.permission_mode.clone());
+                        }
+                        s.busy = true;
+                        s.task_plan.mark_new_turn();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
                 }
+            };
+            if sent_ok {
                 return Ok(());
             }
             // The process died between spawn and send: drop it and retry once with a fresh one.
@@ -699,12 +741,14 @@ impl AgentRegistry {
                 bg_tasks: HashMap::new(),
                 generation: gen_id,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: false,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: runtime.workspace.clone(),
                 permission_mode: runtime.permission_mode.clone(),
@@ -727,6 +771,27 @@ impl AgentRegistry {
         Ok(commands)
     }
 
+    /// Active unanswered permission requests for `thread_id`, in arrival order (appended to thread history so
+    /// reconnecting clients / mobile resume never lose a pending approval, plan-approval, or question card).
+    pub fn pending_items(&self, thread_id: &str) -> Vec<crate::db::chat::ChatItem> {
+        let sessions = self.lock();
+        let Some(session) = sessions.get(thread_id) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(&String, &PendingPermission)> = session.pending.iter().collect();
+        entries.sort_by_key(|(_, entry)| entry.seq);
+        entries
+            .into_iter()
+            .map(|(id, entry)| crate::db::chat::ChatItem::Permission {
+                id: id.clone(),
+                tool_name: entry.tool_name.clone(),
+                description: entry.description.clone(),
+                input: entry.input.clone(),
+                state: crate::db::chat::PermissionState::Pending,
+            })
+            .collect()
+    }
+
     /// `answers`: replies to Claude's `AskUserQuestion` (question text → chosen label(s) or custom text), added to
     /// the tool input on allow — that is how Claude Code receives them.
     pub fn respond_permission(
@@ -741,7 +806,7 @@ impl AgentRegistry {
         let session = sessions.get_mut(thread_id).ok_or_else(|| {
             AppError::NotFound(crate::tr!("aucune session active pour ce thread", "no active session for this chat"))
         })?;
-        let (tool_name, mut input) = session.pending.remove(request_id).ok_or_else(|| {
+        let PendingPermission { tool_name, mut input, .. } = session.pending.remove(request_id).ok_or_else(|| {
             AppError::NotFound(crate::tr!("demande de permission expirée", "permission request expired"))
         })?;
         // Answered: the chat no longer waits on the user (the approved tool may run for a long time before the
@@ -837,6 +902,11 @@ impl AgentRegistry {
                                 return false;
                             }
                             s.permission_mode = mode.to_string();
+                            // Leaving Plan mode mid-turn means the turn is no longer a pure Plan turn;
+                            // entering Plan mode mid-turn must NOT retroactively mark an execution turn as `"plan"`.
+                            if s.busy && mode != "plan" {
+                                s.turn_permission_mode = Some(mode.to_string());
+                            }
                         }
                         s.plan_auto_approve = plan_auto_approve;
 
@@ -844,14 +914,18 @@ impl AgentRegistry {
                         let eligible_ids: Vec<String> = s
                             .pending
                             .iter()
-                            .filter(|(_, (tool_name, _))| {
-                                should_auto_approve_permission(&s.permission_mode, s.plan_auto_approve, tool_name)
+                            .filter(|(_, entry)| {
+                                should_auto_approve_permission(
+                                    &s.permission_mode,
+                                    s.plan_auto_approve,
+                                    &entry.tool_name,
+                                )
                             })
                             .map(|(req_id, _)| req_id.clone())
                             .collect();
                         let mut last_activity: Option<(ThreadStatus, Option<String>)> = None;
                         for req_id in eligible_ids {
-                            if let Some((tool_name, input)) = s.pending.remove(&req_id) {
+                            if let Some(PendingPermission { tool_name, input, .. }) = s.pending.remove(&req_id) {
                                 let activity = tool_activity(&tool_name, &input);
                                 if s.commands
                                     .send(SessionCommand::Permission(PermissionDecision {
@@ -888,7 +962,7 @@ impl AgentRegistry {
 
     /// Stop the current turn: interrupt, then kill the process tree if it doesn't comply in time.
     pub fn stop(self: &Arc<Self>, events: &Arc<dyn EventSink>, db: &Db, thread_id: &str) -> AppResult<()> {
-        let pid = {
+        let stop_gen = {
             let mut sessions = self.lock();
             let Some(session) = sessions.get_mut(thread_id) else {
                 // No process yet (still starting): remember the stop and end the turn now.
@@ -918,7 +992,7 @@ impl AgentRegistry {
             };
             session.stop_requested = true;
             // Deny pending permissions so the agent is not left waiting.
-            for (request_id, (_, input)) in session.pending.drain() {
+            for (request_id, PendingPermission { input, .. }) in session.pending.drain() {
                 let _ = session.commands.send(SessionCommand::Permission(PermissionDecision {
                     request_id,
                     allow: false,
@@ -928,24 +1002,39 @@ impl AgentRegistry {
                 }));
             }
             let _ = session.commands.send(SessionCommand::Interrupt);
-            session.pid
+            session.generation
         };
 
         let registry = Arc::clone(self);
         let (events, db, id) = (Arc::clone(events), db.clone(), thread_id.to_string());
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(STOP_GRACE).await;
-            let still_stopping = registry.lock().get(&id).is_some_and(|s| s.stop_requested);
-            if still_stopping {
-                tracing::warn!(thread = %id, "interrupt ignored, killing process tree");
-                if let Some(pid) = pid {
-                    kill_process_tree(pid);
+            let forced = {
+                let mut sessions = registry.lock();
+                if sessions.get(&id).is_some_and(|s| s.generation == stop_gen && s.stop_requested) {
+                    sessions.remove(&id).map(|mut s| {
+                        let pids = s.pids();
+                        let dangling = s.subagents.finish_all();
+                        let bg_ids: Vec<String> = s.bg_tasks.into_keys().collect();
+                        if let Some(tok) = s.mcp_token.as_deref() {
+                            registry.control_auth.revoke_token(tok);
+                        }
+                        (pids, dangling, bg_ids)
+                    })
+                } else {
+                    None
                 }
-                let (dangling, bg_ids) = registry
-                    .lock()
-                    .remove(&id)
-                    .map(|mut s| (s.subagents.finish_all(), s.bg_tasks.into_keys().collect::<Vec<_>>()))
-                    .unwrap_or_default();
+            };
+            if let Some((pids, dangling, bg_ids)) = forced {
+                tracing::warn!(thread = %id, ?pids, "interrupt ignored, killing process tree");
+                if !pids.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        for pid in pids {
+                            kill_process_tree(pid);
+                        }
+                    })
+                    .await;
+                }
                 let tid = id.clone();
                 let _ = db
                     .call(move |c| {
@@ -998,7 +1087,7 @@ impl AgentRegistry {
             }
             session.shutdown_requested = true;
             let _ = session.commands.send(SessionCommand::Shutdown);
-            if let Some(pid) = session.pid {
+            for pid in session.pids() {
                 kill_process_tree(pid);
             }
         }
@@ -1009,13 +1098,7 @@ impl AgentRegistry {
         self.lock()
             .iter()
             .filter_map(|(id, s)| {
-                let mut pids: Vec<u32> = s.pid.into_iter().collect();
-                if let Some(turn) = &s.turn_pid {
-                    let pid = turn.load(std::sync::atomic::Ordering::Relaxed);
-                    if pid != 0 {
-                        pids.push(pid);
-                    }
-                }
+                let pids = s.pids();
                 (!pids.is_empty()).then(|| (id.clone(), pids))
             })
             .collect()
@@ -1141,7 +1224,7 @@ impl AgentRegistry {
                 self.control_auth.revoke_token(tok);
             }
             let _ = session.commands.send(SessionCommand::Shutdown);
-            if let Some(pid) = session.pid {
+            for pid in session.pids() {
                 kill_process_tree(pid);
             }
         }
@@ -1240,6 +1323,7 @@ impl AgentRegistry {
                 if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation && !s.busy) {
                     s.busy = true;
                     s.turn_started.get_or_insert_with(Instant::now);
+                    s.turn_permission_mode.get_or_insert_with(|| s.permission_mode.clone());
                 }
             }
             match event {
@@ -1299,18 +1383,26 @@ impl AgentRegistry {
                     }
                 }
                 AdapterEvent::ModeChanged(mode) => {
-                    let plan_auto_approve = {
+                    let (superseded, plan_auto_approve) = {
                         let mut sessions = self.lock();
-                        if let Some(s) = sessions.get_mut(&id) {
-                            let next_auto =
-                                mode == "plan" && (s.plan_auto_approve || s.permission_mode == "bypassPermissions");
-                            s.permission_mode = mode.clone();
-                            s.plan_auto_approve = next_auto;
-                            next_auto
-                        } else {
-                            false
+                        match sessions.get_mut(&id) {
+                            Some(s) if s.generation == generation => {
+                                let next_auto =
+                                    mode == "plan" && (s.plan_auto_approve || s.permission_mode == "bypassPermissions");
+                                s.permission_mode = mode.clone();
+                                s.plan_auto_approve = next_auto;
+                                if s.busy && mode != "plan" {
+                                    s.turn_permission_mode = Some(mode.clone());
+                                }
+                                (false, next_auto)
+                            }
+                            Some(_) => (true, false),
+                            None => (false, false),
                         }
                     };
+                    if superseded {
+                        continue;
+                    }
                     let (tid, m) = (id.clone(), mode.clone());
                     persist!(move |c| threads::set_permission_mode(c, &tid, &m, plan_auto_approve));
                     emit(sink, &id, AgentEvent::PermissionModeChanged { mode, plan_auto_approve });
@@ -1379,7 +1471,7 @@ impl AgentRegistry {
                         },
                     );
                     if is_task_launcher {
-                        if let Some(s) = self.lock().get_mut(&id) {
+                        if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation) {
                             s.subagents.task_started(&tool_id, background);
                         }
                         let ts = now_ms();
@@ -1446,7 +1538,7 @@ impl AgentRegistry {
                             },
                         );
                     } else if let Some((found, command_line)) = launched {
-                        if let Some(s) = self.lock().get_mut(&id) {
+                        if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation) {
                             s.subagents.command_started(&tool_id, found.key, background);
                         }
                         let ts = now_ms();
@@ -1510,7 +1602,7 @@ impl AgentRegistry {
                     // The command of a sub-agent returned: over, unless it runs in the background.
                     let (returned, fg_task_ended) = {
                         let mut sessions = self.lock();
-                        if let Some(s) = sessions.get_mut(&id) {
+                        if let Some(s) = sessions.get_mut(&id).filter(|s| s.generation == generation) {
                             if s.subagents.is_tracked_command(&tool_id) {
                                 (Some(s.subagents.command_returned(&tool_id, Instant::now())), false)
                             } else {
@@ -1751,27 +1843,46 @@ impl AgentRegistry {
                     }
                 }
                 AdapterEvent::PermissionRequest { request_id, tool_name, description, input, .. } => {
-                    let auto_approved = {
-                        let sessions = self.lock();
-                        sessions.get(&id).is_some_and(|s| {
-                            should_auto_approve_permission(&s.permission_mode, s.plan_auto_approve, &tool_name)
-                                && s.commands
-                                    .send(SessionCommand::Permission(PermissionDecision {
-                                        request_id: request_id.clone(),
-                                        allow: true,
-                                        input: input.clone(),
-                                        message: None,
-                                        mode: None,
-                                    }))
-                                    .is_ok()
-                        })
+                    let (superseded, auto_approved) = {
+                        let mut sessions = self.lock();
+                        match sessions.get_mut(&id) {
+                            Some(s) if s.generation == generation => {
+                                let auto =
+                                    should_auto_approve_permission(&s.permission_mode, s.plan_auto_approve, &tool_name)
+                                        && s.commands
+                                            .send(SessionCommand::Permission(PermissionDecision {
+                                                request_id: request_id.clone(),
+                                                allow: true,
+                                                input: input.clone(),
+                                                message: None,
+                                                mode: None,
+                                            }))
+                                            .is_ok();
+                                if !auto {
+                                    s.pending_seq = s.pending_seq.saturating_add(1);
+                                    let seq = s.pending_seq;
+                                    s.pending.insert(
+                                        request_id.clone(),
+                                        PendingPermission {
+                                            tool_name: tool_name.clone(),
+                                            description: description.clone(),
+                                            input: input.clone(),
+                                            seq,
+                                        },
+                                    );
+                                }
+                                (false, auto)
+                            }
+                            Some(_) => (true, false),
+                            None => (false, false),
+                        }
                     };
+                    if superseded {
+                        continue;
+                    }
                     if auto_approved {
                         tracing::debug!(thread = %id, tool = %tool_name, "auto-approved permission in plan/bypass mode");
                         continue;
-                    }
-                    if let Some(s) = self.lock().get_mut(&id) {
-                        s.pending.insert(request_id.clone(), (tool_name.clone(), input.clone()));
                     }
                     let detail = Some(tool_name.clone());
                     let (_, status_changed, detail) =
@@ -1811,13 +1922,16 @@ impl AgentRegistry {
                     }
                     let mut wall_ms = None;
                     let mut dangling_subs = Vec::new();
+                    let mut turn_mode = None;
                     if let Some(s) = self.lock().get_mut(&id).filter(|s| s.generation == generation) {
                         s.busy = false;
                         s.idle_since = Instant::now();
                         wall_ms =
                             s.turn_started.take().map(|t| i64::try_from(t.elapsed().as_millis()).unwrap_or(i64::MAX));
+                        turn_mode = Some(s.turn_permission_mode.take().unwrap_or_else(|| s.permission_mode.clone()));
                         dangling_subs = s.subagents.finish_all();
                     }
+                    let turn_mode = turn_mode.unwrap_or_else(|| rt.permission_mode.clone());
                     let mut error = error;
                     let stale_resume = !stopped
                         && resumed_from.is_some()
@@ -1838,7 +1952,8 @@ impl AgentRegistry {
                     cumulative.add(&usage);
                     let silent = std::mem::take(&mut command_turn) && usage.total() == 0 && usage.cost_usd == 0.0;
                     {
-                        let (tid, project, m, agent) = (id.clone(), rt.project_id.clone(), model.clone(), rt.agent);
+                        let (tid, project, m, agent, turn_mode_db) =
+                            (id.clone(), rt.project_id.clone(), model.clone(), rt.agent, turn_mode.clone());
                         let err = error.clone().filter(|_| !stopped);
                         persist!(move |c| {
                             let now = now_ms();
@@ -1864,13 +1979,26 @@ impl AgentRegistry {
                                 &tid,
                                 "turn",
                                 "",
-                                Some(&json!({ "usage": usage, "durationMs": duration_ms })),
+                                Some(&json!({
+                                    "usage": usage,
+                                    "durationMs": duration_ms,
+                                    "permissionMode": turn_mode_db,
+                                })),
                                 now,
                             )?;
                             chat::close_dangling_tools(c, &tid, now)
                         });
                     }
-                    emit(sink, &id, AgentEvent::TokenUsageUpdate { delta: usage, cumulative, duration_ms });
+                    emit(
+                        sink,
+                        &id,
+                        AgentEvent::TokenUsageUpdate {
+                            delta: usage,
+                            cumulative,
+                            duration_ms,
+                            permission_mode: Some(turn_mode),
+                        },
+                    );
                     let text = std::mem::take(&mut last_text);
                     if !silent && !stopped {
                         use crate::agents::summary::{TurnOutcome, turn_marker};
@@ -2030,8 +2158,19 @@ impl AgentRegistry {
                     output,
                     message_count,
                 } => {
-                    if let Some(s) = self.lock().get_mut(&id) {
-                        s.subagents.task_update(&tool_call_id, status);
+                    let superseded = {
+                        let mut sessions = self.lock();
+                        match sessions.get_mut(&id) {
+                            Some(s) if s.generation == generation => {
+                                s.subagents.task_update(&tool_call_id, status);
+                                false
+                            }
+                            Some(_) => true,
+                            None => false,
+                        }
+                    };
+                    if superseded {
+                        continue;
                     }
                     let ts = now_ms();
                     let ended_at = (status != SubagentStatus::Running).then_some(ts);
@@ -2086,11 +2225,11 @@ impl AgentRegistry {
                 }
                 AdapterEvent::Warning(w) => tracing::debug!(thread = %id, "{w}"),
                 AdapterEvent::Exited { code, stderr_tail } => {
-                    let (stopped, shutdown, dangling_subs, running_now) = {
+                    let (stopped, shutdown, was_busy, dangling_subs, running_now) = {
                         let mut sessions = self.lock();
                         let flags = match sessions.get(&id) {
-                            Some(s) if s.generation == generation => (s.stop_requested, s.shutdown_requested),
-                            _ => (false, true),
+                            Some(s) if s.generation == generation => (s.stop_requested, s.shutdown_requested, s.busy),
+                            _ => (false, true, false),
                         };
                         let dangling = if sessions.get(&id).is_some_and(|s| s.generation == generation) {
                             sessions
@@ -2104,7 +2243,7 @@ impl AgentRegistry {
                             Vec::new()
                         };
                         let running_now = sessions.get(&id).map_or(0, |s| s.bg_tasks.len() as u32);
-                        (flags.0, flags.1, dangling, running_now)
+                        (flags.0, flags.1, flags.2, dangling, running_now)
                     };
                     if !bg_tool_ids.is_empty() {
                         let ids: Vec<String> = bg_tool_ids.drain().collect();
@@ -2141,8 +2280,8 @@ impl AgentRegistry {
                         }
                         finish_subagents(sink, &id, dangling_subs, SubagentStatus::Failed);
                     }
-                    let was_active = last_status.as_ref().is_some_and(|(s, _)| s.is_active());
-                    tracing::info!(thread = %id, ?code, was_active, "agent session exited");
+                    let was_active = was_busy || last_status.as_ref().is_some_and(|(s, _)| s.is_active());
+                    tracing::info!(thread = %id, ?code, was_active, was_busy, "agent session exited");
                     if stopped && !shutdown {
                         // Stop on an agent without an interrupt message = kill: that's a cancellation — also when
                         // it was killed before reporting anything (Antigravity still starting: no status yet).
@@ -2286,8 +2425,24 @@ mod tests {
         let (commands, mut sent) = mpsc::unbounded_channel();
         let (inject, mut injected) = mpsc::unbounded_channel();
         let pending = HashMap::from([
-            ("r1".to_string(), ("Bash".to_string(), json!({ "command": "cargo build" }))),
-            ("r2".to_string(), ("Read".to_string(), json!({ "file_path": "/a.rs" }))),
+            (
+                "r1".to_string(),
+                PendingPermission {
+                    tool_name: "Bash".to_string(),
+                    description: String::new(),
+                    input: json!({ "command": "cargo build" }),
+                    seq: 1,
+                },
+            ),
+            (
+                "r2".to_string(),
+                PendingPermission {
+                    tool_name: "Read".to_string(),
+                    description: String::new(),
+                    input: json!({ "file_path": "/a.rs" }),
+                    seq: 2,
+                },
+            ),
         ]);
         registry.lock().insert(
             "t".into(),
@@ -2299,12 +2454,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending,
+                pending_seq: 2,
                 inject,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "manual".into(),
@@ -2432,12 +2589,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject: inj_tx,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now() - Duration::from_secs(600),
                 workspace: None,
                 permission_mode: "manual".into(),
@@ -2805,12 +2964,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject: inj_tx,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "manual".into(),
@@ -2969,12 +3130,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject: inj_tx,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "manual".into(),
@@ -3058,6 +3221,7 @@ mod tests {
             .unwrap();
         wait_plan_events(3).await;
 
+        registry.lock().get_mut("tp2").unwrap().shutdown_requested = true;
         ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
         drop(ev_tx);
         pump_handle.await.unwrap();
@@ -3139,12 +3303,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject: inj_tx,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: Some(Instant::now()),
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "manual".into(),
@@ -3295,8 +3461,24 @@ mod tests {
         let (commands, mut sent) = mpsc::unbounded_channel();
         let (inject, mut injected) = mpsc::unbounded_channel();
         let mut pending = HashMap::new();
-        pending.insert("r_bash".into(), ("Bash".into(), json!({"command": "ls -la"})));
-        pending.insert("r_exit".into(), ("ExitPlanMode".into(), json!({"plan": "1. Do X"})));
+        pending.insert(
+            "r_bash".into(),
+            PendingPermission {
+                tool_name: "Bash".into(),
+                description: String::new(),
+                input: json!({"command": "ls -la"}),
+                seq: 1,
+            },
+        );
+        pending.insert(
+            "r_exit".into(),
+            PendingPermission {
+                tool_name: "ExitPlanMode".into(),
+                description: String::new(),
+                input: json!({"plan": "1. Do X"}),
+                seq: 2,
+            },
+        );
         registry.lock().insert(
             "t".into(),
             ActiveSession {
@@ -3307,12 +3489,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending,
+                pending_seq: 2,
                 inject,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: None,
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "plan".into(),
@@ -3341,7 +3525,15 @@ mod tests {
             let mut lock = registry.lock();
             let s = lock.get_mut("t").unwrap();
             s.pending.remove("r_exit");
-            s.pending.insert("r_bash2".into(), ("Bash".into(), json!({"command": "cargo test"})));
+            s.pending.insert(
+                "r_bash2".into(),
+                PendingPermission {
+                    tool_name: "Bash".into(),
+                    description: String::new(),
+                    input: json!({"command": "cargo test"}),
+                    seq: 3,
+                },
+            );
         }
         assert!(registry.set_mode_live(&sink, "t", AgentKind::ClaudeCode, "bypassPermissions", false));
         assert!(matches!(sent.try_recv(), Ok(SessionCommand::SetMode(m)) if m == "bypassPermissions"));
@@ -3401,12 +3593,14 @@ mod tests {
                 bg_tasks: HashMap::new(),
                 generation: 1,
                 pending: HashMap::new(),
+                pending_seq: 0,
                 inject: inj_tx,
                 stop_requested: false,
                 shutdown_requested: false,
                 stale: false,
                 busy: true,
                 turn_started: Some(Instant::now()),
+                turn_permission_mode: None,
                 idle_since: Instant::now(),
                 workspace: None,
                 permission_mode: "plan".into(),
@@ -3484,6 +3678,239 @@ mod tests {
             .filter_map(|e| e["event"]["requestId"].as_str().map(str::to_string))
             .collect();
         assert_eq!(perm_ids, vec!["req_edit".to_string(), "req_exit".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pump_persists_turn_permission_mode_and_exited_while_busy_marks_error() {
+        use crate::db::chat::ChatItem;
+        use crate::events::{AGENT_EVENT_CHANNEL, EventSink};
+        use crate::state::{AppPaths, AppState};
+        use std::sync::Mutex;
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-reg-stab-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let sink = Arc::new(Collector(Mutex::new(Vec::new())));
+        let state = Arc::new(AppState::open(paths, sink.clone(), Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd, permission_mode)
+                     VALUES ('t_plan', 'antigravity', 'Plan', 'thinking', 1, 1, '.', 'plan')",
+                    [],
+                )?;
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd, permission_mode)
+                     VALUES ('t_crash', 'codex', 'Crash', 'starting', 1, 1, '.', 'acceptEdits')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 1. Plan turn persists `permission_mode = Some("plan")` in DB and emits it in TokenUsageUpdate.
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        state.agents.lock().insert(
+            "t_plan".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                pending_seq: 0,
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: Some(Instant::now()),
+                turn_permission_mode: Some("plan".into()),
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "plan".into(),
+                plan_auto_approve: false,
+                remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
+            },
+        );
+        let rt_plan = ThreadRuntime {
+            id: "t_plan".into(),
+            agent: AgentKind::Antigravity,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "plan".into(),
+            plan_auto_approve: false,
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Plan".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+        let h1 = tokio::spawn(Arc::clone(&state.agents).pump(Arc::clone(&state), rt_plan, ev_rx, inj_rx, 1, None));
+        ev_tx
+            .send(AdapterEvent::TurnComplete {
+                usage: TokenUsage { input: 10, output: 20, cache_read: 0, cache_write: 0, cost_usd: 0.01 },
+                duration_ms: Some(500),
+                error: None,
+            })
+            .unwrap();
+        drop(ev_tx);
+        h1.await.unwrap();
+
+        let history = state.db.call(|c| chat::history(c, "t_plan")).await.unwrap();
+        assert!(history.iter().any(|item| matches!(
+            item,
+            ChatItem::Turn { permission_mode, .. } if permission_mode.as_deref() == Some("plan")
+        )));
+        let emitted_plan_turn = sink.0.lock().unwrap().iter().any(|e| {
+            e["threadId"] == "t_plan"
+                && e["event"]["kind"] == "TokenUsageUpdate"
+                && e["event"]["permissionMode"] == "plan"
+        });
+        assert!(emitted_plan_turn);
+
+        // 2. Exited while busy before any Status event transitions thread to Error (never stuck in Starting).
+        let (cmd_tx2, _cmd_rx2) = mpsc::unbounded_channel();
+        let (ev_tx2, ev_rx2) = mpsc::unbounded_channel();
+        let (inj_tx2, inj_rx2) = mpsc::unbounded_channel();
+        state.agents.lock().insert(
+            "t_crash".into(),
+            ActiveSession {
+                commands: cmd_tx2,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                pending_seq: 0,
+                inject: inj_tx2,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: Some(Instant::now()),
+                turn_permission_mode: Some("acceptEdits".into()),
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "acceptEdits".into(),
+                plan_auto_approve: false,
+                remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
+            },
+        );
+        let rt_crash = ThreadRuntime {
+            id: "t_crash".into(),
+            agent: AgentKind::Codex,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "acceptEdits".into(),
+            plan_auto_approve: false,
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "Crash".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+        let h2 = tokio::spawn(Arc::clone(&state.agents).pump(Arc::clone(&state), rt_crash, ev_rx2, inj_rx2, 1, None));
+        ev_tx2.send(AdapterEvent::Exited { code: Some(1), stderr_tail: "boom".into() }).unwrap();
+        drop(ev_tx2);
+        h2.await.unwrap();
+
+        let status: String = state
+            .db
+            .call(|c| Ok(c.query_row("SELECT status FROM threads WHERE id = 't_crash'", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(status, "error");
+
+        // 3. pending_items returns active pending permissions sorted by arrival sequence.
+        let (cmd_tx3, _cmd_rx3) = mpsc::unbounded_channel();
+        let (inj_tx3, _inj_rx3) = mpsc::unbounded_channel();
+        let mut pending = HashMap::new();
+        pending.insert(
+            "req_b".into(),
+            PendingPermission {
+                tool_name: "ExitPlanMode".into(),
+                description: "Approve plan".into(),
+                input: json!({"plan": "Steps"}),
+                seq: 2,
+            },
+        );
+        pending.insert(
+            "req_a".into(),
+            PendingPermission {
+                tool_name: "Bash".into(),
+                description: "Run cmd".into(),
+                input: json!({"command": "echo hi"}),
+                seq: 1,
+            },
+        );
+        state.agents.lock().insert(
+            "t_perm".into(),
+            ActiveSession {
+                commands: cmd_tx3,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending,
+                pending_seq: 2,
+                inject: inj_tx3,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: None,
+                turn_permission_mode: None,
+                idle_since: Instant::now(),
+                workspace: None,
+                permission_mode: "plan".into(),
+                plan_auto_approve: false,
+                remote_changes: Vec::new(),
+                task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
+            },
+        );
+        let items = state.agents.pending_items("t_perm");
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0], ChatItem::Permission { id, tool_name, description, state, .. }
+            if id == "req_a" && tool_name == "Bash" && description == "Run cmd" && *state == chat::PermissionState::Pending));
+        assert!(matches!(&items[1], ChatItem::Permission { id, tool_name, .. }
+            if id == "req_b" && tool_name == "ExitPlanMode"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

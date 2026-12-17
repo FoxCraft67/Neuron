@@ -92,9 +92,9 @@ export function DraftChat({
   const lastCheckedDeviceRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (lastCheckedDeviceRef.current === aiDevice) return;
-    if (!providersLoaded) return;
+    if (!providersLoaded || deviceProviders.length === 0) return;
     lastCheckedDeviceRef.current = aiDevice;
-    if (deviceProviders.length === 0) return;
+    let sanitizedLocal: ChatSettings | null = null;
     setSettings((cur) => {
       if (cur.model !== null && !findModel(deviceProviders, cur.agent, cur.model)) {
         return { ...cur, model: null, effort: null };
@@ -102,11 +102,12 @@ export function DraftChat({
       const nextEffort = sanitizeEffort(deviceProviders, cur.agent, cur.model, cur.effort);
       if (nextEffort !== cur.effort) {
         const next = { ...cur, effort: nextEffort };
-        saveChatDefaults(next);
+        if (aiDevice === null) sanitizedLocal = next;
         return next;
       }
       return cur;
     });
+    if (sanitizedLocal) saveChatDefaults(sanitizedLocal);
   }, [aiDevice, deviceProviders, providersLoaded]);
 
   useEffect(() => {
@@ -158,6 +159,7 @@ export function DraftChat({
         return false;
       }
       try {
+        const wantedPlanBypass = settings.permissionMode === "plan" && Boolean(settings.planAutoApprove);
         const chat = await startChatWithDevices({
           input: {
             agent: settings.agent,
@@ -165,7 +167,7 @@ export function DraftChat({
             model: settings.model,
             effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
             permissionMode: settings.permissionMode,
-            planAutoApprove: settings.permissionMode === "plan" && Boolean(settings.planAutoApprove),
+            planAutoApprove: wantedPlanBypass,
             title: null,
             projectId,
             prompt: text,
@@ -177,6 +179,13 @@ export function DraftChat({
           workspaceCwd: cwd || null,
         });
         useLive.getState().hydrate([chat]);
+        if (wantedPlanBypass && chat.planAutoApprove !== true) {
+          toast({
+            tone: "warn",
+            title: t("chat.planBypassUnsupportedTitle"),
+            description: t("chat.planBypassUnsupportedDesc"),
+          });
+        }
         useUi.getState().focusThread(chat.id);
         void useNav.getState().load();
         useDashboard.getState().scheduleRefresh();

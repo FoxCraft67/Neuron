@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
-import { STATUS, TONE_BG } from "@/lib/status";
+import { statusMeta, TONE_BG } from "@/lib/status";
 import { useDevices } from "@/stores/devices";
 import { type Attention, useLive } from "@/stores/live";
 import { useNav } from "@/stores/nav";
@@ -48,7 +48,7 @@ export function HomeScreen({
   const runningIds = useLive(
     useShallow((s) =>
       Object.values(s.threads)
-        .filter((x) => STATUS[x.status].active && s.attention[x.id] === undefined)
+        .filter((x) => statusMeta(x.status).active && s.attention[x.id] === undefined)
         .sort((a, b) => b.runStartedAt - a.runStartedAt)
         .map((x) => x.id),
     ),

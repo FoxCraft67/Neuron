@@ -73,7 +73,7 @@ export function DevicePairingCard() {
   const [copied, setCopied] = useState(false);
 
   const prevPairingRef = useRef<PairingCode | null>(null);
-  const clientsBeforePairingRef = useRef<Set<string> | null>(null);
+  const clientsBeforePairingRef = useRef<Map<string, number | null> | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -86,12 +86,14 @@ export function DevicePairingCard() {
     const prevPairing = prevPairingRef.current;
 
     if (prevPairing === null && pairing !== null) {
-      clientsBeforePairingRef.current = new Set(clients.map((c) => c.nodeId));
+      clientsBeforePairingRef.current = new Map(clients.map((c) => [c.nodeId, c.lastSeen]));
     } else if (prevPairing !== null && pairing === null && clientsBeforePairingRef.current !== null) {
       const before = clientsBeforePairingRef.current;
       clientsBeforePairingRef.current = null;
       for (const client of clients) {
-        if (!before.has(client.nodeId)) {
+        const hadClient = before.has(client.nodeId);
+        const prevSeen = before.get(client.nodeId) ?? null;
+        if (!hadClient || (client.lastSeen !== null && (prevSeen === null || client.lastSeen > prevSeen))) {
           toast({
             tone: "ok",
             title: t("settings.devicesPairedClient", { name: client.name }),

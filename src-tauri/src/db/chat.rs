@@ -145,6 +145,10 @@ pub enum ChatItem {
         duration_ms: Option<i64>,
         #[ts(type = "number")]
         ts: i64,
+        /// Effective permission mode the turn ran under (`"plan"` only when the turn stayed in Plan mode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        permission_mode: Option<String>,
     },
     /// System line injected when a background task finishes (not typed by the user).
     TaskNotification {
@@ -401,6 +405,7 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
                         .unwrap_or_default(),
                     duration_ms: meta.get("durationMs").and_then(Value::as_i64),
                     ts,
+                    permission_mode: meta.get("permissionMode").and_then(Value::as_str).map(str::to_string),
                 }
             }
             "task_plan" => {

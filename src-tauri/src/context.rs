@@ -143,7 +143,14 @@ pub fn write_context(root: &Path, content: &str) -> AppResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, content)?;
+    // Atomic temp+rename so crashes or concurrent UI/MCP edits never leave a truncated `.neuron/context.md`.
+    let tmp_name = format!("context.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
+    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    std::fs::write(&tmp, content)?;
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 

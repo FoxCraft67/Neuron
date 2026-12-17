@@ -13,6 +13,7 @@ import { t } from "@/i18n";
  */
 export const PlanFollowUp = memo(function PlanFollowUp({ threadId }: { threadId: string }) {
   const [busy, setBusy] = useState(false);
+  const planAutoApprove = useLive((s) => s.threads[threadId]?.planAutoApprove ?? false);
 
   const run = async (permissionMode: string) => {
     const thread = useLive.getState().threads[threadId];
@@ -40,9 +41,22 @@ export const PlanFollowUp = memo(function PlanFollowUp({ threadId }: { threadId:
       <p className="min-w-0 flex-1 text-sm text-muted-foreground">
         {t("chat.planModeHint")}
       </p>
-      <Button size="sm" disabled={busy} onClick={() => void run("acceptEdits")}>
-        {t("chat.runPlan")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void run("acceptEdits")}>
+          {t("chat.runPlan")}
+        </Button>
+        {planAutoApprove && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-warn hover:text-warn"
+            disabled={busy}
+            onClick={() => void run("bypassPermissions")}
+          >
+            {t("chat.runBypass")}
+          </Button>
+        )}
+      </div>
     </div>
   );
 });

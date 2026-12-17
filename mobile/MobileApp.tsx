@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { ChevronLeft, House, MessagesSquare, Monitor, Settings } from "lucide-react";
 import { cn } from "cn";
 import { DeleteChatDialog } from "@/components/chat/DeleteChatDialog";
+import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { ScrollRootContext } from "@/components/shell/ScrollRoot";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
@@ -9,8 +10,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAgentEventBridge } from "@/hooks/useAgentEventBridge";
 import { useRemoteDevices } from "@/hooks/useRemoteDevices";
 import { t } from "@/i18n";
+import { connectedHosts, deviceOfThread } from "@/lib/deviceRouting";
 import { events, ipc, isTauri, notify, remote } from "@/lib/ipc";
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useDevices } from "@/stores/devices";
@@ -42,12 +44,25 @@ setNavChatLimit(150);
 function useChatSync(): void {
   useEffect(() => {
     const load = () => void useNav.getState().load();
+    const tick = () => {
+      if (document.visibilityState !== "visible" || connectedHosts().length === 0) return;
+      load();
+    };
     load();
-    const timer = window.setInterval(load, CHATS_REFRESH_MS);
+    const timer = window.setInterval(tick, CHATS_REFRESH_MS);
     let unlisten: (() => void) | null = null;
     let disposed = false;
     void events
-      .onRemoteResync(load)
+      .onRemoteResync(() => {
+        // Refresh connected hosts first so `useNav.load()` never runs against a stale empty host list.
+        void useDevices
+          .getState()
+          .load()
+          .catch(() => undefined)
+          .finally(() => {
+            if (!disposed) load();
+          });
+      })
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;
@@ -92,11 +107,29 @@ function useHydrateOpenThread(threadId: string | null): void {
   }, [threadId]);
 }
 
-function sendEventFocus(devices: readonly string[], threadId: string | null): Promise<void[]> {
+const FOCUS_TIMEOUT_MS = 3_000;
+
+function subscribeOne(device: string, focus: string[]): Promise<void> {
+  return Promise.race([
+    remote.subscribeEvents(device, "summary", focus).catch(() => undefined),
+    new Promise<void>((resolve) => window.setTimeout(resolve, FOCUS_TIMEOUT_MS)),
+  ]);
+}
+
+/**
+ * Updates `subscribe_events` prioritizing the open chat's host (bounded by a short timeout) so one stalled
+ * secondary host can never block refreshing the focused chat.
+ */
+async function sendEventFocus(devices: readonly string[], threadId: string | null): Promise<void> {
   const focus = threadId ? [threadId] : [];
-  return Promise.all(
-    devices.map((device) => remote.subscribeEvents(device, "summary", focus).catch(() => undefined)),
-  );
+  const primary = threadId ? deviceOfThread(threadId) : null;
+  if (primary && devices.includes(primary)) {
+    const others = devices.filter((d) => d !== primary);
+    for (const d of others) void subscribeOne(d, focus);
+    await subscribeOne(primary, focus);
+    return;
+  }
+  await Promise.all(devices.map((device) => subscribeOne(device, focus)));
 }
 
 /**
@@ -120,7 +153,7 @@ function useEventFocus(threadId: string | null): void {
     const cached = threadId !== null ? useChat.getState().threads[threadId] : undefined;
     const shouldReload = Boolean(cached?.loaded || cached?.error);
     const liveStatus = threadId ? useLive.getState().threads[threadId]?.status : undefined;
-    if (threadId && liveStatus && STATUS[liveStatus].active) {
+    if (threadId && (!liveStatus || statusMeta(liveStatus).active)) {
       useChat.getState().markMidStreamJoin(threadId);
     }
     void sendEventFocus(devices, threadId).then(() => {
@@ -168,7 +201,7 @@ function useResume(): void {
             .map((h) => h.nodeId);
           const focused = useUi.getState().focusedThreadId;
           if (hosts.length > 0) {
-            void sendEventFocus(hosts, focused);
+            await sendEventFocus(hosts, focused);
           }
           useChat.getState().resyncAllRemote(focused);
           useAgentGraph.getState().resyncAllRemote(focused);
@@ -183,17 +216,40 @@ function useResume(): void {
   }, []);
 }
 
-/** Android's back button goes back in the webview's history: a chat (or the new chat picker, then the chat it opens)
- *  is one step above the tabs. */
+/** Android's back button goes back in the webview's history: a chat (or the new chat picker) is one step above
+ *  the tabs. Cleans up synthetic entries on programmatic closes and dismisses open overlays before leaving a chat. */
 function useBackButton(above: boolean, onBack: () => void): void {
   const back = useRef(onBack);
   back.current = onBack;
+  const pushedRef = useRef(false);
+  const poppedByEventRef = useRef(false);
   useEffect(() => {
     if (!above) return;
+    poppedByEventRef.current = false;
+    pushedRef.current = true;
     window.history.pushState({ neuronChat: true }, "");
-    const onPop = () => back.current();
+    const onPop = () => {
+      const openOverlay = document.querySelector<HTMLElement>(
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
+      );
+      if (openOverlay) {
+        // Dismiss the active overlay first instead of leaving the chat underneath.
+        window.history.pushState({ neuronChat: true }, "");
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return;
+      }
+      poppedByEventRef.current = true;
+      pushedRef.current = false;
+      back.current();
+    };
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      if (pushedRef.current && !poppedByEventRef.current) {
+        pushedRef.current = false;
+        window.history.back();
+      }
+    };
   }, [above]);
 }
 
@@ -227,6 +283,16 @@ export function MobileApp() {
   });
   useScrollMemory(scrollRoot, inChat ? "chat" : picking ? "picker" : tab);
   useMobileUpdateCheck();
+
+  // Redirect desktop-only views cleanly if triggered from a shared chat component on phone.
+  useEffect(() => {
+    if (view.kind === "settings") {
+      setTab("settings");
+      useUi.getState().navigate({ kind: "home" });
+    } else if (view.kind === "project" || view.kind === "extensions" || view.kind === "memory") {
+      useUi.getState().navigate({ kind: "home" });
+    }
+  }, [view]);
 
   // Android 13+: notifications (chat waiting for approval, done, failed) need the user's permission.
   useEffect(() => {
@@ -265,29 +331,31 @@ export function MobileApp() {
         <ScrollRootContext.Provider value={scrollRoot}>
           <main ref={setScrollRoot} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className="flex min-h-full min-w-0 flex-col *:flex-1">
-              <Suspense fallback={null}>
-                {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} onBack={goBack} />}
-                {view.kind === "draft" && (
-                  <DraftChat
-                    key={`draft-${view.projectId ?? view.device ?? ""}`}
-                    projectId={view.projectId}
-                    agent={view.agent}
-                    device={view.device}
-                  />
-                )}
-                {!inChat && picking && <NewChatScreen onPicked={() => setPicking(false)} />}
-                {!above && tab === "home" && (
-                  <HomeScreen
-                    onPair={() => setTab("devices")}
-                    onNewChat={() => setPicking(true)}
-                    onAllChats={() => setTab("chats")}
-                    onDevices={() => setTab("devices")}
-                  />
-                )}
-                {!above && tab === "chats" && <ChatsScreen onNewChat={() => setPicking(true)} />}
-                {!above && tab === "devices" && <DevicesScreen />}
-                {!above && tab === "settings" && <SettingsScreen />}
-              </Suspense>
+              <ErrorBoundary key={inChat ? (view.kind === "thread" ? view.id : "draft") : picking ? "picker" : tab} compact>
+                <Suspense fallback={null}>
+                  {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} onBack={goBack} />}
+                  {view.kind === "draft" && (
+                    <DraftChat
+                      key={`draft-${view.projectId ?? view.device ?? ""}`}
+                      projectId={view.projectId}
+                      agent={view.agent}
+                      device={view.device}
+                    />
+                  )}
+                  {!inChat && picking && <NewChatScreen onPicked={() => setPicking(false)} />}
+                  {!above && tab === "home" && (
+                    <HomeScreen
+                      onPair={() => setTab("devices")}
+                      onNewChat={() => setPicking(true)}
+                      onAllChats={() => setTab("chats")}
+                      onDevices={() => setTab("devices")}
+                    />
+                  )}
+                  {!above && tab === "chats" && <ChatsScreen onNewChat={() => setPicking(true)} />}
+                  {!above && tab === "devices" && <DevicesScreen />}
+                  {!above && tab === "settings" && <SettingsScreen />}
+                </Suspense>
+              </ErrorBoundary>
             </div>
           </main>
         </ScrollRootContext.Provider>

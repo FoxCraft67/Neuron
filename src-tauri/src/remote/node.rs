@@ -158,8 +158,13 @@ impl EventFilter {
     }
 }
 
+/// Maximum time the server waits for a single RPC request body to finish arriving.
+const RPC_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Fast liveness probe timeout used on Android resume / network switch to evict half-open QUIC zombies.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+
 /// Private, link-local or loopback address: the peer is on the local network.
-fn is_local_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_local_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
         std::net::IpAddr::V6(v6) => {
@@ -212,7 +217,8 @@ pub struct Node {
     hosts: Mutex<HashMap<EndpointId, Connection>>,
     /// Paired hosts whose previous connection dropped; reconnecting emits [`RESYNC_CHANNEL`].
     disconnected_hosts: Mutex<HashSet<EndpointId>>,
-    connecting: tokio::sync::Mutex<()>,
+    /// Per-host dial lock so an offline host never blocks dialing an online host.
+    connecting: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
     nearby: Mutex<HashMap<EndpointId, String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -245,9 +251,18 @@ impl Node {
         let addresses = MemoryLookup::new();
         endpoint.address_lookup().map_err(net_err)?.add(addresses.clone());
         let mdns = if config.mdns {
-            let mdns = MdnsLookup::start(endpoint.id(), MDNS_SERVICE, config.hosting).await?;
-            endpoint.address_lookup().map_err(net_err)?.add(mdns.clone());
-            Some(mdns)
+            match MdnsLookup::start(endpoint.id(), MDNS_SERVICE, config.hosting).await {
+                Ok(mdns) => {
+                    endpoint.address_lookup().map_err(net_err)?.add(mdns.clone());
+                    Some(mdns)
+                }
+                Err(err) if config.internet => {
+                    // Cellular / VPN / Android networks without multicast support can still reach hosts over relays.
+                    tracing::warn!(%err, "remote: mDNS unavailable, continuing in internet/relay mode");
+                    None
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             None
         };
@@ -264,7 +279,7 @@ impl Node {
             clients: Mutex::new(HashMap::new()),
             hosts: Mutex::new(HashMap::new()),
             disconnected_hosts: Mutex::new(HashSet::new()),
-            connecting: tokio::sync::Mutex::new(()),
+            connecting: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
         });
@@ -639,7 +654,9 @@ impl Node {
         mut send: SendStream,
         mut recv: RecvStream,
     ) {
-        let Ok(bytes) = recv.read_to_end(MAX_MESSAGE).await else { return };
+        let Ok(Ok(bytes)) = tokio::time::timeout(RPC_READ_TIMEOUT, recv.read_to_end(MAX_MESSAGE)).await else {
+            return;
+        };
         let result = match serde_json::from_slice::<RpcRequest>(&bytes) {
             // Level read again for every request: a change or a revocation applies right away.
             Ok(request) => match self.backend.client_level(client.clone()).await {
@@ -691,7 +708,11 @@ impl Node {
         if let Some(conn) = live(self) {
             return Ok(conn);
         }
-        let _one_at_a_time = self.connecting.lock().await;
+        let dial_lock = {
+            let mut map = lock(&self.connecting);
+            Arc::clone(map.entry(id).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
+        };
+        let _one_at_a_time = dial_lock.lock().await;
         if let Some(conn) = live(self) {
             return Ok(conn);
         }
@@ -710,10 +731,15 @@ impl Node {
         let rev_host = host.to_string();
         let rev_weak = Arc::downgrade(self);
         let reverse_task = tokio::spawn(async move {
+            let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RPCS));
             while let Ok((send, recv)) = rev_conn.accept_bi().await {
+                let Ok(permit) = Arc::clone(&permits).acquire_owned().await else { break };
                 let Some(node) = rev_weak.upgrade() else { break };
                 let peer = rev_host.clone();
-                tokio::spawn(async move { node.answer_reverse(peer, send, recv).await });
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    node.answer_reverse(peer, send, recv).await;
+                });
             }
         });
         let host_id = host.to_string();
@@ -770,7 +796,9 @@ impl Node {
     }
 
     async fn answer_reverse(&self, host: String, mut send: SendStream, mut recv: RecvStream) {
-        let Ok(bytes) = recv.read_to_end(MAX_MESSAGE).await else { return };
+        let Ok(Ok(bytes)) = tokio::time::timeout(RPC_READ_TIMEOUT, recv.read_to_end(MAX_MESSAGE)).await else {
+            return;
+        };
         let result = match serde_json::from_slice::<RpcRequest>(&bytes) {
             Ok(request) => self.backend.reverse_call(host, request).await,
             Err(err) => Err(AppError::Invalid(format!("bad request: {err}"))),
@@ -780,6 +808,38 @@ impl Node {
             let _ = send.write_all(&bytes).await;
         }
         let _ = send.finish();
+    }
+
+    /// Evicts a dead/zombie cached host connection (only if it is still the same `stable_id`) and marks it for resync.
+    fn evict_host_conn(&self, id: EndpointId, conn: &Connection) {
+        let mut hosts = lock(&self.hosts);
+        if hosts.get(&id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
+            hosts.remove(&id);
+            drop(hosts);
+            conn.close(2u32.into(), b"stale");
+            lock(&self.disconnected_hosts).insert(id);
+            self.backend.changed();
+        }
+    }
+
+    /// Fast liveness probe for an already-cached host connection (used on Android resume / network switch).
+    /// Returns `true` if alive; evicts and closes the zombie connection and returns `false` if dead.
+    pub async fn probe_host(self: &Arc<Self>, host: &str) -> bool {
+        let Ok(id) = parse_id(host) else { return false };
+        let Some(conn) = lock(&self.hosts).get(&id).cloned() else { return false };
+        if conn.close_reason().is_some() {
+            self.evict_host_conn(id, &conn);
+            return false;
+        }
+        let ping = RpcRequest { method: "remote_capabilities".into(), args: Value::Null };
+        match Self::exchange_on(&conn, &ping, PROBE_TIMEOUT).await {
+            // Any RPC response (even "unknown method" on an older host) proves the QUIC link is alive.
+            Ok(_) | Err(AppError::Invalid(_) | AppError::NotFound(_)) => true,
+            Err(_) => {
+                self.evict_host_conn(id, &conn);
+                false
+            }
+        }
     }
 
     async fn exchange_on(conn: &Connection, request: &RpcRequest, timeout: Duration) -> AppResult<Value> {
@@ -803,8 +863,13 @@ impl Node {
         request: RpcRequest,
         timeout: Duration,
     ) -> AppResult<Value> {
+        let id = parse_id(host)?;
         let conn = self.connect_host(host).await?;
-        Self::exchange_on(&conn, &request, timeout).await
+        let res = Self::exchange_on(&conn, &request, timeout).await;
+        if matches!(&res, Err(AppError::Other(_))) && conn.close_reason().is_some() {
+            self.evict_host_conn(id, &conn);
+        }
+        res
     }
 
     /// One request to a paired host (default timeout).
@@ -1525,5 +1590,19 @@ mod tests {
         assert_ne!(first_port, second_port);
         second.shutdown().await;
         first.shutdown().await;
+    }
+
+    #[test]
+    fn is_local_ip_filters_private_and_rejects_public_addresses() {
+        use std::net::IpAddr;
+        assert!(is_local_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("192.168.1.42".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("10.0.0.5".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("169.254.1.2".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(is_local_ip("fd12:3456:789a::1".parse::<IpAddr>().unwrap()));
+        assert!(!is_local_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!is_local_ip("2001:db8::1".parse::<IpAddr>().unwrap()));
     }
 }

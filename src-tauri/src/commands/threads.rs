@@ -340,7 +340,10 @@ pub async fn stop_thread(state: State<'_, Shared>, thread_id: String) -> AppResu
 }
 
 pub(crate) async fn get_thread_history_inner(state: &AppState, thread_id: String) -> AppResult<Vec<ChatItem>> {
-    state.db.call(move |c| chat::history(c, &thread_id)).await
+    let tid = thread_id.clone();
+    let mut items = state.db.call(move |c| chat::history(c, &tid)).await?;
+    items.extend(state.agents.pending_items(&thread_id));
+    Ok(items)
 }
 
 #[tauri::command]

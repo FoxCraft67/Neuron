@@ -45,7 +45,7 @@ import { ThreadSettingsBar } from "@/components/chat/ThreadSettingsBar";
 import { ComposerContextIndicator } from "@/components/context/ComposerContextIndicator";
 import { events, ipc, ipcErrorMessage } from "@/lib/ipc";
 import { PASTE_ATTACHMENTS_EVENT, type PastedAttachments } from "@/lib/pasteGuard";
-import { IS_PHONE_APP } from "@/lib/platform";
+import { IS_PHONE_APP, IS_WINDOWS } from "@/lib/platform";
 import { toast } from "@/stores/toast";
 import { useChat } from "@/stores/chat";
 import { NewMessagesPill } from "./NewMessagesPill";
@@ -164,23 +164,24 @@ export const Composer = memo(function Composer({
   );
   /** Files being copied/saved (skeleton tiles; sending waits for them). */
   const [importing, setImporting] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [resizing, setResizing] = useState(false);
   const composerHeight = useLayout((s) => s.composerHeight);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
-  // The bar's height (`--composer-h`): the scrollbar's track beside it is painted the same way, no empty strip.
-  const barRef = useScrollerHeightVar("--composer-h");
-  const resizeDragRef = useRef<{ y: number; height: number; moved: boolean } | null>(null);
+  // The bar's height (`--composer-h`): only consumed by the Windows 11 glass backdrop scrollbar tint (styles/index.css).
+  const barRef = useScrollerHeightVar("--composer-h", IS_WINDOWS);
+  const resizeDragRef = useRef<{
+    y: number;
+    height: number;
+    moved: boolean;
+    next: number | null;
+    raf: number | null;
+  } | null>(null);
 
   const device = slashDevice !== undefined ? slashDevice : threadId ? deviceOfThread(threadId) : null;
-  const prevDeviceRef = useRef(device);
-  useEffect(() => {
-    if (prevDeviceRef.current !== device) {
-      prevDeviceRef.current = device;
-      setAttachments([]);
-    }
-  }, [device]);
 
   // « / » menu: top-level commands while typing `/word`, and subcommands while typing `/cmd sub` for commands
   // that advertise subcommands (`/plugin `, `/mcp `, `/features `, `/doctor `).
@@ -296,18 +297,23 @@ export const Composer = memo(function Composer({
 
   const syncHeight = useCallback(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (!el || resizeDragRef.current?.moved) return;
     const manual = IS_PHONE_APP ? null : useLayout.getState().composerHeight;
     if (manual !== null) {
-      el.style.height = `${Math.min(manual, composerMaxHeight())}px`;
+      const next = `${Math.min(manual, composerMaxHeight())}px`;
+      if (el.style.height !== next) el.style.height = next;
+      if (el.style.overflowY !== "") el.style.overflowY = "";
       return;
     }
     const prevScrollTop = el.scrollTop;
     el.style.height = "auto";
     const maxAuto = Math.min(COMPOSER_AUTO_MAX_HEIGHT, composerMaxHeight());
-    const next = Math.min(el.scrollHeight, maxAuto);
-    el.style.height = `${next}px`;
-    if (el.scrollHeight > maxAuto) {
+    const scrollH = el.scrollHeight;
+    const overflows = scrollH > maxAuto;
+    el.style.height = `${Math.min(scrollH, maxAuto)}px`;
+    const nextOverflow = overflows ? "auto" : "hidden";
+    if (el.style.overflowY !== nextOverflow) el.style.overflowY = nextOverflow;
+    if (overflows) {
       el.scrollTop = prevScrollTop;
     }
   }, []);
@@ -324,26 +330,41 @@ export const Composer = memo(function Composer({
   }, [value, composerHeight, syncHeight]);
 
   // Recompute height when container width changes (line wrapping) or viewport height shrinks.
+  // Watch border-box width (ignores the textarea's own scrollbar toggling) and defer to rAF to avoid
+  // synchronous ResizeObserver layout loops in WebKitGTK.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    let lastWidth = el.clientWidth;
-    const ro = new ResizeObserver(() => {
-      if (el.clientWidth !== lastWidth) {
-        lastWidth = el.clientWidth;
+    let lastWidth = Math.round(el.offsetWidth);
+    let raf: number | null = null;
+    const scheduleSync = () => {
+      if (raf !== null) return;
+      raf = requestAnimationFrame(() => {
+        raf = null;
         syncHeight();
+      });
+    };
+    const ro = new ResizeObserver((entries) => {
+      const inline = entries[0]?.borderBoxSize?.[0]?.inlineSize;
+      const width = Math.round(inline ?? el.offsetWidth);
+      if (width !== lastWidth) {
+        lastWidth = width;
+        scheduleSync();
       }
     });
-    ro.observe(el);
-    window.addEventListener("resize", syncHeight);
+    ro.observe(el, { box: "border-box" });
+    window.addEventListener("resize", scheduleSync);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", syncHeight);
+      window.removeEventListener("resize", scheduleSync);
+      if (raf !== null) cancelAnimationFrame(raf);
     };
   }, [syncHeight]);
 
   useEffect(() => {
     return () => {
+      const raf = resizeDragRef.current?.raf;
+      if (raf !== null && raf !== undefined) cancelAnimationFrame(raf);
       delete document.documentElement.dataset.composerResizing;
     };
   }, []);
@@ -358,6 +379,8 @@ export const Composer = memo(function Composer({
       y: e.clientY,
       height: el.getBoundingClientRect().height,
       moved: false,
+      next: null,
+      raf: null,
     };
   };
 
@@ -371,7 +394,19 @@ export const Composer = memo(function Composer({
       setResizing(true);
       document.documentElement.dataset.composerResizing = "";
     }
-    useLayout.getState().setComposerHeight(d.height + dy);
+    const clamped = Math.round(Math.min(composerMaxHeight(), Math.max(COMPOSER_MIN_HEIGHT, d.height + dy)));
+    if (clamped === d.next) return;
+    d.next = clamped;
+    // Apply directly to the DOM once per frame during drag; commit to Zustand on pointerup to avoid
+    // re-rendering Composer on every pointermove event.
+    if (d.raf !== null) return;
+    d.raf = requestAnimationFrame(() => {
+      d.raf = null;
+      const el = textareaRef.current;
+      if (!el || d.next === null) return;
+      el.style.height = `${d.next}px`;
+      if (el.style.overflowY !== "") el.style.overflowY = "";
+    });
   };
 
   const onResizePointerUp = (e: PointerEvent<HTMLButtonElement>) => {
@@ -380,15 +415,16 @@ export const Composer = memo(function Composer({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (d?.raf !== null && d?.raf !== undefined) cancelAnimationFrame(d.raf);
     if (!d || !d.moved) return;
     setResizing(false);
     delete document.documentElement.dataset.composerResizing;
     // Dragging back down to the single-line minimum restores automatic sizing.
-    const current = useLayout.getState().composerHeight;
-    if (current !== null && current <= COMPOSER_MIN_HEIGHT) {
-      useLayout.getState().setComposerHeight(null);
-    }
+    const committed = d.next !== null && d.next <= COMPOSER_MIN_HEIGHT ? null : d.next;
+    useLayout.getState().setComposerHeight(committed);
     useLayout.getState().saveComposerHeight();
+    // Always resync in case a pending rAF was cancelled or the committed height matched the previous store value.
+    syncHeight();
   };
 
   const onResizeReset = () => {
@@ -411,12 +447,14 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && importing === 0;
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && importing === 0 && !submitting;
 
   const sendCurrent = async () => {
     const trimmed = value.trim();
-    if (!canSend) return;
+    if (!canSend || submittingRef.current) return;
 
+    submittingRef.current = true;
+    setSubmitting(true);
     const targetKey = draftId;
     const previous = value;
     const sentAttachments = attachments;
@@ -427,23 +465,28 @@ export const Composer = memo(function Composer({
     draftRef.current = "";
     onSent();
 
-    const ok = submit
-      ? await submit(trimmed, sentAttachments)
-      : threadId
-        ? await useChat.getState().send(threadId, trimmed, sentAttachments)
-        : false;
-    if (!ok) {
-      const existing = useDrafts.getState().drafts[targetKey];
-      if (!existing || (existing.text === "" && existing.attachments.length === 0)) {
-        useDrafts.getState().set(targetKey, { text: previous, attachments: sentAttachments });
+    try {
+      const ok = submit
+        ? await submit(trimmed, sentAttachments)
+        : threadId
+          ? await useChat.getState().send(threadId, trimmed, sentAttachments)
+          : false;
+      if (!ok) {
+        const existing = useDrafts.getState().drafts[targetKey];
+        if (!existing || (existing.text === "" && existing.attachments.length === 0)) {
+          useDrafts.getState().set(targetKey, { text: previous, attachments: sentAttachments });
+        }
+        setValue((current) => (current === "" ? previous : current));
+        setAttachments((current) => (current.length === 0 ? sentAttachments : current));
+        return;
       }
-      setValue((current) => (current === "" ? previous : current));
-      setAttachments((current) => (current.length === 0 ? sentAttachments : current));
-      return;
-    }
 
-    if (trimmed && historyRef.current !== null && historyRef.current[0] !== trimmed) {
-      historyRef.current = [trimmed, ...historyRef.current];
+      if (trimmed && historyRef.current !== null && historyRef.current[0] !== trimmed) {
+        historyRef.current = [trimmed, ...historyRef.current];
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -457,7 +500,7 @@ export const Composer = memo(function Composer({
       toast({ tone: "danger", title: t("chat.attachmentRejected"), description: ipcErrorMessage(err) });
     } finally {
       setImporting((n) => Math.max(0, n - count));
-      textareaRef.current?.focus();
+      if (!IS_PHONE_APP) textareaRef.current?.focus();
     }
   }, []);
 
@@ -559,9 +602,13 @@ export const Composer = memo(function Composer({
     if (historyRef.current === null) {
       if (fetchingHistoryRef.current) return;
       fetchingHistoryRef.current = true;
+      const requestedProject = projectId;
       try {
-        historyRef.current = await ipc.promptHistory(projectId);
+        const fetched = await ipc.promptHistory(requestedProject);
+        if (historyProjectRef.current !== requestedProject) return;
+        historyRef.current = fetched;
       } catch {
+        if (historyProjectRef.current !== requestedProject) return;
         historyRef.current = [];
       } finally {
         fetchingHistoryRef.current = false;

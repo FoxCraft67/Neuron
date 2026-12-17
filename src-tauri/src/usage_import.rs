@@ -227,13 +227,23 @@ fn newest(a: Option<Limits>, b: Option<Limits>) -> Option<Limits> {
     }
 }
 
-fn jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+const MAX_LOG_DEPTH: usize = 16;
+
+fn jsonl_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth >= MAX_LOG_DEPTH {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        // Never follow symlinks when scanning CLI log directories (prevents cycle stack overflows).
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            jsonl_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "jsonl") {
+        if ft.is_dir() {
+            jsonl_files(&path, depth + 1, out);
+        } else if ft.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
             out.push(path);
         }
     }
@@ -245,7 +255,7 @@ fn log_files(home: &Path) -> Vec<(Source, PathBuf)> {
         [(Source::Claude, home.join(".claude").join("projects")), (Source::Codex, home.join(".codex").join("sessions"))]
     {
         let mut files = Vec::new();
-        jsonl_files(&dir, &mut files);
+        jsonl_files(&dir, 0, &mut files);
         out.extend(files.into_iter().map(|f| (source, f)));
     }
     out
@@ -421,18 +431,32 @@ async fn store_codex_limits(state: &AppState, at: i64, windows: Vec<RateLimitWin
     }
 }
 
-/// Runs an import pass unless one is already running; the dashboard is told when usage was added.
+/// Runs an import pass unless one is already running (coalescing concurrent triggers into one follow-up pass).
 pub fn trigger(state: &Shared) {
+    static PENDING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::AcqRel) {
+        PENDING.store(true, Ordering::Release);
         return;
     }
     let state = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
-        let added = import_once(&state).await;
-        RUNNING.store(false, Ordering::Release);
-        if added > 0 {
-            tracing::info!(added, "usage imported from CLI logs");
-            events::emit(state.events.as_ref(), USAGE_CHANGED_EVENT, &());
+        struct ResetRunning;
+        impl Drop for ResetRunning {
+            fn drop(&mut self) {
+                RUNNING.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetRunning;
+        loop {
+            PENDING.store(false, Ordering::Release);
+            let added = import_once(&state).await;
+            if added > 0 {
+                tracing::info!(added, "usage imported from CLI logs");
+                events::emit(state.events.as_ref(), USAGE_CHANGED_EVENT, &());
+            }
+            if !PENDING.swap(false, Ordering::AcqRel) {
+                break;
+            }
         }
     });
 }

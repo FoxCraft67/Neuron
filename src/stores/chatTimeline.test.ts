@@ -151,3 +151,61 @@ test("no-op refresh keeps existing array reference even when live turn marker ha
   const merged = mergeRefreshedHistory([user, text, dbTurn], current, [], current, makeId);
   assert.equal(merged, current);
 });
+
+test("TokenUsageUpdate propagates permissionMode onto emitted turn items", () => {
+  const user: ChatItem = { kind: "user", id: "u1", text: "Plan this", ts: 10, attachments: [], from: null };
+  const plan = reduceTimeline(
+    [user],
+    env(
+      {
+        kind: "TokenUsageUpdate",
+        delta: ZERO_USAGE,
+        cumulative: ZERO_USAGE,
+        durationMs: 800,
+        permissionMode: "plan",
+      },
+      20,
+    ),
+    makeId,
+  );
+  assert.equal(plan.items.length, 2);
+  assert.equal(plan.items[1]?.kind, "turn");
+  if (plan.items[1]?.kind === "turn") {
+    assert.equal(plan.items[1].permissionMode, "plan");
+  }
+
+  const plain = reduceTimeline(
+    [user],
+    env(
+      {
+        kind: "TokenUsageUpdate",
+        delta: ZERO_USAGE,
+        cumulative: ZERO_USAGE,
+        durationMs: 800,
+      },
+      30,
+    ),
+    makeId,
+  );
+  assert.equal(plain.items[1]?.kind, "turn");
+  if (plain.items[1]?.kind === "turn") {
+    assert.equal(plain.items[1].permissionMode, undefined);
+  }
+});
+
+test("refresh merges backend-rehydrated pending permission without duplicating live pending card", () => {
+  const user: ChatItem = { kind: "user", id: "u1", text: "go", ts: 10, attachments: [], from: null };
+  const perm: ChatItem = {
+    kind: "permission",
+    id: "req-1",
+    toolName: "ExitPlanMode",
+    description: "Approuver le plan",
+    input: { plan: "Step 1" },
+    state: "pending",
+  };
+  const current = [user, perm];
+  const merged = mergeRefreshedHistory([user, perm], current, [], current, makeId);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1]?.kind, "permission");
+  assert.equal(merged[1]?.id, "req-1");
+});

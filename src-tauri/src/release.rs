@@ -59,7 +59,7 @@ pub fn find_asset<'a>(release: &'a Value, suffix: &str) -> Option<(&'a str, &'a 
 }
 
 pub fn http_client(timeout: Option<Duration>) -> AppResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().user_agent("Neuron");
+    let mut builder = reqwest::Client::builder().user_agent("Neuron").connect_timeout(Duration::from_secs(15));
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
     }

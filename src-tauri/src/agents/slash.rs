@@ -147,12 +147,22 @@ fn classify_claude(name: &str) -> SlashCommandKind {
 
 async fn claude(cwd: &Path) -> Option<Vec<SlashCommand>> {
     let binary = std::env::var("NEURON_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
-    let args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--strict-mcp-config",
+        "--mcp-config={\"mcpServers\":{}}",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let mut child =
         command(&binary, &args, cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let pid = child.id();
     let mut stdin = child.stdin.take()?;
     let request =
         json!({ "type": "control_request", "request_id": "neuron-slash", "request": { "subtype": "initialize" } });
@@ -170,7 +180,11 @@ async fn claude(cwd: &Path) -> Option<Vec<SlashCommand>> {
         break;
     }
     drop(stdin);
-    let _ = child.kill().await;
+    if let Some(pid) = pid {
+        let _ = tokio::task::spawn_blocking(move || crate::agents::kill_process_tree(pid)).await;
+    } else {
+        let _ = child.kill().await;
+    }
     found
 }
 
@@ -219,6 +233,7 @@ async fn antigravity(cwd: &Path) -> Option<Vec<SlashCommand>> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let pid = child.id();
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let send = |v: Value| format!("{v}\n");
@@ -232,12 +247,18 @@ async fn antigravity(cwd: &Path) -> Option<Vec<SlashCommand>> {
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v.get("id").and_then(Value::as_i64) == Some(1) {
+            if v.get("error").is_some() {
+                break;
+            }
             let new = json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {
                 "cwd": cwd.display().to_string(), "mcpServers": [],
             }});
             stdin.write_all(send(new).as_bytes()).await.ok()?;
             stdin.flush().await.ok()?;
             continue;
+        }
+        if v.get("id").and_then(Value::as_i64) == Some(2) && v.get("error").is_some() {
+            break;
         }
         let update = v.pointer("/params/update");
         if update.and_then(|u| u.get("sessionUpdate")).and_then(Value::as_str) == Some("available_commands_update") {
@@ -247,7 +268,11 @@ async fn antigravity(cwd: &Path) -> Option<Vec<SlashCommand>> {
         }
     }
     drop(stdin);
-    let _ = child.kill().await;
+    if let Some(pid) = pid {
+        let _ = tokio::task::spawn_blocking(move || crate::agents::kill_process_tree(pid)).await;
+    } else {
+        let _ = child.kill().await;
+    }
     found
 }
 

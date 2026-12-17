@@ -13,7 +13,7 @@ import { t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { nextFrame } from "@/lib/frame";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
-import { STATUS } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 import { mergeRefreshedHistory, reduceTimeline } from "./chatTimeline";
@@ -36,7 +36,7 @@ interface ChatState {
     allow: boolean,
     mode?: string | null,
     answers?: Record<string, string> | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   stop: (threadId: string) => Promise<void>;
   /** Called by the agent-event bridge for every event. */
   enqueue: (envelope: AgentEventEnvelope) => void;
@@ -102,7 +102,7 @@ export const useChat = create<ChatState>((set, get) => {
           if (
             midStreamJoins.has(threadId) &&
             (e.event.kind === "MessageCompleted" ||
-              (e.event.kind === "ThreadStatusChanged" && !STATUS[e.event.status].active))
+              (e.event.kind === "ThreadStatusChanged" && !statusMeta(e.event.status).active))
           ) {
             midStreamJoins.delete(threadId);
             needsResync = true;
@@ -214,16 +214,25 @@ export const useChat = create<ChatState>((set, get) => {
     send: async (threadId, text, attachments = []) => {
       const trimmed = text.trim();
       if (!trimmed && attachments.length === 0) return false;
+      const optimisticId = localId("user");
       patch(threadId, (t) => ({
         ...t,
-        items: [...t.items, { kind: "user", id: localId("user"), text: trimmed, ts: Date.now(), attachments, from: null }],
+        items: [...t.items, { kind: "user", id: optimisticId, text: trimmed, ts: Date.now(), attachments, from: null }],
       }));
       try {
         await ipc.sendMessage(threadId, trimmed, attachments);
         return true;
       } catch (err) {
         const message = ipcErrorMessage(err);
-        patch(threadId, (t) => ({ ...t, items: [...t.items, { kind: "error", id: localId("err"), message, issue: null }] }));
+        // Remove the failed optimistic bubble so `Composer` restoring the draft doesn't leave a ghost item
+        // that `mergeRefreshedHistory` would keep re-appending to the bottom of the timeline.
+        patch(threadId, (t) => ({
+          ...t,
+          items: [
+            ...t.items.filter((it) => it.id !== optimisticId),
+            { kind: "error", id: localId("err"), message, issue: null },
+          ],
+        }));
         return false;
       }
     },
@@ -234,12 +243,16 @@ export const useChat = create<ChatState>((set, get) => {
           ...t,
           items: t.items.map((it) => (it.kind === "permission" && it.id === requestId ? { ...it, state } : it)),
         }));
-      setState(allow ? "allowed" : "denied");
       try {
         await ipc.respondPermission(threadId, requestId, allow, mode, answers);
+        setState(allow ? "allowed" : "denied");
+        return true;
       } catch (err) {
-        setState("denied");
+        const isExpired =
+          typeof err === "object" && err !== null && (err as { kind?: unknown }).kind === "not_found";
+        setState(isExpired ? "denied" : "pending");
         toast({ tone: "danger", title: t("chat.answerFailed"), description: ipcErrorMessage(err) });
+        return isExpired;
       }
     },
 

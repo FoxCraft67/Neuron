@@ -10,11 +10,11 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::agents::events::{AgentKind, TokenUsage};
-use crate::agents::process::{command, spawn_error, spawn_tail};
+use crate::agents::process::{PROJECT_DIR_ENV, THREAD_ID_ENV, command, spawn_error, spawn_tail};
 use crate::agents::{AdapterEvent, AgentAdapter, SessionCommand, SessionHandle, SessionSpec, kill_process_tree};
 use crate::error::{AppError, AppResult};
 
@@ -122,12 +122,14 @@ pub fn turn_args(spec: &SessionSpec, thread: Option<&str>, turn: &crate::agents:
     if let Some(thread) = thread.filter(|t| !t.is_empty()) {
         args.extend(["resume".into(), thread.into()]);
     }
-    args.extend(["--".into(), turn.text_with_note(|a| a.is_image)]);
+    // Pass `-` so Codex reads the prompt from stdin: avoids Windows's 32 KiB CreateProcessW argv limit on
+    // large context prompts and keeps prompt contents out of the OS process command line.
+    args.push("-".into());
     args
 }
 
-/// `/review [instructions]` → `codex exec review` (uncommitted changes, or the given instructions).
-pub fn review_args(spec: &SessionSpec, instructions: Option<&str>) -> Vec<String> {
+/// `/review [instructions]` → `codex exec review` (uncommitted changes, or the given instructions via stdin `-`).
+pub fn review_args(spec: &SessionSpec, has_instructions: bool) -> Vec<String> {
     let mut args: Vec<String> = ["exec", "review", "--json"].iter().map(|s| s.to_string()).collect();
     if let Some(model) = spec.model.as_deref().filter(|m| !m.trim().is_empty()) {
         args.extend(["-m".into(), model.trim().into()]);
@@ -135,9 +137,10 @@ pub fn review_args(spec: &SessionSpec, instructions: Option<&str>) -> Vec<String
     if let Some(effort) = spec.effort.as_deref().filter(|e| EFFORT_LEVELS.contains(e)) {
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
     }
-    match instructions {
-        Some(text) => args.extend(["--".into(), text.into()]),
-        None => args.push("--uncommitted".into()),
+    if has_instructions {
+        args.push("-".into());
+    } else {
+        args.push("--uncommitted".into());
     }
     args
 }
@@ -188,18 +191,27 @@ async fn session_loop(
         };
 
         // Slash commands: `/review` is its own Codex command; `/<skill>` becomes an explicit instruction.
-        let (args, is_review) = match crate::agents::slash::codex_rewrite(&cwd, &prompt.text) {
+        let (args, stdin_prompt, is_review) = match crate::agents::slash::codex_rewrite(&cwd, &prompt.text) {
             Some(crate::agents::slash::CodexSlash::Review(instructions)) => {
-                (review_args(&spec, instructions.as_deref()), true)
+                (review_args(&spec, instructions.is_some()), instructions, true)
             }
             Some(crate::agents::slash::CodexSlash::Prompt(text)) => {
                 let turn = crate::agents::UserTurn { text, attachments: prompt.attachments.clone() };
-                (turn_args(&spec, thread.as_deref(), &turn), false)
+                let body = turn.text_with_note(|a| a.is_image);
+                (turn_args(&spec, thread.as_deref(), &turn), Some(body), false)
             }
-            None => (turn_args(&spec, thread.as_deref(), &prompt), false),
+            None => {
+                let body = prompt.text_with_note(|a| a.is_image);
+                (turn_args(&spec, thread.as_deref(), &prompt), Some(body), false)
+            }
         };
-        let mut child = match command(&binary, &args, &cwd)
-            .stdin(Stdio::null())
+        let mut cmd = command(&binary, &args, &cwd);
+        cmd.env(THREAD_ID_ENV, &spec.thread_id);
+        if let Some(dir) = spec.project_dir.as_deref() {
+            cmd.env(PROJECT_DIR_ENV, dir);
+        }
+        let mut child = match cmd
+            .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -215,7 +227,13 @@ async fn session_loop(
             }
         };
         let pid = child.id();
-        turn_pid.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        turn_pid.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Release);
+        if let (Some(mut stdin), Some(body)) = (child.stdin.take(), stdin_prompt) {
+            tauri::async_runtime::spawn(async move {
+                let _ = stdin.write_all(body.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            });
+        }
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else { continue };
         let tail = spawn_tail(stderr);
         let mut lines = BufReader::new(stdout).lines();
@@ -257,21 +275,35 @@ async fn session_loop(
                     Some(SessionCommand::Prompt(p)) => queue.push_back(p),
                     Some(SessionCommand::Interrupt) => {
                         queue.clear();
-                        if let Some(pid) = pid { kill_process_tree(pid); }
+                        if let Some(pid) = pid {
+                            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+                        }
+                        break;
                     }
                     Some(SessionCommand::Shutdown) | None => {
                         shutdown = true;
-                        if let Some(pid) = pid { kill_process_tree(pid); }
+                        if let Some(pid) = pid {
+                            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+                        }
+                        break;
                     }
                     Some(SessionCommand::Permission(_) | SessionCommand::SetMode(_) | SessionCommand::SetConfig { .. }) => {}
                 },
             }
         }
 
-        let code = child.wait().await.ok().and_then(|s| s.code());
-        turn_pid.store(0, std::sync::atomic::Ordering::Relaxed);
-        if !completed {
-            let stderr_tail = tail.await.unwrap_or_default();
+        let code = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|s| s.code());
+        turn_pid.store(0, std::sync::atomic::Ordering::Release);
+        if !completed && !shutdown {
+            let stderr_tail = tokio::time::timeout(std::time::Duration::from_secs(1), tail)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             let detail = stderr_tail.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim).unwrap_or("");
             let _ = events.send(AdapterEvent::TurnComplete {
                 usage: TokenUsage::default(),
@@ -338,15 +370,15 @@ mod tests {
         let first = turn_args(&spec("manual"), None, &"-hello".into()).join(" ");
         assert_eq!(
             first,
-            "exec --json --skip-git-repo-check --sandbox workspace-write -m gpt-6-luna -c model_reasoning_effort=\"high\" -- -hello"
+            "exec --json --skip-git-repo-check --sandbox workspace-write -m gpt-6-luna -c model_reasoning_effort=\"high\" -"
         );
         let resumed = turn_args(&spec("plan"), Some("th-1"), &"suite".into()).join(" ");
         assert!(resumed.contains("--sandbox read-only"));
-        assert!(resumed.ends_with("resume th-1 -- suite"));
+        assert!(resumed.ends_with("resume th-1 -"));
         let bypass = turn_args(&spec("bypassPermissions"), None, &"x".into()).join(" ");
-        let review = review_args(&spec("manual"), None).join(" ");
+        let review = review_args(&spec("manual"), false).join(" ");
         assert!(review.starts_with("exec review --json") && review.ends_with("--uncommitted"));
-        assert!(review_args(&spec("manual"), Some("perf")).join(" ").ends_with("-- perf"));
+        assert!(review_args(&spec("manual"), true).join(" ").ends_with(" -"));
         let img = crate::attachments::Attachment {
             id: "1".into(),
             name: "a.png".into(),
@@ -364,7 +396,8 @@ mod tests {
         let turn = crate::agents::UserTurn { text: "regarde".into(), attachments: vec![img, doc] };
         let with = turn_args(&spec("manual"), None, &turn);
         assert!(with.contains(&"--image=C:/n/a.png".to_string()));
-        let prompt = with.last().unwrap();
+        assert_eq!(with.last().map(String::as_str), Some("-"));
+        let prompt = turn.text_with_note(|a| a.is_image);
         assert!(prompt.starts_with("regarde") && prompt.contains("C:/n/b.pdf") && !prompt.contains("a.png"));
         assert!(bypass.contains("--dangerously-bypass-approvals-and-sandbox") && !bypass.contains("--sandbox"));
 

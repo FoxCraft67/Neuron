@@ -53,9 +53,16 @@ export const TONE_BG: Record<StatusTone, string> = {
   muted: "bg-fg-subtle",
 };
 
+/** Safe lookup resistant to unknown statuses emitted by newer paired hosts. */
+export function statusMeta(status: ThreadStatus | string | undefined | null): StatusMeta {
+  if (status && status in STATUS) return STATUS[status as ThreadStatus];
+  return STATUS.idle;
+}
+
 /** Granular, human label: "Édition de app.tsx", "Exécution : npm test", "Réflexion". */
 export function describeStatus(status: ThreadStatus, detail: string | null | undefined): string {
-  if (!detail) return STATUS[status].label;
+  const m = statusMeta(status);
+  if (!detail) return m.label;
   const file = detail.split(/[\\/]/).pop() ?? detail;
   switch (status) {
     case "reading":
@@ -69,6 +76,6 @@ export function describeStatus(status: ThreadStatus, detail: string | null | und
     case "error":
       return t("shell.statusErrorDetail", { detail });
     default:
-      return `${STATUS[status].label} · ${detail}`;
+      return `${m.label} · ${detail}`;
   }
 }

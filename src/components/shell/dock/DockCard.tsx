@@ -9,10 +9,10 @@ import { LiveTimer } from "@/components/ui/LiveTimer";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { useNow } from "@/hooks/useNow";
 import { type MessageKey, t } from "@/i18n";
-import { AGENTS } from "@/lib/agents";
+import { agentMeta } from "@/lib/agents";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { formatRelative, formatTokens } from "@/lib/format";
-import { STATUS, TONE_TEXT } from "@/lib/status";
+import { statusMeta, TONE_TEXT } from "@/lib/status";
 import { EMPTY_SUBAGENTS, useActivity } from "@/stores/activity";
 import { useChat } from "@/stores/chat";
 import { type Attention, attentionFor, useLive } from "@/stores/live";
@@ -39,12 +39,12 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
 
   if (!thread) return null;
 
-  const meta = STATUS[thread.status];
+  const meta = statusMeta(thread.status);
   const showBgTasks = !meta.active && thread.backgroundTasks > 0;
   const statusLabel = showBgTasks ? t("chat.backgroundTaskCount", { n: thread.backgroundTasks }) : meta.label;
   const attn = attention && attentionFor(thread.status) === attention ? (ATTENTION_LABEL[attention] ?? null) : null;
   const title = thread.title || t("common.untitledChat");
-  const agentLabel = AGENTS[thread.agent].label;
+  const agentLabel = agentMeta(thread.agent).label;
   const device = deviceOfThread(id);
 
   const openChat = () => {

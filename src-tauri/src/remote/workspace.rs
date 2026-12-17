@@ -194,7 +194,15 @@ pub fn resolve_confined(root: &Path, raw: &str, scope: WorkspaceScope, allow_mis
         let mut tail = Vec::new();
         while !ancestor.exists() {
             if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
-                if meta.file_type().is_symlink() {
+                #[cfg(windows)]
+                let is_reparse = {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                };
+                #[cfg(not(windows))]
+                let is_reparse = false;
+                if meta.file_type().is_symlink() || is_reparse {
                     return Err(AppError::Invalid(crate::tr!(
                         "lien symbolique cassé refusé : {trimmed}",
                         "dangling symlink refused: {trimmed}"

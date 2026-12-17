@@ -313,31 +313,42 @@ pub async fn download_installer(info: &UpdateInfo, mut progress: impl FnMut(Upda
 /// Downloads `url` into `path` (through `<path>.part`), reporting progress.
 async fn download(url: &str, path: &Path, progress: &mut impl FnMut(UpdateProgress)) -> AppResult<()> {
     let partial = path.with_extension("part");
-    let mut response =
-        client(None)?.get(url).send().await.map_err(network_error)?.error_for_status().map_err(network_error)?;
-    let total = response.content_length();
-    let mut file = tokio::fs::File::create(&partial).await?;
-    let mut downloaded = 0u64;
-    let mut last_report = 0u64;
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60), response.chunk())
-        .await
-        .map_err(|_| AppError::Other(crate::tr!("téléchargement interrompu", "download interrupted")))?
-        .map_err(network_error)?
-    {
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
-        downloaded += chunk.len() as u64;
-        if downloaded - last_report >= 256 * 1024 || Some(downloaded) == total {
-            last_report = downloaded;
-            progress(UpdateProgress { downloaded, total });
+    let res = async {
+        let mut response = tokio::time::timeout(Duration::from_secs(30), client(None)?.get(url).send())
+            .await
+            .map_err(|_| AppError::Other(crate::tr!("délai de connexion dépassé", "connection timed out")))?
+            .map_err(network_error)?
+            .error_for_status()
+            .map_err(network_error)?;
+        let total = response.content_length();
+        let mut file = tokio::fs::File::create(&partial).await?;
+        let mut downloaded = 0u64;
+        let mut last_report = 0u64;
+        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60), response.chunk())
+            .await
+            .map_err(|_| AppError::Other(crate::tr!("téléchargement interrompu", "download interrupted")))?
+            .map_err(network_error)?
+        {
+            tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
+            downloaded += chunk.len() as u64;
+            if downloaded - last_report >= 256 * 1024 || Some(downloaded) == total {
+                last_report = downloaded;
+                progress(UpdateProgress { downloaded, total });
+            }
         }
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
+        drop(file);
+        if total.is_some_and(|t| t != downloaded) {
+            return Err(AppError::Other(crate::tr!("téléchargement incomplet", "incomplete download")));
+        }
+        tokio::fs::rename(&partial, path).await?;
+        Ok(())
     }
-    tokio::io::AsyncWriteExt::flush(&mut file).await?;
-    drop(file);
-    if total.is_some_and(|t| t != downloaded) {
-        return Err(AppError::Other(crate::tr!("téléchargement incomplet", "incomplete download")));
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(&partial).await;
     }
-    tokio::fs::rename(&partial, path).await?;
-    Ok(())
+    res
 }
 
 /// Records an outgoing Windows update (`<data_dir>/pending-update.json`) right before launching the silent installer
@@ -595,7 +606,15 @@ pub async fn install_linux_prebuilt(mut progress: impl FnMut(UpdateProgress)) ->
     result?;
 
     if let Some(state) = dirs::config_dir().map(|d| d.join("neuron").join("install")) {
-        tokio::fs::write(&state, format!("commit={commit}\nmethod=prebuilt\n")).await?;
+        if let Some(parent) = state.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let tmp = state.with_extension(format!("{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple()));
+        tokio::fs::write(&tmp, format!("commit={commit}\nmethod=prebuilt\n")).await?;
+        if let Err(err) = tokio::fs::rename(&tmp, &state).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err.into());
+        }
     }
     // `neuron service install` was used and the server is running: it restarts on the new version.
     let _ = tokio::process::Command::new("systemctl")

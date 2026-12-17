@@ -43,10 +43,13 @@ pub(crate) async fn create_memory_inner(
     state
         .db
         .call(move |c| {
-            memory::import_if_changed(c, &file, now_ms())?;
-            let saved = memories::insert(c, category, &content, "user", now_ms())?;
-            memory::export(c, &file)?;
-            Ok(saved)
+            memory::with_write_tx(c, |tx| {
+                let now = now_ms();
+                memory::import_if_changed_in_tx(tx, &file, now)?;
+                let saved = memories::insert(tx, category, &content, "user", now)?;
+                memory::export(tx, &file)?;
+                Ok(saved)
+            })
         })
         .await
 }
@@ -66,9 +69,13 @@ pub(crate) async fn update_memory_inner(
     state
         .db
         .call(move |c| {
-            let saved = memories::update(c, &id, category, &content, now_ms())?;
-            memory::export(c, &file)?;
-            Ok(saved)
+            memory::with_write_tx(c, |tx| {
+                let now = now_ms();
+                memory::import_if_changed_in_tx(tx, &file, now)?;
+                let saved = memories::update(tx, &id, category, &content, now)?;
+                memory::export(tx, &file)?;
+                Ok(saved)
+            })
         })
         .await
 }
@@ -88,8 +95,11 @@ pub(crate) async fn delete_memory_inner(state: &AppState, id: String) -> AppResu
     state
         .db
         .call(move |c| {
-            memories::delete(c, &id)?;
-            memory::export(c, &file)
+            memory::with_write_tx(c, |tx| {
+                memory::import_if_changed_in_tx(tx, &file, now_ms())?;
+                memories::delete(tx, &id)?;
+                memory::export(tx, &file)
+            })
         })
         .await
 }
@@ -151,10 +161,14 @@ pub fn spawn_memory_watcher(state: &Shared) {
             if now == last {
                 continue;
             }
-            last = now;
             let f = file.clone();
             match db.call(move |c| memory::import_if_changed(c, &f, now_ms())).await {
-                Ok(_) => events::emit(state.events.as_ref(), MEMORY_CHANGED_EVENT, &()),
+                Ok(changed) => {
+                    last = now;
+                    if changed {
+                        events::emit(state.events.as_ref(), MEMORY_CHANGED_EVENT, &());
+                    }
+                }
                 Err(err) => tracing::warn!(%err, "memory.md import failed"),
             }
         }

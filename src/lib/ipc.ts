@@ -4,6 +4,7 @@
  */
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isAgentEnvelope } from "./envelopeGuard";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -159,6 +160,13 @@ const lastThreads = new Map<string, ThreadSummary[]>();
 const lastProjects = new Map<string, ProjectSummary[]>();
 const lastRunning = new Map<string, string[]>();
 
+/** Drop cached list snapshots of a forgotten paired host. */
+export function clearRemoteDeviceCache(device: string): void {
+  lastThreads.delete(device);
+  lastProjects.delete(device);
+  lastRunning.delete(device);
+}
+
 /** The same command on every connected host, each bounded in time; `[device, value]` pairs. */
 async function fromHosts<T>(
   cache: Map<string, T>,
@@ -190,7 +198,9 @@ function normalizeThread(t: ThreadSummary): ThreadSummary {
     t.contextTokens !== undefined &&
     t.contextWindow !== undefined &&
     t.contextCompactPercent !== undefined &&
-    t.contextCompactedAt !== undefined
+    t.contextCompactedAt !== undefined &&
+    t.planAutoApprove !== undefined &&
+    t.taskPlan !== undefined
   ) {
     return t;
   }
@@ -201,6 +211,8 @@ function normalizeThread(t: ThreadSummary): ThreadSummary {
     contextWindow: t.contextWindow ?? null,
     contextCompactPercent: t.contextCompactPercent ?? null,
     contextCompactedAt: t.contextCompactedAt ?? null,
+    planAutoApprove: t.planAutoApprove ?? false,
+    taskPlan: Array.isArray(t.taskPlan) ? t.taskPlan : [],
   };
 }
 
@@ -251,14 +263,7 @@ async function localHistory(threadId: string, items: ChatItem[]): Promise<ChatIt
   );
 }
 
-function isAgentEnvelope(value: unknown): value is AgentEventEnvelope {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { threadId?: unknown }).threadId === "string" &&
-    typeof (value as { event?: unknown }).event === "object"
-  );
-}
+export { isAgentEnvelope };
 
 export const ipc = {
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -592,22 +597,51 @@ export const events = {
   /** Subscribe to every normalized agent event. Returns the unsubscribe function. */
   /** This device's agent events and those of the connected devices (their chats are then routed to them). */
   onAgentEvent: async (handler: (payload: AgentEventEnvelope) => void): Promise<UnlistenFn> => {
-    const local = await listen<AgentEventEnvelope>(AGENT_EVENT_CHANNEL, (e) => handler(e.payload));
-    const remote = await listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, (e) => {
-      const { device, channel, payload } = e.payload;
-      if (channel !== AGENT_EVENT_CHANNEL || !isAgentEnvelope(payload)) return;
-      rememberThread(device, payload.threadId);
-      const { event } = payload;
-      // A message with files typed on that device: show local copies (the sender's own bubble keeps its copies).
-      if (event.kind === "UserMessage" && event.attachments.length > 0) {
-        void fromDevice(payload.threadId, event.attachments)
-          .catch(() => event.attachments)
-          .then((attachments) => handler({ ...payload, event: { ...event, attachments } }));
-        return;
-      }
-      handler(payload);
+    let disposed = false;
+    const remoteChains = new Map<string, Promise<void>>();
+    const enqueueRemote = (threadId: string, step: () => Promise<void> | void) => {
+      const prev = remoteChains.get(threadId);
+      const next = (prev ? prev.then(step, step) : Promise.resolve().then(step)).finally(() => {
+        if (remoteChains.get(threadId) === next) remoteChains.delete(threadId);
+      });
+      remoteChains.set(threadId, next);
+    };
+
+    const local = await listen<AgentEventEnvelope>(AGENT_EVENT_CHANNEL, (e) => {
+      if (!disposed) handler(e.payload);
     });
+    let remote: UnlistenFn;
+    try {
+      remote = await listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, (e) => {
+        if (disposed) return;
+        const { device, channel, payload } = e.payload;
+        if (channel !== AGENT_EVENT_CHANNEL || !isAgentEnvelope(payload)) return;
+        rememberThread(device, payload.threadId);
+        const { event } = payload;
+        const hasChain = remoteChains.has(payload.threadId);
+        // A message with files typed on that device: fetch local copies while preserving per-thread event order.
+        if (event.kind === "UserMessage" && Array.isArray(event.attachments) && event.attachments.length > 0) {
+          enqueueRemote(payload.threadId, async () => {
+            const attachments = await fromDevice(payload.threadId, event.attachments).catch(() => event.attachments);
+            if (!disposed) handler({ ...payload, event: { ...event, attachments } });
+          });
+          return;
+        }
+        if (hasChain) {
+          enqueueRemote(payload.threadId, () => {
+            if (!disposed) handler(payload);
+          });
+          return;
+        }
+        handler(payload);
+      });
+    } catch (err) {
+      local();
+      throw err;
+    }
     return () => {
+      disposed = true;
+      remoteChains.clear();
       local();
       remote();
     };
@@ -615,9 +649,15 @@ export const events = {
   /** Paired devices or their connections changed, or a device asks to reload its lists. */
   onRemoteChanged: async (handler: () => void): Promise<UnlistenFn> => {
     const status = await listen(REMOTE_STATUS_CHANNEL, () => handler());
-    const resync = await listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, (e) => {
-      if (e.payload.channel === REMOTE_RESYNC) handler();
-    });
+    let resync: UnlistenFn;
+    try {
+      resync = await listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, (e) => {
+        if (e.payload.channel === REMOTE_RESYNC) handler();
+      });
+    } catch (err) {
+      status();
+      throw err;
+    }
     return () => {
       status();
       resync();
@@ -682,6 +722,8 @@ export const remote = {
   cancelPairing: () => invoke<void>("remote_cancel_pairing"),
   /** Neuron instances accepting connections on the local network. */
   nearby: () => invoke<NearbyDevice[]>("remote_nearby"),
+  /** Stop the local-network discovery scanner when leaving the Devices screen. */
+  stopScanning: () => invoke<void>("remote_stop_scanning"),
   /** Pairs with a nearby device showing `code`; resolves to its name. */
   pair: (nodeId: string, code: string) => invoke<string>("remote_pair", { nodeId, code }),
   /** Pairs with a device anywhere from its invitation (`neuron-pair:<id>:<code>`); needs internet mode here. */

@@ -65,8 +65,23 @@ impl MobileSink {
 
     fn notify(&self, payload: &Value) {
         let Some((thread, attention)) = attention(payload) else {
-            // Working again: the next end of turn notifies again.
-            if let Some(thread) = payload.pointer("/payload/threadId").and_then(Value::as_str) {
+            // Only clear dedup when the chat actually resumes active work (never on trailing metadata events
+            // like TurnSummary, TokenUsageUpdate, ContextUsage, SubagentUpdate, or MessageDelta).
+            let kind = payload
+                .pointer("/payload/event/kind")
+                .and_then(Value::as_str);
+            let status = payload
+                .pointer("/payload/event/status")
+                .and_then(Value::as_str);
+            let resumed = kind == Some("UserMessage")
+                || (kind == Some("ThreadStatusChanged")
+                    && matches!(
+                        status,
+                        Some("starting" | "thinking" | "reading" | "editing" | "running")
+                    ));
+            if resumed
+                && let Some(thread) = payload.pointer("/payload/threadId").and_then(Value::as_str)
+            {
                 self.notified
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
