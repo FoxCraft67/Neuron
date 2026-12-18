@@ -2,6 +2,8 @@
 name = "neuron-mobile"
 version = "0.2.31"
 description = "Neuron for phones: control the chats of your paired computers"
+license = "MIT"
+repository = "https://github.com/Kwinzz/Neuron"
 edition = "2024"
 rust-version = "1.85"
 # Shares src-tauri's lockfile, target folder and profiles (see its [workspace]).

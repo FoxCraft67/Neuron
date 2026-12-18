@@ -26,7 +26,7 @@ Name:           neuron-desktop
 Version:        $rpm_version
 Release:        1
 Summary:        Desktop cockpit for your command-line AI agents
-License:        LicenseRef-Proprietary
+License:        MIT
 URL:            https://github.com/Kwinzz/Neuron
 BuildArch:      $arch
 Requires:       webkit2gtk4.1, libappindicator-gtk3, gtk3
@@ -47,11 +47,13 @@ install -Dm644 "$tree/neuron.desktop" "%{buildroot}/usr/share/applications/neuro
 for size in 32 64 128 256 512; do
   install -Dm644 "$tree/icons/\$size.png" "%{buildroot}/usr/share/icons/hicolor/\${size}x\${size}/apps/neuron.png"
 done
+install -Dm644 "$tree/LICENSE" "%{buildroot}/usr/share/licenses/neuron-desktop/LICENSE"
 
 %files
 /usr/bin/neuron
 /usr/share/applications/neuron.desktop
 /usr/share/icons/hicolor/*/apps/neuron.png
+%license /usr/share/licenses/neuron-desktop/LICENSE
 SPEC
 
 rpmbuild --quiet -bb --target "$arch" --define "_topdir $top" "$top/SPECS/neuron-desktop.spec" >/dev/null

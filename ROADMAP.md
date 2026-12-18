@@ -4,7 +4,6 @@ This roadmap reflects work already tracked in `project.md` and `README.md`. Item
 
 ## Release & Supply-Chain Readiness
 
-- Choose and commit an explicit open-source `LICENSE` file (and align `Cargo.toml`, `package.json`, `PKGBUILD`, and `build-rpm.sh` metadata).
 - Add cryptographic signatures (e.g., Ed25519 / minisign) alongside `SHA256SUMS` for releases and verify them in `install.sh` and the in-app updater.
 - Pin GitHub Actions dependencies to commit SHAs.
 - Add a version-bump helper script for the 7 files touched on each release.

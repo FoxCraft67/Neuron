@@ -2,6 +2,7 @@
 name = "tauri-plugin-apk-installer"
 version = "0.1.0"
 description = "Neuron for phones: downloads are installed in place (Android PackageInstaller self-update)"
+license = "MIT"
 edition = "2024"
 rust-version = "1.85"
 publish = false

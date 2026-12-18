@@ -9,7 +9,7 @@ pkgrel=1
 pkgdesc="Desktop cockpit for command-line AI agents (Claude Code, Codex, Antigravity)"
 arch=('x86_64')
 url="https://github.com/Kwinzz/Neuron"
-license=('custom')
+license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'openssl' 'hicolor-icon-theme')
 optdepends=(
   'claude-code: Claude Code agent (or the Install button in Neuron)'
@@ -29,4 +29,5 @@ package() {
   for size in 32 64 128 256 512; do
     install -Dm644 "icons/$size.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/neuron.png"
   done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

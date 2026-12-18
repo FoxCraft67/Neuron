@@ -235,4 +235,6 @@ Stack: Tauri 2 (Rust, SQLite) + React 19 / TypeScript / Tailwind CSS 4. UI strin
 - [Security policy](SECURITY.md) — threat model summary and how to report vulnerabilities
 - [Code of Conduct](CODE_OF_CONDUCT.md) — community standards
 
-*License: no license file has been added yet; check with the maintainer before redistributing.*
+## License
+
+Licensed under the [MIT License](LICENSE).

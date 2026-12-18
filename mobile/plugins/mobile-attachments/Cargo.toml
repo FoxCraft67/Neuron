@@ -2,6 +2,7 @@
 name = "tauri-plugin-mobile-attachments"
 version = "0.1.0"
 description = "Neuron for phones: Android content:// attachment imports and keyboard clipboard image paste"
+license = "MIT"
 edition = "2024"
 rust-version = "1.85"
 publish = false

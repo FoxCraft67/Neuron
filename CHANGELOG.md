@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Fixed stale `Settings › Generic CLIs` wording in the generic adapter error message and broken screenshot URL in `.github/release-notes.md`.
 
 ### Added
+- MIT `LICENSE` (and aligned `package.json`, `Cargo.toml`, `tauri.conf.json`, `PKGBUILD*`, and `build-rpm.sh` metadata).
 - PR/push CI workflow (`.github/workflows/ci.yml`), issue/PR templates, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `ROADMAP.md`, and `docs/adding-an-agent.md`.
 
 ## [0.2.31] - 2026-12-17
