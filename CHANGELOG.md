@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Tightened GitHub Actions workflow permissions (`contents: read` by default, `write` only where needed), validated all 5 version-bearing files on Windows release tags, secured Android keystore temp file (`chmod 600` + `EXIT` trap), and hardened `linux-main.yml` quoting.
 
 ### Fixed
+- Fixed manual chat composer resize freeze on Linux / WebKitGTK (#34): replaced `setPointerCapture` on the sticky handle with `window` pointer listeners, replaced the `:root[data-composer-resizing] *` universal selector with a lightweight portaled cursor overlay, cached `composerMaxHeight()` on drag start, and used a `translate3d` preview guide on Linux (committing textarea height once on `pointerup`).
 - Initialized `i18n` inside `AppState::open` before resetting stale tool calls and exporting `~/.neuron/memory.md` (and fell back to `i18n::detect()` in MCP servers), preventing `memory.md` and interrupted tool messages from being written in French for English users.
 - Localized `"Unknown error"` in the Claude parser, the `workspace` truncation marker, and `"Interrompu (Neuron fermé)"` in `reset_stale_active`.
 - Stripped raw English category prefixes (`invalid input:`, `not found:`) from serialized IPC error messages (`AppError::plain_message`).

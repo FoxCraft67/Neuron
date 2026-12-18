@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import {
   type ChangeEvent,
   type ClipboardEvent,
@@ -45,7 +46,7 @@ import { ThreadSettingsBar } from "@/components/chat/ThreadSettingsBar";
 import { ComposerContextIndicator } from "@/components/context/ComposerContextIndicator";
 import { events, ipc, ipcErrorMessage } from "@/lib/ipc";
 import { PASTE_ATTACHMENTS_EVENT, type PastedAttachments } from "@/lib/pasteGuard";
-import { IS_PHONE_APP, IS_WINDOWS } from "@/lib/platform";
+import { IS_LINUX, IS_PHONE_APP, IS_WINDOWS } from "@/lib/platform";
 import { toast } from "@/stores/toast";
 import { useChat } from "@/stores/chat";
 import { NewMessagesPill } from "./NewMessagesPill";
@@ -173,12 +174,16 @@ export const Composer = memo(function Composer({
   const composerAreaRef = useRef<HTMLDivElement>(null);
   // The bar's height (`--composer-h`): only consumed by the Windows 11 glass backdrop scrollbar tint (styles/index.css).
   const barRef = useScrollerHeightVar("--composer-h", IS_WINDOWS);
+  const resizePreviewRef = useRef<HTMLDivElement>(null);
   const resizeDragRef = useRef<{
+    pointerId: number;
     y: number;
     height: number;
+    maxHeight: number;
     moved: boolean;
     next: number | null;
     raf: number | null;
+    cleanup: () => void;
   } | null>(null);
 
   const device = slashDevice !== undefined ? slashDevice : threadId ? deviceOfThread(threadId) : null;
@@ -363,68 +368,118 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     return () => {
-      const raf = resizeDragRef.current?.raf;
-      if (raf !== null && raf !== undefined) cancelAnimationFrame(raf);
-      delete document.documentElement.dataset.composerResizing;
+      const d = resizeDragRef.current;
+      resizeDragRef.current = null;
+      if (!d) return;
+      d.cleanup();
+      if (d.raf !== null) cancelAnimationFrame(d.raf);
     };
   }, []);
 
+  const applyResizePreview = useCallback((deltaY: number) => {
+    const guide = resizePreviewRef.current;
+    if (guide) guide.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+  }, []);
+
+  const setResizePreviewNode = useCallback((node: HTMLDivElement | null) => {
+    resizePreviewRef.current = node;
+    const d = resizeDragRef.current;
+    if (node && d && d.next !== null) {
+      node.style.transform = `translate3d(0, ${d.height - d.next}px, 0)`;
+    }
+  }, []);
+
+  // Use window pointer listeners (instead of setPointerCapture on a moving sticky button) and a
+  // lightweight cursor overlay (instead of `:root[data-composer-resizing] *`, which forces WebKitGTK
+  // to recalculate styles on the entire DOM). On Linux, move a lightweight guide line with transform
+  // during drag and commit the textarea height once on pointerup to avoid continuous sticky/flex
+  // reflow freezes in WebKitGTK (issue #34).
   const onResizePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || resizeDragRef.current) return;
     const el = textareaRef.current;
     if (!el) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const pointerId = e.pointerId;
+    const startHeight = el.getBoundingClientRect().height;
+    const maxHeight = composerMaxHeight();
+
+    const finish = (commit: boolean) => {
+      const d = resizeDragRef.current;
+      if (!d) return;
+      resizeDragRef.current = null;
+      d.cleanup();
+      if (d.raf !== null) cancelAnimationFrame(d.raf);
+      if (!d.moved) return;
+      setResizing(false);
+      if (!commit) {
+        syncHeight();
+        return;
+      }
+      // Dragging back down to the single-line minimum restores automatic sizing.
+      const committed = d.next !== null && d.next <= COMPOSER_MIN_HEIGHT ? null : d.next;
+      useLayout.getState().setComposerHeight(committed);
+      useLayout.getState().saveComposerHeight();
+      // Always resync in case a pending rAF was cancelled or the committed height matched the previous store value.
+      syncHeight();
+    };
+
+    const onMove = (ev: globalThis.PointerEvent) => {
+      const d = resizeDragRef.current;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      const dy = d.y - ev.clientY;
+      if (!d.moved && Math.abs(dy) < RESIZE_DRAG_THRESHOLD) return;
+      if (!d.moved) {
+        d.moved = true;
+        setResizing(true);
+      }
+      const clamped = Math.round(Math.min(d.maxHeight, Math.max(COMPOSER_MIN_HEIGHT, d.height + dy)));
+      if (clamped === d.next) return;
+      d.next = clamped;
+      if (d.raf !== null) return;
+      d.raf = requestAnimationFrame(() => {
+        d.raf = null;
+        if (d.next === null) return;
+        if (IS_LINUX) {
+          applyResizePreview(d.height - d.next);
+          return;
+        }
+        const target = textareaRef.current;
+        if (!target) return;
+        target.style.height = `${d.next}px`;
+        if (target.style.overflowY !== "") target.style.overflowY = "";
+      });
+    };
+
+    const onUp = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId === pointerId) finish(true);
+    };
+    const onCancel = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId === pointerId) finish(false);
+    };
+    const onBlur = () => finish(true);
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
+    };
+
     resizeDragRef.current = {
+      pointerId,
       y: e.clientY,
-      height: el.getBoundingClientRect().height,
+      height: startHeight,
+      maxHeight,
       moved: false,
       next: null,
       raf: null,
+      cleanup,
     };
-  };
 
-  const onResizePointerMove = (e: PointerEvent<HTMLButtonElement>) => {
-    const d = resizeDragRef.current;
-    if (!d) return;
-    const dy = d.y - e.clientY;
-    if (!d.moved && Math.abs(dy) < RESIZE_DRAG_THRESHOLD) return;
-    if (!d.moved) {
-      d.moved = true;
-      setResizing(true);
-      document.documentElement.dataset.composerResizing = "";
-    }
-    const clamped = Math.round(Math.min(composerMaxHeight(), Math.max(COMPOSER_MIN_HEIGHT, d.height + dy)));
-    if (clamped === d.next) return;
-    d.next = clamped;
-    // Apply directly to the DOM once per frame during drag; commit to Zustand on pointerup to avoid
-    // re-rendering Composer on every pointermove event.
-    if (d.raf !== null) return;
-    d.raf = requestAnimationFrame(() => {
-      d.raf = null;
-      const el = textareaRef.current;
-      if (!el || d.next === null) return;
-      el.style.height = `${d.next}px`;
-      if (el.style.overflowY !== "") el.style.overflowY = "";
-    });
-  };
-
-  const onResizePointerUp = (e: PointerEvent<HTMLButtonElement>) => {
-    const d = resizeDragRef.current;
-    resizeDragRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    if (d?.raf !== null && d?.raf !== undefined) cancelAnimationFrame(d.raf);
-    if (!d || !d.moved) return;
-    setResizing(false);
-    delete document.documentElement.dataset.composerResizing;
-    // Dragging back down to the single-line minimum restores automatic sizing.
-    const committed = d.next !== null && d.next <= COMPOSER_MIN_HEIGHT ? null : d.next;
-    useLayout.getState().setComposerHeight(committed);
-    useLayout.getState().saveComposerHeight();
-    // Always resync in case a pending rAF was cancelled or the committed height matched the previous store value.
-    syncHeight();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
   };
 
   const onResizeReset = () => {
@@ -807,18 +862,28 @@ export const Composer = memo(function Composer({
           <InputGroup
             className="rounded-xl bg-card shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-snappy dark:bg-card has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card"
           >
+            {!IS_PHONE_APP &&
+              resizing &&
+              createPortal(<div aria-hidden className="fixed inset-0 z-50 cursor-ns-resize select-none" />, document.body)}
+            {!IS_PHONE_APP && resizing && IS_LINUX && (
+              <div
+                ref={setResizePreviewNode}
+                aria-hidden
+                className="pointer-events-none absolute inset-x-3 -top-px z-50 flex items-center justify-center"
+              >
+                <span className="h-0.5 w-full rounded-full bg-ring/70" />
+                <span className="absolute h-1 w-9 rounded-full bg-ring" />
+              </div>
+            )}
             {!IS_PHONE_APP && (
               <button
                 type="button"
                 aria-label={t("chat.resizeComposer")}
                 title={t("chat.resizeComposerHint")}
                 onPointerDown={onResizePointerDown}
-                onPointerMove={onResizePointerMove}
-                onPointerUp={onResizePointerUp}
-                onPointerCancel={onResizePointerUp}
                 onDoubleClick={onResizeReset}
                 onKeyDown={onResizeKeyDown}
-                className="group/resize absolute inset-x-4 -top-1.5 z-10 flex h-3 cursor-ns-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="group/resize absolute inset-x-4 -top-1.5 z-10 flex h-3 touch-none cursor-ns-resize items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span
                   aria-hidden
