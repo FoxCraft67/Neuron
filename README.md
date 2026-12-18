@@ -4,7 +4,7 @@ Desktop app that drives your command-line AI agents — **Claude Code**, **Codex
 
 Neuron contains no AI of its own: it runs the CLIs installed on your devices, using your own subscriptions.
 
-![Neuron — Home: start a chat, recent projects and token activity per agent (example data)](docs/screenshot-home.png)
+![Neuron — quick tour: start a chat, inline diffs, command palette, shared memory, project context and quotas (example data)](docs/demo.gif)
 
 **Jump to:** [Features](#features) · [Install](#install) · [AI agents](#first-launch-ai-agents) · [Other devices & servers](#other-devices--headless-servers) · [CLI reference](#cli-reference) · [Data & development](#data-privacy--development)
 
