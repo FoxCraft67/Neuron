@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { MANAGED_AGENTS, useAccess } from "@/stores/access";
 import { useDashboard } from "@/stores/dashboard";
 import { CacheCard } from "./CacheCard";
 import { ConsumptionCard } from "./ConsumptionCard";
@@ -11,6 +12,9 @@ import { StartChatCard } from "./StartChatCard";
 
 export function MissionControl() {
   const error = useDashboard((s) => s.error);
+  const setupFirst = useAccess(
+    (s) => s.loaded && !MANAGED_AGENTS.some((agent) => s.byAgent[agent]?.installed),
+  );
 
   useEffect(() => {
     if (useDashboard.getState().snapshot === null) {
@@ -21,8 +25,17 @@ export function MissionControl() {
   return (
     <div className="@container/main flex flex-col gap-4 p-4 md:gap-6 md:p-6">
       {error && <DashboardError message={error} />}
-      <StartChatCard />
-      <SetupAgentsCard />
+      {setupFirst ? (
+        <>
+          <SetupAgentsCard />
+          <StartChatCard />
+        </>
+      ) : (
+        <>
+          <StartChatCard />
+          <SetupAgentsCard />
+        </>
+      )}
       <SectionCards />
       <div
         className="animate-in fade-in-0 slide-in-from-bottom-2 fill-mode-backwards duration-300 ease-snappy"

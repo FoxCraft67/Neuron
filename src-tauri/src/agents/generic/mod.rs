@@ -28,8 +28,8 @@ impl AgentAdapter for GenericAdapter {
     fn start(&self, spec: &SessionSpec) -> AppResult<SessionHandle> {
         let profile = spec.generic.clone().ok_or_else(|| {
             AppError::Invalid(crate::tr!(
-                "CLI générique introuvable : vérifie-le dans Paramètres › CLI génériques",
-                "generic CLI not found: check it in Settings › Generic CLIs"
+                "CLI générique introuvable : vérifie-le dans Paramètres › Agents & CLI",
+                "generic CLI not found: check it in Settings › Agents & CLIs"
             ))
         })?;
         if !spec.cwd.is_dir() {

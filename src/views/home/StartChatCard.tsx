@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowUp, ArrowUpRight, Folder, FolderPlus, Loader2, Mess
 import type { ProjectSummary } from "@/bindings/ProjectSummary";
 import type { RemoteHost } from "@/bindings/RemoteHost";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
+import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { ChatSettingsBar } from "@/components/chat/ChatSettingsBar";
 import { DevicePicker } from "@/components/chat/DevicePicker";
 import { TOGGLE_PLAN_EVENT } from "@/components/chat/ModeSwitch";
@@ -218,6 +219,7 @@ export function StartChatCard() {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
+        {aiDevice === null && <AgentAccessNotice agent={settings.agent} className="mb-0 max-w-none" />}
         <div className="flex flex-col rounded-xl border bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
           <textarea
             ref={textareaRef}

@@ -11,9 +11,11 @@ import { t } from "@/i18n";
 export function AgentAccessNotice({
   agent,
   timelineGutter = false,
+  className,
 }: {
   agent: AgentKind;
   timelineGutter?: boolean;
+  className?: string;
 }) {
   const managed = MANAGED_AGENTS.includes(agent);
   const issue = useAccess((s) => accessIssue(s.byAgent[agent]));
@@ -30,6 +32,7 @@ export function AgentAccessNotice({
       className={cn(
         "mx-auto mb-2 w-full max-w-3xl min-w-0",
         timelineGutter && "sm:pl-10",
+        className,
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5 rounded-xl border bg-card px-3 py-2 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">

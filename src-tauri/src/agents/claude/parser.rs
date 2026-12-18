@@ -925,7 +925,7 @@ impl ClaudeParser {
             s(v, "result")
                 .filter(|r| !r.trim().is_empty())
                 .or_else(|| s(v, "subtype"))
-                .unwrap_or_else(|| "Erreur inconnue".into())
+                .unwrap_or_else(|| crate::i18n::pick("Erreur inconnue", "Unknown error").into())
         });
         if let Some(window) = self.extract_context_window(v) {
             let changed = self.context_window != Some(window);

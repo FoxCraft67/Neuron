@@ -509,10 +509,11 @@ pub fn reset_stale_active(conn: &Connection, now: i64) -> AppResult<usize> {
         ThreadStatus::active_sql_list()
     );
     let n = conn.execute(&sql, [now])?;
+    let interrupted = crate::i18n::pick("Interrompu (Neuron fermé)", "Interrupted (Neuron closed)");
     conn.execute(
-        "UPDATE tool_calls SET status = 'error', ended_at = ?1, output = COALESCE(output, 'Interrompu (Neuron fermé)')
+        "UPDATE tool_calls SET status = 'error', ended_at = ?1, output = COALESCE(output, ?2)
          WHERE status = 'running'",
-        [now],
+        rusqlite::params![now, interrupted],
     )?;
     conn.execute("UPDATE tool_calls SET status = 'cancelled', ended_at = ?1 WHERE status = 'background'", [now])?;
     crate::db::subagents::reset_stale_running(conn, now)?;

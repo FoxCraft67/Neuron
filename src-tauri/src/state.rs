@@ -106,6 +106,19 @@ impl AppState {
         let db = Db::open(&paths.db_path)?;
         let db_open_us = as_u64(db_started.elapsed().as_micros());
 
+        // Apply the saved (or detected) language before writing startup files (`memory.md`) or
+        // resetting stale tool calls, so English users do not get French output on restart.
+        // Skipped in unit tests, which run in parallel and assume the default French state.
+        #[cfg(not(test))]
+        {
+            let lang = db
+                .blocking(|c| crate::app_settings::load(c))
+                .ok()
+                .and_then(|s| s.language)
+                .unwrap_or_else(crate::i18n::detect);
+            crate::i18n::set(lang);
+        }
+
         // No agent process survives a restart: threads left active become idle.
         let reset = db.blocking(|c| threads::reset_stale_active(c, now_ms()))?;
         if reset > 0 {

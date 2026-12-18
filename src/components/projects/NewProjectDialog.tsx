@@ -69,6 +69,7 @@ export function NewProjectDialog() {
   const [name, setName] = useState("");
   /** New folder: where it is created. Existing folder: the folder itself. */
   const [location, setLocation] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [existing, setExisting] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const remote = device !== null;
@@ -88,6 +89,7 @@ export function NewProjectDialog() {
     if (!open) return;
     const remembered = readLocation(device);
     setLocation(remembered);
+    setLocationError(null);
     if (remembered) return;
     let cancelled = false;
     ipc
@@ -95,7 +97,9 @@ export function NewProjectDialog() {
       .then((listing) => {
         if (!cancelled) setLocation((current) => current ?? listing.home);
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        if (!cancelled) setLocationError(ipcErrorMessage(err));
+      });
     return () => {
       cancelled = true;
     };
@@ -195,12 +199,25 @@ export function NewProjectDialog() {
                 ) : (
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="flex h-7 min-w-0 flex-1 items-center rounded-md border bg-background/60 px-2.5 font-mono text-xs text-muted-foreground" title={location ?? ""}>
-                      <span className="truncate">{location ?? "…"}</span>
+                      <span className="truncate">{location ?? (locationError ? "—" : "…")}</span>
                     </span>
-                    <Button type="button" variant="outline" size="sm" onClick={() => void pickLocal(location, setLocation)}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void pickLocal(location, (picked) => {
+                          setLocationError(null);
+                          setLocation(picked);
+                        })
+                      }
+                    >
                       {t("shell.newProjectBrowse")}
                     </Button>
                   </div>
+                )}
+                {!remote && locationError && (
+                  <p className="text-xs text-destructive">{locationError}</p>
                 )}
               </div>
               {target && (

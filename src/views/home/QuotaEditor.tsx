@@ -16,7 +16,7 @@ import {
 import { t } from "@/i18n";
 import { ipcErrorMessage } from "@/lib/ipc";
 import { useDashboard } from "@/stores/dashboard";
-import { QUOTA_UNITS, UNIT_LABEL, WINDOW_KINDS, WINDOW_LABEL } from "./quotaFormat";
+import { formatDefaultPlan, QUOTA_UNITS, UNIT_LABEL, WINDOW_KINDS, WINDOW_LABEL } from "./quotaFormat";
 
 interface QuotaEditorProps {
   provider: Provider;
@@ -28,7 +28,7 @@ export function QuotaEditor({ provider, onDone }: QuotaEditorProps) {
   const firstInputRef = useRef<HTMLInputElement | null>(null);
 
   const [label, setLabel] = useState(provider.label);
-  const [plan, setPlan] = useState(provider.plan ?? "");
+  const [plan, setPlan] = useState(() => formatDefaultPlan(provider.plan));
   const [windowKind, setWindowKind] = useState<WindowKind>(provider.windowKind);
   const [unit, setUnit] = useState<QuotaUnit>(provider.unit);
   const [limit, setLimit] = useState(provider.limitValue != null ? String(provider.limitValue) : "");

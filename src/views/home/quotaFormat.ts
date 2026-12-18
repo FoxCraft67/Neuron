@@ -55,6 +55,17 @@ export const QUOTA_UNITS: readonly QuotaUnit[] = [
   "requests",
 ];
 
+/**
+ * Translates legacy French default plan labels seeded by migration 0002 into the current UI language.
+ * Custom user-entered plan names are returned untouched.
+ */
+export function formatDefaultPlan(plan: string | null | undefined): string {
+  if (!plan) return "";
+  if (plan === "Fenêtre glissante 5h") return t("home.window5h");
+  if (plan === "Limite hebdomadaire") return t("home.windowWeekly");
+  return plan;
+}
+
 export function formatQuotaValue(value: number, unit: QuotaUnit): string {
   switch (unit) {
     case "tokens":

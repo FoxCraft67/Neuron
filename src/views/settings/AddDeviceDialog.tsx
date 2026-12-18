@@ -56,9 +56,11 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
       setInviteInput("");
       setInviteError(null);
       setInviteSubmitting(false);
-      return;
     }
-    if (!isTauri()) return;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || tab !== "local" || selected !== null || !isTauri()) return;
 
     let cancelled = false;
     const scan = () => {
@@ -83,7 +85,7 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
       window.clearInterval(timer);
       window.clearTimeout(helpTimer);
     };
-  }, [open]);
+  }, [open, tab, selected]);
 
   useEffect(() => {
     if (selected !== null) {
@@ -199,10 +201,12 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
               <TabsContent value="local" className="mt-0 flex min-w-0 flex-col gap-3">
                 {available.length === 0 ? (
                   <div className="flex flex-col gap-2">
-                    <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
-                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
-                      <span>{t("settings.devicesScanning")}</span>
-                    </div>
+                    {scanError === null && (
+                      <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
+                        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                        <span>{t("settings.devicesScanning")}</span>
+                      </div>
+                    )}
                     {showScanHelp && (
                       <div className="flex items-start gap-2 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
                         <HelpCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -340,7 +344,7 @@ export function AddDeviceDialog({ open, onOpenChange }: AddDeviceDialogProps) {
             </DialogHeader>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="device-pair-code">{t("settings.devicesEnterCode", { name: selected.name })}</Label>
+              <Label htmlFor="device-pair-code" className="sr-only">{t("settings.devicesEnterCode", { name: selected.name })}</Label>
               <Input
                 ref={codeInputRef}
                 id="device-pair-code"

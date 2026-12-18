@@ -11,6 +11,7 @@ import { QuotaEditor } from "./QuotaEditor";
 import {
   effectiveRatio,
   effectiveResetsAt,
+  formatDefaultPlan,
   formatQuotaValue,
   LEVEL_TEXT,
   quotaLevel,
@@ -48,15 +49,11 @@ export const QuotaRow = memo(function QuotaRow({ usage }: QuotaRowProps) {
             <span className="truncate font-medium">{provider.label}</span>
             <Badge variant="secondary">{WINDOW_LABEL[provider.windowKind]}</Badge>
           </div>
-          {provider.plan && (
-            <p className="truncate text-xs text-muted-foreground">
-              {provider.plan === "Fenêtre glissante 5h"
-                ? t("home.window5h")
-                : provider.plan === "Limite hebdomadaire"
-                  ? t("home.windowWeekly")
-                  : provider.plan}
-            </p>
-          )}
+          {(() => {
+            const planLabel = formatDefaultPlan(provider.plan);
+            if (!planLabel || planLabel === WINDOW_LABEL[provider.windowKind]) return null;
+            return <p className="truncate text-xs text-muted-foreground">{planLabel}</p>;
+          })()}
         </div>
 
         <div className="shrink-0 text-right font-mono text-sm font-medium tabular-nums">
