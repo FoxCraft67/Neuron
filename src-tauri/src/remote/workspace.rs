@@ -182,6 +182,13 @@ pub fn resolve_confined(root: &Path, raw: &str, scope: WorkspaceScope, allow_mis
         root_canon.clone()
     } else {
         let p = Path::new(trimmed);
+        #[cfg(windows)]
+        if p.components().any(|c| matches!(c, Component::Normal(s) if s.to_string_lossy().contains(':'))) {
+            return Err(AppError::Invalid(crate::tr!(
+                "chemin invalide (flux NTFS refusé) : {trimmed}",
+                "invalid path (NTFS stream refused): {trimmed}"
+            )));
+        }
         if p.is_absolute() { p.to_path_buf() } else { root_canon.join(p) }
     };
 
@@ -370,7 +377,12 @@ fn truncate_head_tail(text: &str, max_bytes: usize) -> String {
         tail_start += 1;
     }
     let omitted = tail_start.saturating_sub(head_end);
-    format!("{}\n\n[… {} octets tronqués / bytes truncated …]\n\n{}", &text[..head_end], omitted, &text[tail_start..])
+    format!(
+        "{}\n\n{}\n\n{}",
+        &text[..head_end],
+        crate::tr!("[… {omitted} octets tronqués …]", "[… {omitted} bytes truncated …]"),
+        &text[tail_start..]
+    )
 }
 
 /// Kills the spawned shell process tree if the async task is dropped (timeout or cancellation).
@@ -441,6 +453,12 @@ fn read_single_target(
     }
 
     let meta = std::fs::metadata(&target)?;
+    if !meta.file_type().is_file() {
+        return Err(AppError::Invalid(crate::tr!(
+            "ce chemin n'est pas un fichier standard",
+            "path is not a regular file"
+        )));
+    }
     let sliced = offset.is_some() || limit.is_some();
     if !sliced && meta.len() > MAX_READ_FILE_BYTES {
         return Err(AppError::Invalid(crate::tr!(
@@ -464,9 +482,10 @@ fn read_single_target(
     let mut more_lines = false;
     let count_total = meta.len() <= MAX_STREAM_COUNT_BYTES;
 
+    const MAX_READ_LINE_BYTES: u64 = 512 * 1024;
     loop {
         raw_line.clear();
-        let n = reader.read_until(b'\n', &mut raw_line)?;
+        let n = std::io::Read::take(&mut reader, MAX_READ_LINE_BYTES).read_until(b'\n', &mut raw_line)?;
         if n == 0 {
             break;
         }
@@ -575,6 +594,24 @@ fn exec_read(
     Ok(WorkspaceOpResult { text: out, is_error: false, change: None })
 }
 
+/// Returns true when `path` targets or traverses a `.git` metadata directory (case-insensitive).
+/// Prevents remote writes to `.git/config` or hooks from turning read-only `git` commands into RCE
+/// when `allow_remote_shell` is disabled.
+fn touches_git_dir(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, Component::Normal(s) if s.to_str().is_some_and(|n| n.eq_ignore_ascii_case(".git"))))
+}
+
+fn reject_git_write(target: &Path, raw: &str) -> AppResult<()> {
+    if touches_git_dir(target) {
+        return Err(AppError::Invalid(crate::tr!(
+            "modification interdite dans .git : {raw}",
+            "writing inside .git is not allowed: {raw}"
+        )));
+    }
+    Ok(())
+}
+
 fn exec_write(root: &Path, scope: WorkspaceScope, path: &str, content: &str) -> AppResult<WorkspaceOpResult> {
     if content.len() > MAX_WRITE_BYTES {
         return Err(AppError::Invalid(crate::tr!(
@@ -585,6 +622,7 @@ fn exec_write(root: &Path, scope: WorkspaceScope, path: &str, content: &str) -> 
     }
     let root_canon = std::fs::canonicalize(root)?;
     let target = resolve_confined(root, path, scope, true)?;
+    reject_git_write(&target, path)?;
     let before = if target.is_file() { std::fs::read_to_string(&target).ok() } else { None };
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -618,6 +656,7 @@ fn exec_edit(
     }
     let root_canon = std::fs::canonicalize(root)?;
     let target = resolve_confined(root, path, scope, false)?;
+    reject_git_write(&target, path)?;
     let before = std::fs::read_to_string(&target).map_err(|_| {
         AppError::Invalid(crate::tr!("impossible de lire le fichier texte", "unable to read text file"))
     })?;
@@ -801,7 +840,7 @@ async fn exec_git(
     let mut args: Vec<String> = match git_op {
         GitOp::Status => vec!["status".into(), "--short".into(), "--branch".into()],
         GitOp::Diff => {
-            let mut a = vec!["diff".into()];
+            let mut a = vec!["diff".into(), "--no-ext-diff".into(), "--no-textconv".into()];
             if staged {
                 a.push("--staged".into());
             }
@@ -809,7 +848,14 @@ async fn exec_git(
         }
         GitOp::Log => {
             let n = limit.unwrap_or(20).clamp(1, 50);
-            vec!["log".into(), "--oneline".into(), "-n".into(), n.to_string()]
+            vec![
+                "log".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                "--oneline".into(),
+                "-n".into(),
+                n.to_string(),
+            ]
         }
         GitOp::Branch => vec!["branch".into(), "--list".into(), "--verbose".into()],
     };
@@ -820,8 +866,26 @@ async fn exec_git(
         }
     }
 
+    let hooks_null = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
     let mut cmd = tokio::process::Command::new("git");
-    cmd.args(&args).current_dir(&root_canon).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        hooks_null,
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "safe.bareRepository=explicit",
+    ])
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .args(&args)
+    .current_dir(&root_canon)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1428,5 +1492,25 @@ mod tests {
         assert!(resolve_confined(&root, "link.txt", WorkspaceScope::ProjectOnly, true).is_err());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn write_and_edit_reject_git_directory() {
+        let root = temp_dir("git-block");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        assert!(exec_write(&root, WorkspaceScope::ProjectOnly, ".git/config", "evil").is_err());
+        assert!(exec_write(&root, WorkspaceScope::ProjectOnly, ".GIT/hooks/pre-commit", "evil").is_err());
+        assert!(exec_edit(&root, WorkspaceScope::ProjectOnly, ".git/config", "[core]", "[evil]", false).is_err());
+        assert!(exec_write(&root, WorkspaceScope::ProjectOnly, ".gitignore", "target/\n").is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn confinement_rejects_windows_ads() {
+        let root = temp_dir("ads-block");
+        assert!(resolve_confined(&root, "note.txt:hidden", WorkspaceScope::ProjectOnly, true).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

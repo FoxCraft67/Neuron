@@ -151,7 +151,15 @@ fn import_one(
 
     let local_str = raw.strip_prefix("file://").unwrap_or(raw);
     let local = Path::new(local_str);
-    let from_pasted_cache = pasted_cache.is_some_and(|cache| local.starts_with(cache));
+    let pasted_parent = pasted_cache.and_then(|cache| {
+        let cache_canon = std::fs::canonicalize(cache).ok()?;
+        let local_canon = std::fs::canonicalize(local).ok()?;
+        let parent = local_canon.parent()?;
+        (local_canon.starts_with(&cache_canon)
+            && parent != cache_canon
+            && parent.starts_with(&cache_canon))
+        .then(|| parent.to_path_buf())
+    });
     let result = match std::fs::metadata(local) {
         Ok(meta) if meta.is_file() && meta.len() > attachments::MAX_SHARED => {
             let name = local
@@ -162,10 +170,8 @@ fn import_one(
         }
         _ => attachments::import_file(root, local),
     };
-    if from_pasted_cache {
-        if let Some(parent) = local.parent() {
-            let _ = std::fs::remove_dir_all(parent);
-        }
+    if let Some(parent) = pasted_parent {
+        let _ = std::fs::remove_dir_all(parent);
     }
     result
 }
@@ -241,11 +247,11 @@ pub async fn remote_stop_scanning(state: State<'_, MobileShared>) -> AppResult<(
 #[tauri::command]
 pub fn open_link(app: AppHandle, target: String) -> AppResult<()> {
     let trimmed = target.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("mailto:"))
-    {
+    let parsed = tauri::Url::parse(trimmed).ok();
+    let allowed = parsed
+        .as_ref()
+        .is_some_and(|u| matches!(u.scheme(), "https" | "http" | "mailto"));
+    if !allowed {
         return Err(AppError::Invalid(neuron_lib::tr!(
             "lien non pris en charge sur téléphone",
             "link not supported on phone"
@@ -258,10 +264,11 @@ pub fn open_link(app: AppHandle, target: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn frontend_log(level: String, message: String) {
+    let capped: String = message.chars().take(4000).collect();
     match level.as_str() {
-        "error" => tracing::error!(target: "frontend", "{message}"),
-        "warn" => tracing::warn!(target: "frontend", "{message}"),
-        _ => tracing::info!(target: "frontend", "{message}"),
+        "error" => tracing::error!(target: "frontend", "{capped}"),
+        "warn" => tracing::warn!(target: "frontend", "{capped}"),
+        _ => tracing::info!(target: "frontend", "{capped}"),
     }
 }
 

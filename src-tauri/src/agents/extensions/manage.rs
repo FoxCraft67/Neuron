@@ -507,7 +507,10 @@ pub(crate) fn toggle_claude_project_mcp(
     scope: ExtensionScope,
     enabled: bool,
 ) -> AppResult<()> {
+    static CLAUDE_JSON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CLAUDE_JSON_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = home.join(".claude.json");
+    let existing_perms = std::fs::metadata(&path).ok().map(|m| m.permissions());
     let mut root: Value = if path.is_file() {
         let raw = std::fs::read_to_string(&path)?;
         let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
@@ -573,11 +576,24 @@ pub(crate) fn toggle_claude_project_mcp(
     }
 
     let serialized = serde_json::to_vec_pretty(&root)?;
-    static CLAUDE_JSON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = CLAUDE_JSON_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp_name = format!(".claude.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
     let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
-    std::fs::write(&tmp, &serialized)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(&serialized)?;
+        f.sync_all()?;
+        if let Some(perms) = existing_perms {
+            let _ = std::fs::set_permissions(&tmp, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = existing_perms;
+        std::fs::write(&tmp, &serialized)?;
+    }
     if let Err(err) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(AppError::Io(err));
@@ -598,6 +614,9 @@ pub async fn check_mcp_health(
 
     match agent {
         AgentKind::ClaudeCode => {
+            if name.is_empty() || name.starts_with('-') || name.contains('\0') {
+                return Err(AppError::Invalid(crate::tr!("nom de serveur MCP invalide", "invalid MCP server name")));
+            }
             let binary = cli_binary(agent)?;
             let run_dir = cwd.filter(|d| d.is_dir()).map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
             let args = vec!["mcp".into(), "get".into(), name.clone()];

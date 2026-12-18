@@ -328,7 +328,9 @@ impl Node {
 
     /// Runs a task for the node's lifetime (aborted by [`Node::shutdown`]).
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        lock(&self.tasks).push(tokio::spawn(task));
+        let mut tasks = lock(&self.tasks);
+        tasks.retain(|h| !h.is_finished());
+        tasks.push(tokio::spawn(task));
     }
 
     pub fn id(&self) -> EndpointId {

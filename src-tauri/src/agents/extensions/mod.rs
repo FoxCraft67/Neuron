@@ -344,15 +344,6 @@ pub(crate) fn agent_rank(agent: AgentKind) -> u8 {
     }
 }
 
-/// Allowed skill/command root directories for `home` plus any optional project folders.
-pub(crate) fn allowed_skill_roots(home: &Path, extra_cwds: &[PathBuf]) -> Vec<PathBuf> {
-    let mut roots = skills::global_skill_roots(home);
-    for cwd in extra_cwds {
-        roots.extend(skills::project_skill_roots(cwd));
-    }
-    roots
-}
-
 /// Canonicalized allowed roots for skill files and folders, including the resolved targets of
 /// symlinked/junctioned skill folders directly installed under a known skill root (e.g. Windows
 /// junctions created by skill installers inside `~/.agents/skills/`).
@@ -370,7 +361,9 @@ fn allowed_canonical_skill_paths(home: &Path, extra_cwds: &[PathBuf]) -> Vec<Pat
     for root in plugins::plugin_roots(home) {
         push_canon(&root);
     }
-    for root in allowed_skill_roots(home, extra_cwds) {
+    // Global skill roots: allow resolved targets of first-level symlinks/junctions (e.g. Windows
+    // junctions created by skill installers inside `~/.agents/skills/`).
+    for root in skills::global_skill_roots(home) {
         push_canon(&root);
         let Ok(entries) = std::fs::read_dir(&root) else { continue };
         let is_plugins_root = root.file_name().and_then(|n| n.to_str()) == Some("plugins");
@@ -387,6 +380,18 @@ fn allowed_canonical_skill_paths(home: &Path, extra_cwds: &[PathBuf]) -> Vec<Pat
                 for sk in skill_entries.flatten() {
                     push_canon(&sk.path());
                 }
+            }
+        }
+    }
+    // Project skill roots: never expand symlinks pointing outside the project folder itself.
+    for cwd in extra_cwds {
+        let Ok(cwd_canon) = std::fs::canonicalize(cwd) else { continue };
+        for root in skills::project_skill_roots(cwd) {
+            if let Ok(rc) = std::fs::canonicalize(&root)
+                && rc.starts_with(&cwd_canon)
+                && !out.contains(&rc)
+            {
+                out.push(rc);
             }
         }
     }
@@ -429,8 +434,18 @@ pub(crate) fn is_allowed_open_path(target: &Path, home: &Path, extra_cwds: &[Pat
 
 /// Read a skill Markdown document after verifying it lies inside an allowed skill root.
 pub fn read_skill_document(path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> AppResult<SkillDocument> {
-    let canon = std::fs::canonicalize(path)
-        .map_err(|_| AppError::NotFound(crate::tr!("fichier de skill introuvable", "skill file not found")))?;
+    use std::io::Read;
+    let outside_err = || {
+        AppError::Invalid(crate::tr!(
+            "chemin hors des dossiers de skills autorisés",
+            "path is outside allowed skill folders"
+        ))
+    };
+    let canon = std::fs::canonicalize(path).map_err(|_| outside_err())?;
+    let allowed = allowed_canonical_skill_paths(home, extra_cwds).iter().any(|root| canon.starts_with(root));
+    if !allowed {
+        return Err(outside_err());
+    }
     if !canon.is_file() {
         return Err(AppError::Invalid(crate::tr!("ce chemin n'est pas un fichier", "path is not a file")));
     }
@@ -441,15 +456,10 @@ pub fn read_skill_document(path: &Path, home: &Path, extra_cwds: &[PathBuf]) -> 
             "only skill Markdown files can be read"
         )));
     }
-    let allowed = allowed_canonical_skill_paths(home, extra_cwds).iter().any(|root| canon.starts_with(root));
-    if !allowed {
-        return Err(AppError::Invalid(crate::tr!(
-            "chemin hors des dossiers de skills autorisés",
-            "path is outside allowed skill folders"
-        )));
-    }
 
-    let bytes = std::fs::read(&canon)?;
+    let file = std::fs::File::open(&canon)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_SKILL_PREVIEW_BYTES + 1) as u64).read_to_end(&mut bytes)?;
     let truncated = bytes.len() > MAX_SKILL_PREVIEW_BYTES;
     let slice = if truncated { &bytes[..MAX_SKILL_PREVIEW_BYTES] } else { &bytes[..] };
     let raw = String::from_utf8_lossy(slice).into_owned();

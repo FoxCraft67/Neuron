@@ -365,6 +365,14 @@ pub async fn chats_send(state: &Shared, input: ChatsSendInput) -> AppResult<Chat
                 let settings = crate::app_settings::load(c)?;
                 require_send_mode(settings.inter_chat.mode)?;
                 let caller = load_caller(c, caller_id.as_deref())?;
+                if let Some(ref c_info) = caller
+                    && !crate::memory::mcp::allows_chats_send(&settings.inter_chat, c_info.thread.agent.as_str())
+                {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "l'envoi entre chats sans confirmation est désactivé pour cet agent dans les paramètres de Neuron",
+                        "auto-send between chats is disabled for this agent in Neuron's settings"
+                    )));
+                }
                 let target = threads::get(c, &tid)?.ok_or_else(|| {
                     AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
                 })?;
@@ -417,6 +425,14 @@ pub async fn chats_start(state: &Shared, input: ChatsStartInput) -> AppResult<Ch
                 let settings = crate::app_settings::load(c)?;
                 require_send_mode(settings.inter_chat.mode)?;
                 let caller = load_caller(c, caller_id.as_deref())?;
+                if let Some(ref c_info) = caller
+                    && !crate::memory::mcp::allows_chats_send(&settings.inter_chat, c_info.thread.agent.as_str())
+                {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "l'envoi entre chats sans confirmation est désactivé pour cet agent dans les paramètres de Neuron",
+                        "auto-send between chats is disabled for this agent in Neuron's settings"
+                    )));
+                }
                 let effective_project = match req_proj {
                     Some(pid) => {
                         if crate::db::projects::get(c, &pid)?.is_none() {
@@ -501,6 +517,14 @@ pub async fn chats_stop(state: &Shared, input: ChatsStopInput) -> AppResult<Chat
                 let settings = crate::app_settings::load(c)?;
                 require_send_mode(settings.inter_chat.mode)?;
                 let caller = load_caller(c, caller_id.as_deref())?;
+                if let Some(ref c_info) = caller
+                    && !crate::memory::mcp::allows_chats_send(&settings.inter_chat, c_info.thread.agent.as_str())
+                {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "l'envoi entre chats sans confirmation est désactivé pour cet agent dans les paramètres de Neuron",
+                        "auto-send between chats is disabled for this agent in Neuron's settings"
+                    )));
+                }
                 let target = threads::get(c, &tid)?.ok_or_else(|| {
                     AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
                 })?;
@@ -946,6 +970,14 @@ pub async fn chats_remote(state: &Shared, input: ChatsRemoteInput) -> AppResult<
                 }
                 let host = resolve_device(&crate::db::remote::list_hosts(c)?, &device)?;
                 let caller = if delegating { load_caller(c, caller_id.as_deref())? } else { None };
+                if let Some(ref c_info) = caller
+                    && !crate::memory::mcp::allows_chats_send(&settings.inter_chat, c_info.thread.agent.as_str())
+                {
+                    return Err(AppError::Invalid(crate::tr!(
+                        "l'envoi entre chats sans confirmation est désactivé pour cet agent dans les paramètres de Neuron",
+                        "auto-send between chats is disabled for this agent in Neuron's settings"
+                    )));
+                }
                 Ok((host, caller))
             })
             .await?
@@ -1069,6 +1101,12 @@ pub async fn serve_remote(
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
                 .unwrap_or_default();
+            if raw_ids.len() > MAX_WAIT_MULTI_IDS {
+                return Err(AppError::Invalid(crate::tr!(
+                    "trop de chats attendus simultanément (max {MAX_WAIT_MULTI_IDS})",
+                    "too many chats awaited together (max {MAX_WAIT_MULTI_IDS})"
+                )));
+            }
             let mode = validate_wait_mode(args.get("mode").and_then(Value::as_str))?;
             let secs = args
                 .get("timeoutSec")
@@ -1354,7 +1392,7 @@ mod tests {
         let caller = uid();
         let archived = uid();
         let deleted = uid();
-        insert_thread(&state, &caller, "generic", Some("noop"), "Caller", "idle", None).await;
+        insert_thread(&state, &caller, "claude_code", None, "Caller", "idle", None).await;
         insert_thread(&state, &archived, "generic", Some("noop"), "Archived", "done", Some(100)).await;
         insert_thread(&state, &deleted, "generic", Some("noop"), "Deleted", "done", None).await;
         let del_id = deleted.clone();
@@ -1391,13 +1429,29 @@ mod tests {
             ChatsSendInput {
                 caller_thread_id: Some(caller),
                 caller_agent: None,
-                thread_id: deleted,
+                thread_id: deleted.clone(),
                 text: "hi".into(),
             },
         )
         .await
         .unwrap_err();
         assert!(matches!(err_del, AppError::NotFound(_)), "expected deleted not found, got {err_del:?}");
+
+        // A non-interactive CLI agent (generic) without `auto_send_cli` cannot bypass via control channel.
+        let generic_caller = uid();
+        insert_thread(&state, &generic_caller, "generic", Some("noop"), "Generic", "idle", None).await;
+        let err_gen = chats_send(
+            &state,
+            ChatsSendInput {
+                caller_thread_id: Some(generic_caller),
+                caller_agent: Some(AgentKind::ClaudeCode),
+                thread_id: deleted,
+                text: "spoof".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err_gen, AppError::Invalid(_)), "expected generic caller refused, got {err_gen:?}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

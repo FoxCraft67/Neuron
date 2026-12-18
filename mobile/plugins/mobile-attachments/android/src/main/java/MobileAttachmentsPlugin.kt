@@ -67,8 +67,7 @@ class MobileAttachmentsPlugin(private val activity: Activity) : Plugin(activity)
     webView.post {
       ViewCompat.setOnReceiveContentListener(webView, SUPPORTED_MIME_TYPES) { _, payload ->
         val split = payload.partition { item ->
-          val scheme = item.uri?.scheme
-          scheme == "content" || scheme == "file"
+          item.uri?.scheme == "content"
         }
         val uriContent = split.first ?: return@setOnReceiveContentListener payload
         handleReceivedUris(webView, uriContent)
@@ -85,6 +84,9 @@ class MobileAttachmentsPlugin(private val activity: Activity) : Plugin(activity)
       val destFile = File(args.destPath)
       try {
         val uri = Uri.parse(args.uri)
+        if (uri.scheme != "content") {
+          throw SecurityException("Only content:// URIs are allowed")
+        }
         val meta = queryMeta(uri)
         val mime = resolveMime(uri, meta.mime, meta.name)
         val name = resolvePickedName(uri, meta.name, mime)

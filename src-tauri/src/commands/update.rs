@@ -86,6 +86,9 @@ pub async fn update_install(app: tauri::AppHandle, state: State<'_, Shared>) -> 
         let script = update_script(&info.latest, &update::linux_update_command());
         crate::agents::access::open_terminal(&crate::tr!("Neuron — mise à jour", "Neuron — update"), &script)
     } else {
+        if !crate::release::is_trusted_release_page_url(&info.page_url) {
+            return Err(AppError::Invalid(crate::tr!("adresse de mise à jour refusée", "update address refused")));
+        }
         crate::util::open_url(&info.page_url)?;
         Ok(())
     }
@@ -94,12 +97,13 @@ pub async fn update_install(app: tauri::AppHandle, state: State<'_, Shared>) -> 
 /// Bash run in a terminal window by [`update_install`] on Linux. Escapes are doubled (`\\033`, `\\n`): printf reads
 /// them; a Rust `\0` would put a NUL byte in the argument and the terminal could not be started.
 fn update_script(latest: &str, cmd: &str) -> String {
+    let latest_safe = latest.replace('\'', "'\\''").replace('\0', "");
     crate::tr!(
-        "set -o pipefail; printf '\\033[36m%s\\033[0m\\n\\n' 'Mise à jour de Neuron vers {latest}'; \
+        "set -o pipefail; printf '\\033[36m%s\\033[0m\\n\\n' 'Mise à jour de Neuron vers {latest_safe}'; \
          if {cmd}; then printf '\\n\\033[32m%s\\033[0m\\n' 'Neuron est à jour : relance-le depuis le menu des applications.'; \
          read -r -p 'Entrée pour fermer… ' _; exit 0; fi; \
          printf '\\n\\033[31m%s\\033[0m\\n' 'Échec de la mise à jour.'; read -r -p 'Entrée pour fermer… ' _",
-        "set -o pipefail; printf '\\033[36m%s\\033[0m\\n\\n' 'Updating Neuron to {latest}'; \
+        "set -o pipefail; printf '\\033[36m%s\\033[0m\\n\\n' 'Updating Neuron to {latest_safe}'; \
          if {cmd}; then printf '\\n\\033[32m%s\\033[0m\\n' 'Neuron is up to date: start it again from the applications menu.'; \
          read -r -p 'Press Enter to close… ' _; exit 0; fi; \
          printf '\\n\\033[31m%s\\033[0m\\n' 'Update failed.'; read -r -p 'Press Enter to close… ' _"
@@ -117,5 +121,13 @@ mod tests {
         assert!(!script.contains('\n'), "raw newline in {script:?}");
         assert!(script.starts_with(r"set -o pipefail; printf '\033[36m%s\033[0m\n\n' '"));
         assert!(script.contains("0.2.3+4e2eeec") && script.contains("if bash '/tmp/install.sh' --update --yes; then"));
+    }
+
+    #[test]
+    fn update_script_escapes_single_quotes_in_version() {
+        let script = update_script("0.2.31'; id #", "true");
+        assert!(!script.contains("0.2.31'; id #"), "raw quote escaped in {script:?}");
+        assert!(script.contains(r"0.2.31'\''; id #"), "expected POSIX quote escape in {script:?}");
+        assert!(!script.contains('\0'));
     }
 }

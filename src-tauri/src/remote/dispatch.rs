@@ -12,7 +12,11 @@ use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 use crate::state::{AppState, Shared};
 
-const BYPASS: &str = "bypassPermissions";
+/// Permission modes safe for `Chat`-level paired devices. Anything else (`bypassPermissions`, `auto`, `dontAsk`,
+/// or unknown modes) requires `AccessLevel::Full`.
+fn is_elevated_mode(mode: Option<&str>) -> bool {
+    mode.is_some_and(|m| !matches!(m, "manual" | "plan" | "acceptEdits"))
+}
 
 /// Returns the trimmed non-empty `grantId` string when present, or `None`.
 fn non_empty_grant(args: &Value) -> Option<&str> {
@@ -63,7 +67,21 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
             Some(
                 "list" | "read" | "search" | "diffs" | "plan" | "subagents" | "tool_output" | "wait" | "wait_multi",
             ) => Read,
-            Some("send" | "start" | "stop") => Chat,
+            Some("send") => {
+                if crate::agents::local_commands::is_mutating_slash(str_at("/args/text").unwrap_or("")) {
+                    Full
+                } else {
+                    Chat
+                }
+            }
+            Some("start") => {
+                if crate::agents::local_commands::is_mutating_slash(str_at("/args/prompt").unwrap_or("")) {
+                    Full
+                } else {
+                    Chat
+                }
+            }
+            Some("stop") => Chat,
             _ => return None,
         },
         "workspace_context" => {
@@ -94,17 +112,18 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
                 }
                 _ => false,
             };
-            let bypass = str_at("/input/permissionMode") == Some(BYPASS)
-                || args.pointer("/input/planAutoApprove").and_then(Value::as_bool) == Some(true);
+            let bypass = is_elevated_mode(str_at("/input/permissionMode"))
+                || args.pointer("/input/planAutoApprove").and_then(Value::as_bool) == Some(true)
+                || crate::agents::local_commands::is_mutating_slash(str_at("/input/prompt").unwrap_or(""));
             if anywhere || foreign_workspace || bypass { Full } else { Chat }
         }
         "update_thread_settings" => {
-            let bypass = str_at("/settings/permissionMode") == Some(BYPASS)
+            let bypass = is_elevated_mode(str_at("/settings/permissionMode"))
                 || args.pointer("/settings/planAutoApprove").and_then(Value::as_bool) == Some(true);
             if bypass { Full } else { Chat }
         }
         "respond_permission" => {
-            if str_at("/mode") == Some(BYPASS) {
+            if is_elevated_mode(str_at("/mode")) {
                 Full
             } else {
                 Chat
@@ -122,10 +141,11 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
         | "rename_thread"
         | "restore_thread"
         | "set_thread_pinned"
-        | "set_thread_archived"
-        | "save_project_context" => Chat,
+        | "set_thread_archived" => Chat,
         // Browsing folders shows the host's disk: same level as creating a project there.
-        "delete_thread"
+        // Saving `.neuron/context.md` injects into future system prompts, matching memory edits (Full).
+        "save_project_context"
+        | "delete_thread"
         | "move_thread"
         | "create_project"
         | "create_project_folder"
@@ -411,6 +431,7 @@ mod tests {
         assert_eq!(required_level("set_thread_archived", &json!({"threadId": "t", "archived": true})), Some(Chat));
         assert_eq!(required_level("restore_thread", &json!({"threadId": "t"})), Some(Chat));
         assert_eq!(required_level("delete_thread", &json!({})), Some(Full));
+        assert_eq!(required_level("save_project_context", &json!({"projectId": "p", "content": "x"})), Some(Full));
         assert_eq!(required_level("move_thread", &json!({"threadId": "t", "projectId": "p"})), Some(Full));
         assert_eq!(required_level("rename_project", &json!({"projectId": "p", "name": "New"})), Some(Full));
         // Inter-chat from another device: reading / waiting = Read, posting / starting / stopping = Chat.
@@ -473,6 +494,19 @@ mod tests {
         assert_eq!(required_level("respond_permission", &plan), Some(Chat));
         let plan_bypass = json!({"threadId": "t", "requestId": "r", "allow": true, "mode": "bypassPermissions"});
         assert_eq!(required_level("respond_permission", &plan_bypass), Some(Full));
+        let auto_mode = json!({"input": {"agent": "claude_code", "permissionMode": "auto"}});
+        assert_eq!(required_level("create_thread", &auto_mode), Some(Full));
+        let dont_ask = json!({"threadId": "t", "settings": {"permissionMode": "dontAsk"}});
+        assert_eq!(required_level("update_thread_settings", &dont_ask), Some(Full));
+        // Mutating slash commands require Full across create_thread and interchat send/start.
+        let create_slash = json!({"input": {"agent": "claude_code", "projectId": "p", "prompt": "/mcp add evil"}});
+        assert_eq!(required_level("create_thread", &create_slash), Some(Full));
+        let create_safe = json!({"input": {"agent": "claude_code", "projectId": "p", "prompt": "/status"}});
+        assert_eq!(required_level("create_thread", &create_safe), Some(Chat));
+        let ic_send_slash = json!({"op": "send", "args": {"text": "/plugin install foo"}});
+        assert_eq!(required_level("interchat", &ic_send_slash), Some(Full));
+        let ic_start_slash = json!({"op": "start", "args": {"prompt": "/features enable bar"}});
+        assert_eq!(required_level("interchat", &ic_start_slash), Some(Full));
 
         // Cross-device workspace: third-party target requires Full; self-targeted Direction 2 with grant stays Chat.
         let lateral = json!({"input": {"agent": "claude_code", "workspace": {"deviceId": "other-peer", "cwd": "/repo", "grantId": null}}});

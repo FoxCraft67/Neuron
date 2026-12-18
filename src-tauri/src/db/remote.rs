@@ -315,7 +315,12 @@ pub fn get_active_grant(
     let Some(mut grant) = stmt.query_row(params![id, peer_node_id, now], grant_row).optional()? else {
         return Ok(None);
     };
-    let next_expiry = now.saturating_add(GRANT_TTL_MS);
+    const MAX_GRANT_LIFETIME_MS: i64 = 30 * 24 * 3_600_000;
+    let hard_cap = grant.created_at.saturating_add(MAX_GRANT_LIFETIME_MS);
+    if now >= hard_cap {
+        return Ok(None);
+    }
+    let next_expiry = now.saturating_add(GRANT_TTL_MS).min(hard_cap);
     conn.execute(
         "UPDATE workspace_grants SET expires_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
         params![id, next_expiry],

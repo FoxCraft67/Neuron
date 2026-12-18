@@ -59,7 +59,8 @@ pub fn find_asset<'a>(release: &'a Value, suffix: &str) -> Option<(&'a str, &'a 
 }
 
 pub fn http_client(timeout: Option<Duration>) -> AppResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().user_agent("Neuron").connect_timeout(Duration::from_secs(15));
+    let mut builder =
+        reqwest::Client::builder().https_only(true).user_agent("Neuron").connect_timeout(Duration::from_secs(15));
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
     }
@@ -134,10 +135,81 @@ pub enum MobileInstallOutcome {
     NeedsPermission,
 }
 
+/// A direct release asset of Neuron's GitHub repository ending with `suffix` (no other host, no path tricks).
+pub fn is_trusted_release_asset_url(url: &str, suffix: &str) -> bool {
+    url.strip_prefix(MOBILE_APK_PREFIX)
+        .is_some_and(|rest| rest.ends_with(suffix) && !rest.contains("..") && !rest.contains(['?', '#', '\\']))
+}
+
+/// A GitHub release page of Neuron's repository.
+pub fn is_trusted_release_page_url(url: &str) -> bool {
+    const PREFIX: &str = "https://github.com/Kwinzz/Neuron/releases/";
+    url == "https://github.com/Kwinzz/Neuron/releases"
+        || url.strip_prefix(PREFIX).is_some_and(|rest| !rest.contains("..") && !rest.contains('\\'))
+}
+
 /// A direct `.apk` asset of Neuron's GitHub releases (no other host, no path tricks).
 pub fn is_trusted_apk_url(url: &str) -> bool {
-    url.strip_prefix(MOBILE_APK_PREFIX)
-        .is_some_and(|rest| rest.ends_with(".apk") && !rest.contains("..") && !rest.contains(['?', '#', '\\']))
+    is_trusted_release_asset_url(url, ".apk")
+}
+
+/// Replaces the last path segment of a trusted release asset URL with `sibling` (e.g. `SHA256SUMS`).
+pub fn release_sibling_url(asset_url: &str, sibling: &str) -> Option<String> {
+    if sibling.is_empty() || sibling.contains(['/', '\\', '?', '#']) || sibling.contains("..") {
+        return None;
+    }
+    let rest = asset_url.strip_prefix(MOBILE_APK_PREFIX)?;
+    let (prefix, _) = rest.rsplit_once('/')?;
+    if prefix.is_empty() || prefix.contains("..") || prefix.contains(['?', '#', '\\']) {
+        return None;
+    }
+    Some(format!("{MOBILE_APK_PREFIX}{prefix}/{sibling}"))
+}
+
+/// Extracts the 64-char lowercase hex SHA-256 digest for `filename` from a standard `sha256sum` file.
+/// Accepts two-space (`<hex>  name`) or binary-mode (`<hex> *name`) lines.
+pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (hash, rest) = trimmed.split_once(char::is_whitespace)?;
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let entry = rest.trim_start().strip_prefix('*').unwrap_or_else(|| rest.trim_start());
+        let entry_name = entry.rsplit(['/', '\\']).next().unwrap_or(entry);
+        if entry_name == filename {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Computes the SHA-256 digest of `path` and verifies it matches `expected_hex`.
+pub fn verify_file_sha256(path: &std::path::Path, expected_hex: &str) -> AppResult<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return Err(AppError::Other(crate::tr!(
+            "empreinte SHA-256 invalide (téléchargement corrompu ou modifié)",
+            "SHA-256 checksum mismatch (download corrupted or modified)"
+        )));
+    }
+    Ok(())
 }
 
 /// Streams `url` into `dest` (through a `.part` file, renamed at the end) and reports the progress about every 1 %.
@@ -157,9 +229,19 @@ pub async fn download_apk(
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
+    const MAX_APK_BYTES: u64 = 200 * 1024 * 1024;
+    const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
     let http = http_client(None)?;
-    let mut response = http.get(url).send().await.map_err(network_error)?.error_for_status().map_err(network_error)?;
+    let mut response = tokio::time::timeout(Duration::from_secs(30), http.get(url).send())
+        .await
+        .map_err(|_| AppError::Other(crate::tr!("délai de connexion dépassé", "connection timed out")))?
+        .map_err(network_error)?
+        .error_for_status()
+        .map_err(network_error)?;
     let total = response.content_length().filter(|n| *n > 0);
+    if total.is_some_and(|t| t > MAX_APK_BYTES) {
+        return Err(AppError::Invalid(crate::tr!("APK trop volumineux", "APK too large")));
+    }
     let step = total.map_or(512 * 1024, |t| (t / 100).max(64 * 1024));
 
     let part = dest.with_extension("apk.part");
@@ -167,17 +249,33 @@ pub async fn download_apk(
     let mut received = 0u64;
     let mut reported = 0u64;
     on_progress(MobileUpdateProgress { received, total });
-    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        file.write_all(&chunk).await?;
-        received += chunk.len() as u64;
-        if received - reported >= step {
-            reported = received;
-            on_progress(MobileUpdateProgress { received, total });
+    let copy_res: AppResult<()> = async {
+        loop {
+            let chunk = tokio::time::timeout(CHUNK_TIMEOUT, response.chunk())
+                .await
+                .map_err(|_| AppError::Other(crate::tr!("délai de téléchargement dépassé", "download timed out")))?
+                .map_err(network_error)?;
+            let Some(chunk) = chunk else { break };
+            received = received.saturating_add(chunk.len() as u64);
+            if received > MAX_APK_BYTES {
+                return Err(AppError::Invalid(crate::tr!("APK trop volumineux", "APK too large")));
+            }
+            file.write_all(&chunk).await?;
+            if received - reported >= step {
+                reported = received;
+                on_progress(MobileUpdateProgress { received, total });
+            }
         }
+        file.flush().await?;
+        file.sync_all().await?;
+        Ok(())
     }
-    file.flush().await?;
-    file.sync_all().await?;
+    .await;
     drop(file);
+    if let Err(err) = copy_res {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(err);
+    }
     if total.is_some_and(|t| t != received) {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(AppError::Other(crate::tr!(
@@ -186,6 +284,29 @@ pub async fn download_apk(
         )));
     }
     on_progress(MobileUpdateProgress { received, total });
+    if let Some(file_name) = url.rsplit('/').next()
+        && let Some(sums_url) = release_sibling_url(url, &format!("{file_name}.sha256"))
+        && let Ok(resp) = tokio::time::timeout(Duration::from_secs(15), http.get(&sums_url).send()).await
+        && let Ok(ok_resp) = resp.and_then(|r| r.error_for_status())
+        && let Ok(body) = ok_resp.text().await
+    {
+        let expected = parse_sha256sums(&body, file_name)
+            .ok_or_else(|| AppError::Other(crate::tr!("fichier SHA-256 invalide", "invalid SHA-256 checksum file")));
+        let check = match expected {
+            Ok(hash) => {
+                let part_check = part.clone();
+                tokio::task::spawn_blocking(move || verify_file_sha256(&part_check, &hash))
+                    .await
+                    .map_err(Into::into)
+                    .and_then(|r| r)
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(err) = check {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(err);
+        }
+    }
     tokio::fs::rename(&part, dest).await?;
     Ok(())
 }
@@ -279,6 +400,29 @@ mod tests {
         assert!(!is_trusted_apk_url("https://github.com/Kwinzz/Neuron/releases/download/../../x/a.apk"));
         assert!(!is_trusted_apk_url("https://github.com/Kwinzz/Neuron/releases/download/v1/a.exe?x=.apk"));
         assert!(!is_trusted_apk_url("https://evil.example/https://github.com/Kwinzz/Neuron/releases/download/a.apk"));
+        assert!(is_trusted_release_page_url("https://github.com/Kwinzz/Neuron/releases/tag/v0.2.31"));
+        assert!(is_trusted_release_page_url("https://github.com/Kwinzz/Neuron/releases/latest"));
+        assert!(!is_trusted_release_page_url("https://evil.example/releases/latest"));
+        assert!(!is_trusted_release_page_url("http://github.com/Kwinzz/Neuron/releases/latest"));
+
+        assert_eq!(
+            release_sibling_url(
+                "https://github.com/Kwinzz/Neuron/releases/download/v0.2.32/Neuron_0.2.32_x64-setup.exe",
+                "SHA256SUMS"
+            )
+            .as_deref(),
+            Some("https://github.com/Kwinzz/Neuron/releases/download/v0.2.32/SHA256SUMS")
+        );
+        assert!(release_sibling_url("https://evil.example/a/b.exe", "SHA256SUMS").is_none());
+        assert!(
+            release_sibling_url("https://github.com/Kwinzz/Neuron/releases/download/v0.2.32/b.exe", "../other")
+                .is_none()
+        );
+        let h = "a".repeat(64);
+        let sums = format!("# comment\n{h}  Neuron_0.2.32_x64-setup.exe\n{h} *other.deb\n");
+        assert_eq!(parse_sha256sums(&sums, "Neuron_0.2.32_x64-setup.exe").as_deref(), Some(h.as_str()));
+        assert_eq!(parse_sha256sums(&sums, "other.deb").as_deref(), Some(h.as_str()));
+        assert_eq!(parse_sha256sums(&sums, "missing.deb"), None);
     }
 
     #[test]

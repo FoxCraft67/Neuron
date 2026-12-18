@@ -141,13 +141,16 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
             "plan" | "manual" => {
                 allowed.extend(READ_ONLY_TOOLS.iter().map(|t| format!("mcp__{SERVER_NAME}__{t}")));
             }
-            "acceptEdits" => {
+            "acceptEdits" | "auto" => {
                 allowed.extend(
                     READ_ONLY_TOOLS.iter().chain(EDIT_TOOLS.iter()).map(|t| format!("mcp__{SERVER_NAME}__{t}")),
                 );
             }
-            _ => {
+            "bypassPermissions" => {
                 allowed.extend(ALL_TOOLS.iter().map(|t| format!("mcp__{SERVER_NAME}__{t}")));
+            }
+            _ => {
+                allowed.extend(READ_ONLY_TOOLS.iter().map(|t| format!("mcp__{SERVER_NAME}__{t}")));
             }
         }
     }

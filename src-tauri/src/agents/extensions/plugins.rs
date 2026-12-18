@@ -459,13 +459,21 @@ fn object_len(v: Option<&Value>) -> u32 {
 }
 
 /// Folder holding the plugin's skills (`skills/`, or the path declared by a Codex manifest).
+/// Manifest paths escaping `install` (or absolute paths) are ignored.
 pub(crate) fn skills_dir(install: &Path, manifest: Option<&Value>) -> PathBuf {
+    let default = install.join("skills");
+    let Some(install_canon) = std::fs::canonicalize(install).ok() else {
+        return default;
+    };
     manifest
         .and_then(|m| m.get("skills"))
         .and_then(Value::as_str)
-        .map(|rel| install.join(rel.trim_start_matches("./")))
+        .map(|rel| rel.trim_start_matches("./"))
+        .filter(|rel| !Path::new(rel).is_absolute())
+        .map(|rel| install.join(rel))
         .filter(|p| p.is_dir())
-        .unwrap_or_else(|| install.join("skills"))
+        .filter(|p| std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(&install_canon)))
+        .unwrap_or(default)
 }
 
 pub(crate) fn plugin_manifest(install: &Path) -> Option<Value> {

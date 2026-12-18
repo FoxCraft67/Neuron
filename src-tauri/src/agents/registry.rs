@@ -310,8 +310,12 @@ fn is_plan_protected_edit_tool(tool_name: &str) -> bool {
             | "multi_replace_file_content"
             | "mcp__neuron_remote__remote_write"
             | "mcp__neuron_remote__remote_edit"
+            | "mcp__neuron_remote__remote_run"
             | "neuron_remote.remote_write"
             | "neuron_remote.remote_edit"
+            | "neuron_remote.remote_run"
+            | "mcp__neuron__neuron_chats_send"
+            | "neuron.neuron_chats_send"
     )
 }
 
@@ -432,6 +436,14 @@ impl AgentRegistry {
             db.call(move |c| threads::runtime(c, &id)).await?
         }
         .ok_or_else(|| AppError::NotFound(format!("thread {thread_id}")))?;
+
+        // Reject mutating slash commands injected from another chat / agent.
+        if origin.is_some() && crate::agents::local_commands::is_mutating_slash(&text) {
+            return Err(AppError::Invalid(crate::tr!(
+                "les commandes modifiant la configuration sont interdites depuis un autre chat",
+                "configuration-mutating slash commands are not allowed from another chat"
+            )));
+        }
 
         // Local slash commands handled by Neuron itself (/skills, /plugin, /doctor, /hooks, /quota, /status…).
         let local = attachments
@@ -3432,6 +3444,10 @@ mod tests {
         assert!(!should_auto_approve_permission("plan", true, "MultiEdit"));
         assert!(!should_auto_approve_permission("plan", true, "mcp__neuron_remote__remote_write"));
         assert!(!should_auto_approve_permission("plan", true, "mcp__neuron_remote__remote_edit"));
+        assert!(!should_auto_approve_permission("plan", true, "mcp__neuron_remote__remote_run"));
+        assert!(!should_auto_approve_permission("plan", true, "neuron_remote.remote_run"));
+        assert!(!should_auto_approve_permission("plan", true, "mcp__neuron__neuron_chats_send"));
+        assert!(!should_auto_approve_permission("plan", true, "neuron.neuron_chats_send"));
 
         // Plan mode without plan_auto_approve: never auto-approves.
         assert!(!should_auto_approve_permission("plan", false, "Bash"));

@@ -504,7 +504,7 @@ fn install_script(agent: AgentKind) -> AppResult<(String, String)> {
 #[cfg(windows)]
 fn login_script(agent: AgentKind) -> AppResult<(String, String)> {
     let spec = spec(agent).ok_or_else(|| AppError::Invalid(no_sign_in()))?;
-    let bin = binary(&spec);
+    let bin = binary(&spec).replace('\'', "''");
     let script = match agent {
         // agy has no sign-in subcommand: its interactive session asks for it (or `/login`).
         AgentKind::Antigravity => crate::tr!(
@@ -539,7 +539,8 @@ pub(crate) fn open_terminal(title: &str, script: &str) -> AppResult<()> {
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     crate::env_path::refresh_path();
     // Single quotes only in scripts: Rust's argument quoting then reaches PowerShell untouched.
-    let full = format!("$Host.UI.RawUI.WindowTitle = '{title}'; {script}");
+    let safe_title = title.replace('\'', "''");
+    let full = format!("$Host.UI.RawUI.WindowTitle = '{safe_title}'; {script}");
     let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     std::process::Command::new("powershell.exe")
         .args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &full])
@@ -687,7 +688,8 @@ mod tests {
             for (kind, (title, script)) in
                 [("install", install_script(agent).unwrap()), ("login", login_script(agent).unwrap())]
             {
-                let full = format!("$Host.UI.RawUI.WindowTitle = '{title}'; {script}");
+                let safe_title = title.replace('\'', "''");
+                let full = format!("$Host.UI.RawUI.WindowTitle = '{safe_title}'; {script}");
                 std::fs::write(format!("{dir}/{}-{kind}.ps1", agent.as_str()), full).unwrap();
             }
             for (kind, (_, script)) in

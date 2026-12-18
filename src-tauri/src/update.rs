@@ -109,11 +109,14 @@ pub fn parse_release(release: &Value, current: &str, now: i64) -> AppResult<Upda
     let page_url = release
         .get("html_url")
         .and_then(Value::as_str)
+        .filter(|u| crate::release::is_trusted_release_page_url(u))
         .unwrap_or("https://github.com/Kwinzz/Neuron/releases/latest")
         .to_string();
     let (asset_name, asset_url) = match find_asset(release, "_x64-setup.exe") {
-        Some((name, url)) => (Some(name.to_string()), Some(url.to_string())),
-        None => (None, None),
+        Some((name, url)) if crate::release::is_trusted_release_asset_url(url, "_x64-setup.exe") => {
+            (Some(name.to_string()), Some(url.to_string()))
+        }
+        _ => (None, None),
     };
     Ok(UpdateInfo {
         current: current.to_string(),
@@ -303,10 +306,40 @@ pub async fn download_installer(info: &UpdateInfo, mut progress: impl FnMut(Upda
             info.latest
         )));
     };
-    let dir = std::env::temp_dir().join("neuron-update");
+    if !crate::release::is_trusted_release_asset_url(url, "_x64-setup.exe") {
+        return Err(AppError::Invalid(crate::tr!(
+            "adresse de mise à jour refusée : {url}",
+            "update address refused: {url}"
+        )));
+    }
+    let sums_url = crate::release::release_sibling_url(url, "SHA256SUMS")
+        .ok_or_else(|| AppError::Invalid(crate::tr!("adresse de mise à jour refusée", "update address refused")))?;
+    let http = client(Some(FETCH_TIMEOUT))?;
+    let sums_text = get_text(&http, &sums_url).await.map_err(|_| {
+        AppError::Other(crate::tr!(
+            "impossible de récupérer SHA256SUMS pour vérifier la mise à jour",
+            "could not fetch SHA256SUMS to verify the update"
+        ))
+    })?;
+    let expected_sha = crate::release::parse_sha256sums(&sums_text, name).ok_or_else(|| {
+        AppError::Other(crate::tr!(
+            "empreinte SHA-256 introuvable dans SHA256SUMS pour {name}",
+            "SHA-256 checksum missing in SHA256SUMS for {name}"
+        ))
+    })?;
+    let dir = std::env::temp_dir().join(format!("neuron-update-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await?;
     let path = dir.join(crate::attachments::safe_name(name));
     download(url, &path, &mut progress).await?;
+    let path_check = path.clone();
+    let verify = tokio::task::spawn_blocking(move || crate::release::verify_file_sha256(&path_check, &expected_sha))
+        .await
+        .map_err(Into::into)
+        .and_then(|r| r);
+    if let Err(err) = verify {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err(err);
+    }
     Ok(path)
 }
 
@@ -557,6 +590,18 @@ pub async fn install_linux_prebuilt(mut progress: impl FnMut(UpdateProgress)) ->
     let http = client(Some(FETCH_TIMEOUT))?;
     let build = get_text(&http, PREBUILT_INFO).await?;
     let commit = key_value(&build, "commit").ok_or_else(unexpected_answer)?.to_string();
+    let sums_text = get_text(&http, &format!("{PREBUILT_URL}/SHA256SUMS")).await.map_err(|_| {
+        AppError::Other(crate::tr!(
+            "impossible de récupérer SHA256SUMS pour vérifier le paquet",
+            "could not fetch SHA256SUMS to verify the package"
+        ))
+    })?;
+    let expected_sha = crate::release::parse_sha256sums(&sums_text, asset).ok_or_else(|| {
+        AppError::Other(crate::tr!(
+            "empreinte SHA-256 introuvable dans SHA256SUMS pour {asset}",
+            "SHA-256 checksum missing in SHA256SUMS for {asset}"
+        ))
+    })?;
 
     let dir = std::env::temp_dir().join(format!("neuron-update-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await?;
@@ -569,6 +614,11 @@ pub async fn install_linux_prebuilt(mut progress: impl FnMut(UpdateProgress)) ->
         }
         let file = dir.join(asset);
         download(&format!("{PREBUILT_URL}/{asset}"), &file, &mut progress).await?;
+        let file_check = file.clone();
+        tokio::task::spawn_blocking(move || crate::release::verify_file_sha256(&file_check, &expected_sha))
+            .await
+            .map_err(AppError::from)
+            .and_then(|r| r)?;
         let reinstall = family == LinuxFamily::Fedora && same_rpm_installed(&file).await;
         let (program, args) = install_command(family, &file, reinstall);
         let program = crate::env_path::find_program(program).unwrap_or_else(|| PathBuf::from(program));
@@ -706,17 +756,32 @@ mod tests {
             "tag_name": "v0.3.0",
             "html_url": "https://github.com/Kwinzz/Neuron/releases/tag/v0.3.0",
             "assets": [
-                { "name": "Neuron_0.3.0_x64-setup.exe.sig", "browser_download_url": "https://x/sig" },
-                { "name": "Neuron_0.3.0_x64-setup.exe", "browser_download_url": "https://x/setup.exe" },
-                { "name": "neuron_0.3.0_amd64.deb", "browser_download_url": "https://x/deb" }
+                { "name": "Neuron_0.3.0_x64-setup.exe.sig", "browser_download_url": "https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/Neuron_0.3.0_x64-setup.exe.sig" },
+                { "name": "Neuron_0.3.0_x64-setup.exe", "browser_download_url": "https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/Neuron_0.3.0_x64-setup.exe" },
+                { "name": "neuron_0.3.0_amd64.deb", "browser_download_url": "https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/neuron_0.3.0_amd64.deb" }
             ]
         });
         let info = parse_release(&release, "0.2.1", 42).unwrap();
         assert_eq!(info.latest, "0.3.0");
         assert!(info.available);
-        assert_eq!(info.asset_url.as_deref(), Some("https://x/setup.exe"));
+        assert_eq!(
+            info.asset_url.as_deref(),
+            Some("https://github.com/Kwinzz/Neuron/releases/download/v0.3.0/Neuron_0.3.0_x64-setup.exe")
+        );
         assert_eq!(info.asset_name.as_deref(), Some("Neuron_0.3.0_x64-setup.exe"));
         assert_eq!(info.checked_at, 42);
+
+        // Untrusted asset / page URLs are ignored.
+        let evil = json!({
+            "tag_name": "v0.3.0",
+            "html_url": "https://evil.example/releases/v0.3.0",
+            "assets": [
+                { "name": "Neuron_0.3.0_x64-setup.exe", "browser_download_url": "https://evil.example/Neuron_0.3.0_x64-setup.exe" }
+            ]
+        });
+        let evil_info = parse_release(&evil, "0.2.1", 42).unwrap();
+        assert!(evil_info.asset_url.is_none());
+        assert_eq!(evil_info.page_url, "https://github.com/Kwinzz/Neuron/releases/latest");
 
         let same = parse_release(&json!({ "tag_name": "v0.2.1", "assets": [] }), "0.2.1", 0).unwrap();
         assert!(!same.available);

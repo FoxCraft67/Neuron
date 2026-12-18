@@ -82,39 +82,62 @@ pub fn run() {
         .expect("error while running Neuron");
 }
 
+fn collect_cache_files(
+    dir: &std::path::Path,
+    files: &mut Vec<(std::path::PathBuf, std::time::SystemTime, u64)>,
+    dirs: &mut Vec<std::path::PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_cache_files(&path, files, dirs);
+            dirs.push(path);
+        } else if meta.is_file() {
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            files.push((path, modified, meta.len()));
+        }
+    }
+}
+
 fn prune_attachments_cache(dir: &std::path::Path) {
     use std::time::{Duration, SystemTime};
     const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
     const MAX_BYTES: u64 = 100 * 1024 * 1024;
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
     let now = SystemTime::now();
-    let mut files: Vec<(std::path::PathBuf, SystemTime, u64)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut all_files = Vec::new();
+    let mut subdirs = Vec::new();
+    collect_cache_files(dir, &mut all_files, &mut subdirs);
+    let mut files = Vec::new();
+    for (path, modified, sz) in all_files {
         if now.duration_since(modified).unwrap_or_default() > MAX_AGE {
             let _ = std::fs::remove_file(&path);
             continue;
         }
-        files.push((path, modified, meta.len()));
+        files.push((path, modified, sz));
     }
     let mut total: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
-    if total <= MAX_BYTES {
-        return;
+    if total > MAX_BYTES {
+        files.sort_by_key(|(_, m, _)| *m);
+        for (path, _, sz) in files {
+            if total <= MAX_BYTES {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(sz);
+            }
+        }
     }
-    files.sort_by_key(|(_, m, _)| *m);
-    for (path, _, sz) in files {
-        if total <= MAX_BYTES {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(sz);
-        }
+    // Remove now-empty subdirectories (post-order: deepest first).
+    for sub in subdirs {
+        let _ = std::fs::remove_dir(sub);
     }
 }

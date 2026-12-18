@@ -72,12 +72,15 @@ pub fn entry_from_args() -> Option<i32> {
     let data_dir = PathBuf::from(data_dir);
     // Match the app's language so error messages and server info use the user's locale.
     let db_path = data_dir.join("neuron.db");
-    if db_path.is_file()
-        && let Ok(conn) = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        && let Ok(Some(lang)) = crate::app_settings::load(&conn).map(|s| s.language)
-    {
-        crate::i18n::set(lang);
-    }
+    let lang = if db_path.is_file() {
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()
+            .and_then(|conn| crate::app_settings::load(&conn).ok())
+            .and_then(|s| s.language)
+    } else {
+        None
+    };
+    crate::i18n::set(lang.unwrap_or_else(crate::i18n::detect));
 
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build() else {
         eprintln!("failed to start async runtime");
@@ -110,6 +113,7 @@ async fn serve_stdio_concurrent(data_dir: PathBuf, thread_id: String) -> AppResu
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let mut tasks = tokio::task::JoinSet::new();
     while let Some(line) = lines.next_line().await? {
+        while tasks.try_join_next().is_some() {}
         if line.trim().is_empty() {
             continue;
         }

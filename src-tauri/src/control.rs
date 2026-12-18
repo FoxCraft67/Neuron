@@ -328,9 +328,17 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value, token: Option<&s
 async fn handle<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ctl: &Control) {
     let (read, mut write) = tokio::io::split(stream);
     let mut line = String::new();
-    if let Err(err) = BufReader::new(read.take(MAX_LINE)).read_line(&mut line).await {
-        tracing::debug!(%err, "control: unreadable request");
-        return;
+    match tokio::time::timeout(Duration::from_secs(10), BufReader::new(read.take(MAX_LINE)).read_line(&mut line)).await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            tracing::debug!(%err, "control: unreadable request");
+            return;
+        }
+        Err(_) => {
+            tracing::debug!("control: request read timed out");
+            return;
+        }
     }
     let (method, response) = match serde_json::from_str::<ControlRequest>(&line) {
         Ok(req) => {
@@ -411,8 +419,9 @@ pub async fn call<T: serde::de::DeserializeOwned>(data_dir: &Path, method: &str,
 
 /// The running instance, if any.
 pub async fn probe(data_dir: &Path) -> Option<InstanceInfo> {
-    let fut = call::<InstanceInfo>(data_dir, "status", Value::Null);
-    tokio::time::timeout(Duration::from_secs(3), fut).await.ok()?.ok()
+    // `status` is unauthenticated; never send the local admin token while probing an untrusted/squatted pipe.
+    let raw = request_with_token(data_dir, "status", Value::Null, None, Duration::from_secs(3)).await.ok()?;
+    serde_json::from_value(raw).ok()
 }
 
 /// Desktop app starting while `neuron serve` runs on the same data: the server is asked to stop (agents, endpoint)

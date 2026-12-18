@@ -165,6 +165,8 @@ pub async fn remote_set_tools_inner(
             settings.remote_tools_scope = scope;
             if let Some(shell) = allow_shell {
                 settings.allow_remote_shell = shell;
+            } else if !enabled {
+                settings.allow_remote_shell = false;
             }
             remote::save_settings(c, &settings)
         })

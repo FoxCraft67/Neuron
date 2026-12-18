@@ -224,15 +224,20 @@ pub fn auto_permission_decision(
             return match permission_mode {
                 "plan" => Some(READ_ONLY_TOOLS.contains(&tool)),
                 "manual" => READ_ONLY_TOOLS.contains(&tool).then_some(true),
-                "acceptEdits" => (READ_ONLY_TOOLS.contains(&tool) || EDIT_TOOLS.contains(&tool)).then_some(true),
-                "auto" | "bypassPermissions" => Some(ALL_TOOLS.contains(&tool)),
+                "acceptEdits" | "auto" => {
+                    (READ_ONLY_TOOLS.contains(&tool) || EDIT_TOOLS.contains(&tool)).then_some(true)
+                }
+                "bypassPermissions" => Some(ALL_TOOLS.contains(&tool)),
                 _ => READ_ONLY_TOOLS.contains(&tool).then_some(true),
             };
         }
         // Only harmless non-local reasoning helpers may pass on the AI host; every local filesystem/shell
         // tool is strictly denied so the agent cannot touch the AI host in cross-device mode.
-        if matches!(tool_name, "update_steps" | "ask_question") {
+        if tool_name == "update_steps" {
             return Some(true);
+        }
+        if tool_name == "ask_question" {
+            return None;
         }
         return Some(false);
     }

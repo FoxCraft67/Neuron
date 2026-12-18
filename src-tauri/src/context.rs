@@ -105,26 +105,105 @@ fn require_dir(root: &Path) -> AppResult<()> {
     Err(crate::error::AppError::NotFound(message))
 }
 
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Ensures `.neuron` (if present) is a real directory inside `root`, not a symlink/junction escaping it.
+fn ensure_safe_neuron_dir(root: &Path) -> AppResult<PathBuf> {
+    let dir = root.join(".neuron");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                return Err(crate::error::AppError::Invalid(crate::tr!(
+                    "le dossier .neuron est un lien symbolique ou invalide",
+                    ".neuron is a symlink or not a real directory"
+                )));
+            }
+            Ok(dir)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(dir),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// Create `.neuron/context.md` with a template when it doesn't exist. Returns (path, created).
 pub fn ensure_context_file(root: &Path, project_name: &str) -> AppResult<(PathBuf, bool)> {
     require_dir(root)?;
-    let path = context_path(root);
-    if path.is_file() {
-        return Ok((path, false));
+    let dir = ensure_safe_neuron_dir(root)?;
+    let path = dir.join("context.md");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !is_symlink_or_reparse(&meta) && meta.file_type().is_file() => return Ok((path, false)),
+        Ok(_) => {
+            return Err(crate::error::AppError::Invalid(crate::tr!(
+                "le fichier .neuron/context.md est un lien symbolique ou invalide",
+                ".neuron/context.md is a symlink or not a regular file"
+            )));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(&dir)?;
+    let tmp_name = format!("context.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
+    let tmp = dir.join(&tmp_name);
+    std::fs::write(&tmp, template(project_name))?;
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
     }
-    std::fs::write(&path, template(project_name))?;
     Ok((path, true))
 }
 
 pub fn read_context(root: &Path) -> AppResult<Option<String>> {
-    match std::fs::read_to_string(context_path(root)) {
-        Ok(s) => Ok(Some(s)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+    use std::io::Read;
+    let dir = ensure_safe_neuron_dir(root)?;
+    let path = dir.join("context.md");
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+        return Err(crate::error::AppError::Invalid(crate::tr!(
+            "le fichier .neuron/context.md est un lien symbolique ou invalide",
+            ".neuron/context.md is a symlink or not a regular file"
+        )));
     }
+    let file = std::fs::File::open(&path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_CONTEXT_BYTES + 1) as u64).read_to_end(&mut buf)?;
+    let truncated = buf.len() > MAX_CONTEXT_BYTES;
+    if truncated {
+        buf.truncate(MAX_CONTEXT_BYTES);
+    }
+    let s = if truncated {
+        // Walk back off any split multi-byte UTF-8 sequence before converting.
+        while !buf.is_empty() && std::str::from_utf8(&buf).is_err() && buf.len() > MAX_CONTEXT_BYTES - 4 {
+            buf.pop();
+        }
+        String::from_utf8(buf)
+    } else {
+        String::from_utf8(buf)
+    }
+    .map_err(|_| {
+        crate::error::AppError::Invalid(crate::tr!(
+            "le fichier .neuron/context.md n'est pas en UTF-8 valide",
+            ".neuron/context.md is not valid UTF-8"
+        ))
+    })?;
+    Ok(Some(s))
 }
 
 /// Largest `.neuron/context.md` accepted by `write_context` (100 KiB, matches MCP limit).
@@ -139,13 +218,12 @@ pub fn write_context(root: &Path, content: &str) -> AppResult<()> {
         )));
     }
     require_dir(root)?;
-    let path = context_path(root);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
+    let dir = ensure_safe_neuron_dir(root)?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("context.md");
     // Atomic temp+rename so crashes or concurrent UI/MCP edits never leave a truncated `.neuron/context.md`.
     let tmp_name = format!("context.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple());
-    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    let tmp = dir.join(&tmp_name);
     std::fs::write(&tmp, content)?;
     if let Err(err) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
@@ -158,8 +236,26 @@ pub fn write_context(root: &Path, content: &str) -> AppResult<()> {
 /// the OS pipe buffer.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     use std::io::Read;
+    let hooks_null = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
     let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        hooks_null,
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "safe.bareRepository=explicit",
+    ])
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .args(args)
+    .current_dir(root)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

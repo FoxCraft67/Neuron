@@ -135,9 +135,8 @@ pub fn entry_from_args() -> Option<i32> {
             return Some(1);
         }
     };
-    if let Ok(Some(lang)) = db.blocking(|c| crate::app_settings::load(c)).map(|s| s.language) {
-        crate::i18n::set(lang);
-    }
+    let lang = db.blocking(|c| crate::app_settings::load(c)).ok().and_then(|s| s.language);
+    crate::i18n::set(lang.unwrap_or_else(crate::i18n::detect));
     // Global MCP servers (Antigravity) may start without `--project` or `.neuron/context.md`: resolve cwd against
     // registered projects in SQLite so `neuron_project_context` and `InterChatScope::Project` still bind cleanly.
     if server.project.is_none()
@@ -180,6 +179,7 @@ async fn serve_stdio_concurrent(db: Db, server: Arc<Server>) -> AppResult<()> {
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let mut tasks = tokio::task::JoinSet::new();
     while let Some(line) = lines.next_line().await? {
+        while tasks.try_join_next().is_some() {}
         if line.trim().is_empty() {
             continue;
         }
@@ -217,8 +217,10 @@ async fn serve_stdio_concurrent(db: Db, server: Arc<Server>) -> AppResult<()> {
 pub fn serve(server: &Server, input: impl BufRead, mut output: impl Write) -> AppResult<()> {
     let db = Db::open(&server.paths.db_path)?;
     // Same language as the app (memory.md headings, messages to the agent).
-    if let Ok(Some(lang)) = db.blocking(|c| crate::app_settings::load(c)).map(|s| s.language) {
-        crate::i18n::set(lang);
+    #[cfg(not(test))]
+    {
+        let lang = db.blocking(|c| crate::app_settings::load(c)).ok().and_then(|s| s.language);
+        crate::i18n::set(lang.unwrap_or_else(crate::i18n::detect));
     }
     for line in input.lines() {
         let line = line?;
