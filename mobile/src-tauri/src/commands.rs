@@ -232,7 +232,7 @@ pub fn running_threads() -> Vec<String> {
 pub async fn remote_host_capabilities(
     state: State<'_, MobileShared>,
     device: String,
-) -> AppResult<neuron_lib::remote::workspace::RemoteCapabilities> {
+) -> AppResult<neuron_lib::remote::protocol::RemoteCapabilities> {
     let val = client::call(state.inner(), &device, "remote_capabilities".into(), None).await?;
     serde_json::from_value(val)
         .map_err(|err| AppError::Invalid(format!("remote_capabilities: {err}")))

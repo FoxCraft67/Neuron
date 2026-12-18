@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::db::remote::AccessLevel;
+use crate::db::remote::{AccessLevel, WorkspaceScope};
 use crate::error::{AppError, AppResult};
 
 pub const PAIR_ALPN: &[u8] = b"neuron/pair/1";
@@ -78,6 +78,25 @@ impl RpcResponse {
 pub struct WireEvent {
     pub channel: String,
     pub payload: Value,
+}
+
+/// Capabilities advertised by a Neuron device over `remote_capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RemoteCapabilities {
+    /// Whether paired `Full` clients may execute workspace tools on this device.
+    pub workspace_tools: bool,
+    pub workspace_scope: WorkspaceScope,
+    /// Whether remote shell execution (`WorkspaceOp::Run`) is explicitly opted in on this device.
+    #[serde(default)]
+    pub workspace_shell: bool,
+    /// Target OS: `"windows"`, `"linux"`, `"macos"`.
+    pub os: String,
+    pub version: String,
+    /// Whether this host supports the `subscribe_events` per-connection event filter RPC.
+    #[serde(default)]
+    pub event_filter: bool,
 }
 
 /// Kind of device requesting to pair as a client.

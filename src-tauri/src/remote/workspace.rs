@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
-use ts_rs::TS;
 
 use crate::agents::file_changes::{FileChange, compute as compute_diff};
 use crate::agents::kill_process_tree;
@@ -47,24 +46,7 @@ const MAX_RUN_TIMEOUT_SECS: u64 = 300;
 const GIT_OP_TIMEOUT_SECS: u64 = 15;
 const MAX_MARKDOWN_CONTENT_BYTES: usize = 200 * 1024;
 
-/// Capabilities advertised by a Neuron device over `remote_capabilities`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct RemoteCapabilities {
-    /// Whether paired `Full` clients may execute workspace tools on this device.
-    pub workspace_tools: bool,
-    pub workspace_scope: WorkspaceScope,
-    /// Whether remote shell execution (`WorkspaceOp::Run`) is explicitly opted in on this device.
-    #[serde(default)]
-    pub workspace_shell: bool,
-    /// Target OS: `"windows"`, `"linux"`, `"macos"`.
-    pub os: String,
-    pub version: String,
-    /// Whether this host supports the `subscribe_events` per-connection event filter RPC.
-    #[serde(default)]
-    pub event_filter: bool,
-}
+pub use crate::remote::protocol::RemoteCapabilities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

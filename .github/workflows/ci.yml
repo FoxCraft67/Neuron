@@ -74,9 +74,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace
 
-      - name: Shared core tests (no default features)
+      - name: Shared core & mobile crate checks (no desktop feature)
         working-directory: src-tauri
-        run: cargo test --lib --no-default-features
+        run: |
+          cargo test --lib --no-default-features
+          cargo check -p neuron-mobile
 
       - name: Ensure ts-rs bindings are up to date
         run: git diff --exit-code src/bindings
