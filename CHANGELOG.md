@@ -4,7 +4,7 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
-## [Unreleased]
+## [0.2.32] - 2026-12-18
 
 ### Security
 - Blocked remote `workspace_op` writes/edits targeting `.git/` (case-insensitive) and hardened `git` invocations in `workspace::exec_git` and `context::git` (`core.fsmonitor=false`, `core.hooksPath` disabled, `diff.external=`, `core.pager=cat`, `safe.bareRepository=explicit`, `--no-ext-diff`, `--no-textconv`, `GIT_CONFIG_NOSYSTEM=1`).
@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Tightened GitHub Actions workflow permissions (`contents: read` by default, `write` only where needed), validated all 5 version-bearing files on Windows release tags, secured Android keystore temp file (`chmod 600` + `EXIT` trap), and hardened `linux-main.yml` quoting.
 
 ### Fixed
+- Fixed standalone `neuron-mobile` / Android compilation (`--no-default-features`) by moving `RemoteCapabilities` from desktop-only `remote::workspace` to `remote::protocol`, and resolved Linux-only clippy warnings.
 - Fixed manual chat composer resize freeze on Linux / WebKitGTK (#34): replaced `setPointerCapture` on the sticky handle with `window` pointer listeners, replaced the `:root[data-composer-resizing] *` universal selector with a lightweight portaled cursor overlay, cached `composerMaxHeight()` on drag start, and used a `translate3d` preview guide on Linux (committing textarea height once on `pointerup`).
 - Initialized `i18n` inside `AppState::open` before resetting stale tool calls and exporting `~/.neuron/memory.md` (and fell back to `i18n::detect()` in MCP servers), preventing `memory.md` and interrupted tool messages from being written in French for English users.
 - Localized `"Unknown error"` in the Claude parser, the `workspace` truncation marker, and `"Interrompu (Neuron fermé)"` in `reset_stale_active`.
@@ -32,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Fixed stale `Settings › Generic CLIs` wording in the generic adapter error message and broken screenshot URL in `.github/release-notes.md`.
 
 ### Added
+- Interactive demo GIF (`docs/demo.gif`) embedded at the top of `README.md`.
 - MIT `LICENSE` (and aligned `package.json`, `Cargo.toml`, `tauri.conf.json`, `PKGBUILD*`, and `build-rpm.sh` metadata).
 - PR/push CI workflow (`.github/workflows/ci.yml`), issue/PR templates, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `ROADMAP.md`, and `docs/adding-an-agent.md`.
 

@@ -1,6 +1,6 @@
 [package]
 name = "neuron"
-version = "0.2.31"
+version = "0.2.32"
 description = "Neuron — unified desktop cockpit for CLI AI agents"
 license = "MIT"
 repository = "https://github.com/Kwinzz/Neuron"
