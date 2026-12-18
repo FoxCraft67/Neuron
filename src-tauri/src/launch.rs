@@ -12,7 +12,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+#[cfg(windows)]
+use sysinfo::UpdateKind;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// Given to the relaunched app: pid of the stuck instance, to wait for before starting.
 const WAIT_PID_ENV: &str = "NEURON_WAIT_PID";
@@ -21,6 +23,7 @@ const RELAUNCHED_ENV: &str = "NEURON_RELAUNCHED";
 /// Normal start: `setup` is reached well under a second (WebView2 cold start: a few seconds).
 const STUCK_AFTER: Duration = Duration::from_secs(20);
 /// At most this long for the WebView2 of a previous Neuron to go away.
+#[cfg(windows)]
 const WEBVIEW_WAIT: Duration = Duration::from_secs(5);
 /// For the stuck instance to be gone (it quits right after relaunching).
 const PID_WAIT: Duration = Duration::from_secs(10);

@@ -4,6 +4,7 @@
 
 /// `current` (a `;`-separated PATH) with `dir` added at the end or removed; `None` when nothing changes.
 /// Entries compare without case nor trailing backslash.
+#[cfg(any(windows, test))]
 pub fn edit_path(current: &str, dir: &str, add: bool) -> Option<String> {
     let norm = |s: &str| s.trim().trim_end_matches(['\\', '/']).to_lowercase();
     let target = norm(dir);
