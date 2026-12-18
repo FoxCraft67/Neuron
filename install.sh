@@ -47,7 +47,17 @@ for arg in "$@"; do
     --lang) expect_lang=1 ;;
     --lang=*) UI_LANG="${arg#--lang=}" ;;
     -h | --help)
-      sed -n '2,15p' "$0" 2>/dev/null || true
+      cat <<'EOF'
+Neuron — automatic install on Linux / installation automatique sous Linux.
+
+  curl -fsSL https://raw.githubusercontent.com/Kwinzz/Neuron/main/install.sh | bash
+
+Already installed? The script offers to update, reinstall or uninstall.
+Non-interactive:
+  ... | bash -s -- --install | --update | --reinstall | --uninstall [--yes] [--lang en|fr] [--from-source]
+
+Env overrides: NEURON_BRANCH=<branch>, NEURON_SRC_DIR=<dir>, NEURON_FROM_SOURCE=1.
+EOF
       exit 0
       ;;
     *)
@@ -56,6 +66,19 @@ for arg in "$@"; do
       ;;
   esac
 done
+if [ "$expect_lang" = 1 ]; then
+  echo "Missing value for --lang / valeur manquante pour --lang (expected: en or fr)" >&2
+  exit 2
+fi
+
+TMP_DIRS=()
+cleanup_tmp_dirs() {
+  local d
+  for d in "${TMP_DIRS[@]:-}"; do
+    [ -n "$d" ] && rm -rf "$d"
+  done
+}
+trap cleanup_tmp_dirs EXIT
 
 # ---------------------------------------------------------------- output
 
@@ -373,8 +396,9 @@ fetch_prebuilt() {
   [ -n "$asset" ] && command -v curl >/dev/null 2>&1 || return 1
   step "$(m "Version précompilée de main" "Prebuilt version of main")"
   tmp="$(mktemp -d)"
+  TMP_DIRS+=("$tmp")
   chmod 755 "$tmp" # apt reads the .deb as its own user
-  if ! curl -fsSL --retry 2 "$PREBUILT_URL/build-info.txt" -o "$tmp/build-info.txt"; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 2 "$PREBUILT_URL/build-info.txt" -o "$tmp/build-info.txt"; then
     warn "$(m "Pas de version précompilée disponible : compilation depuis les sources." "No prebuilt version available: building from source.")"
     rm -rf "$tmp"
     return 1
@@ -382,8 +406,34 @@ fetch_prebuilt() {
   PREBUILT_COMMIT="$(sed -n 's/^commit=//p' "$tmp/build-info.txt")"
   PREBUILT_VERSION="$(sed -n 's/^version=//p' "$tmp/build-info.txt")"
   info "$(m "Téléchargement de Neuron $PREBUILT_VERSION (${PREBUILT_COMMIT:0:7})" "Downloading Neuron $PREBUILT_VERSION (${PREBUILT_COMMIT:0:7})")"
-  if [ -z "$PREBUILT_COMMIT" ] || ! curl -fL --retry 2 --progress-bar "$PREBUILT_URL/$asset" -o "$tmp/$asset"; then
+  if [ -z "$PREBUILT_COMMIT" ] || ! curl --proto '=https' --tlsv1.2 -fL --retry 2 --progress-bar "$PREBUILT_URL/$asset" -o "$tmp/$asset"; then
     warn "$(m "Téléchargement impossible : compilation depuis les sources." "Download failed: building from source.")"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 2 "$PREBUILT_URL/SHA256SUMS" -o "$tmp/SHA256SUMS"; then
+    warn "$(m "SHA256SUMS indisponible : compilation depuis les sources par sécurité." "SHA256SUMS unavailable: building from source for safety.")"
+    rm -rf "$tmp"
+    return 1
+  fi
+  local expected actual
+  expected="$(awk -v f="$asset" '{ name=$2; sub(/^\*/, "", name); if (name == f) { print tolower($1); exit } }' "$tmp/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    warn "$(m "Empreinte absente de SHA256SUMS pour $asset : compilation depuis les sources." "Missing checksum in SHA256SUMS for $asset: building from source.")"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$tmp/$asset" | awk '{print tolower($1)}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$tmp/$asset" | awk '{print tolower($1)}')"
+  else
+    warn "$(m "Ni sha256sum ni shasum trouvé : compilation depuis les sources." "Neither sha256sum nor shasum found: building from source.")"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    warn "$(m "Empreinte SHA-256 invalide pour $asset : paquet rejeté." "SHA-256 checksum mismatch for $asset: package rejected.")"
     rm -rf "$tmp"
     return 1
   fi
@@ -467,6 +517,7 @@ build_and_install() {
       )
       local tree pkg
       tree="$(mktemp -d)"
+      TMP_DIRS+=("$tree")
       pkg="$tree/neuron-desktop.rpm"
       bash "$SRC_DIR/packaging/linux/prebuilt-tree.sh" "$SRC_DIR" "$tree/neuron"
       bash "$SRC_DIR/packaging/linux/build-rpm.sh" "$tree/neuron" "$LATEST" "$(uname -m)" "$pkg" >/dev/null ||

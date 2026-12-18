@@ -15,10 +15,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   apk:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     env:
       # Gradle calls the Tauri CLI back from the repository root, where it would pick the desktop app (src-tauri).
@@ -101,11 +103,13 @@ jobs:
             cp aligned.apk "Neuron_${version}_android-unsigned.apk"
             exit 0
           fi
-          echo "$KEYSTORE" | base64 -d > neuron.jks
+          trap 'rm -f neuron.jks' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 -d > neuron.jks
+          chmod 600 neuron.jks
           "$tools/apksigner" sign --ks neuron.jks --ks-pass env:STORE_PASSWORD --ks-key-alias "$KEY_ALIAS" \
             --key-pass env:KEY_PASSWORD --out "Neuron_${version}_android.apk" aligned.apk
           "$tools/apksigner" verify "Neuron_${version}_android.apk"
-          rm neuron.jks
 
       - name: Attach APK to release
         env:
@@ -122,4 +126,5 @@ jobs:
             echo "::error::release v$version not found — create/push tag v$version first"
             exit 1
           fi
-          gh release upload "v$version" "$apk" --clobber
+          sha256sum "$apk" > "${apk}.sha256"
+          gh release upload "v$version" "$apk" "${apk}.sha256" --clobber

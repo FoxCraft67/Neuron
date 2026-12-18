@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to Neuron are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
+
+## [Unreleased]
+
+### Security
+- Blocked remote `workspace_op` writes/edits targeting `.git/` (case-insensitive) and hardened `git` invocations in `workspace::exec_git` and `context::git` (`core.fsmonitor=false`, `core.hooksPath` disabled, `diff.external=`, `core.pager=cat`, `safe.bareRepository=explicit`, `--no-ext-diff`, `--no-textconv`, `GIT_CONFIG_NOSYSTEM=1`).
+- Closed `Chat` → `Full` remote escalation vectors: checked `is_mutating_slash` on `create_thread` and `interchat` (`send`/`start`), rejected mutating slash commands from inter-chat callers, required `Full` for elevated permission modes (`auto`, `dontAsk`, `bypassPermissions`), and raised `save_project_context` to `Full`.
+- Prevented `auto` mode from auto-approving `remote_run` in cross-device Claude Code and Antigravity sessions, and excluded `remote_run` and `neuron_chats_send` from `plan_auto_approve`.
+- Added symlink/reparse-point checks and bounded UTF-8-safe reads for `.neuron/context.md`.
+- Hardened desktop and mobile updaters: enforced `.https_only(true)`, validated GitHub release asset/page URLs, escaped single quotes in Linux terminal update scripts, randomized Windows update temp directories, published `SHA256SUMS` (and `.apk.sha256` for Android) in release workflows, verified SHA-256 checksums in `install.sh` and `update.rs` (plus optional `.apk.sha256` verification in `download_apk`), and added chunk timeouts + 200 MiB cap + `.part` cleanup on APK downloads.
+- Hardened mobile attachment handling: rejected `file://` URIs in Android `MobileAttachmentsPlugin`, canonicalized `pasted-media` paths before deleting staging folders, parsed `open_link` URLs with `tauri::Url`, and capped `frontend_log` length.
+- Hardened extensions, control channel, and workspace grants: stopped expanding project skill symlinks outside the project root, checked confinement before file-type errors, capped `read_skill_document` reads, moved `CLAUDE_JSON_LOCK` before reading `~/.claude.json` and preserved/applied `0o600` on Unix, rejected leading `-` in Claude MCP health checks, confined `plugins::skills_dir` to the plugin directory, stopped `control::probe()` from sending the admin token, added a 10 s read timeout on the control channel, enforced `allows_chats_send` on inter-chat control calls, capped `wait_multi` IDs before SQLite lookup, added a 30-day hard cap on sliding workspace grant TTLs, and cleared `allow_remote_shell` when disabling remote tools.
+- Rejected Windows NTFS alternate data streams (`:`) in `workspace::resolve_confined`, checked `is_file()` + bounded per-line reads in `WorkspaceOp::Read`, and escaped single quotes in PowerShell `login_script` / `open_terminal`.
+- Tightened GitHub Actions workflow permissions (`contents: read` by default, `write` only where needed), validated all 5 version-bearing files on Windows release tags, secured Android keystore temp file (`chmod 600` + `EXIT` trap), and hardened `linux-main.yml` quoting.
+
+### Fixed
+- Initialized `i18n` inside `AppState::open` before resetting stale tool calls and exporting `~/.neuron/memory.md` (and fell back to `i18n::detect()` in MCP servers), preventing `memory.md` and interrupted tool messages from being written in French for English users.
+- Localized `"Unknown error"` in the Claude parser, the `workspace` truncation marker, and `"Interrompu (Neuron fermé)"` in `reset_stale_active`.
+- Stripped raw English category prefixes (`invalid input:`, `not found:`) from serialized IPC error messages (`AppError::plain_message`).
+- Localized legacy migration-0002 French plan labels inside `QuotaEditor` and removed duplicate subtitle text in `QuotaRow`.
+- Fixed mobile attachment cache pruning (now walks nested subdirectories recursively and removes empty directories).
+- Fixed Antigravity remote mode auto-approving `ask_question` instead of prompting the user.
+- Reaped finished `JoinHandle`s in `Node::spawn` and finished `JoinSet` tasks in both MCP stdio servers.
+- Ignored IME composition `Enter` in `QuickLauncher`, fixed `AddDeviceDialog` scan gating/spinner-on-error/duplicate label, surfaced `NewProjectDialog` home-folder fetch errors, and switched default `<html lang>` to `en`.
+- Added `AgentAccessNotice` to `StartChatCard` and placed `SetupAgentsCard` above `StartChatCard` when no managed agent is installed.
+- Updated `install.sh` with `EXIT` trap temp cleanup, `--proto '=https' --tlsv1.2`, exit code 2 on trailing `--lang`, and piped `--help` output.
+- Fixed stale `Settings › Generic CLIs` wording in the generic adapter error message and broken screenshot URL in `.github/release-notes.md`.
+
+### Added
+- PR/push CI workflow (`.github/workflows/ci.yml`), issue/PR templates, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `ROADMAP.md`, and `docs/adding-an-agent.md`.
+
+## [0.2.31] - 2026-12-17
+- Unified mobile chat UI (PR #33).
+- Four-wave stabilization pass across Plan mode (`PlanFollowUp` persistence/guards), live Antigravity `invoke_subagent` tracking, pending approval rehydration, Codex stdin prompt passing and shutdown, session lifecycle `generation` guards, Windows `TokenUser` alignment, SQLite `busy_timeout`/WAL and `IMMEDIATE` transactions, React 19 `Date.now()` selector loop, scoped `ErrorBoundary`, `iroh` dial locks / RPC timeouts / parallel reconnect, and Android attachment cache pruning.
+- Fixed Linux WebKitGTK composer resize freeze (#34).
+- Added `npm test` (37 TypeScript tests) alongside 435 Rust workspace tests.
+
+## [0.2.30] - 2026-12-15
+- Added Antigravity official and partner catalogs to the Extensions plugin store.
+- Fixed marketplace badge truncation on store cards and detail sheets.
+- Fixed missing mobile/remote chat replies after sleep, reconnect, or `summary` event filtering.
+
+## [0.2.29] - 2026-12-12
+- Migrated Antigravity adapter to `agy acp --stdio` (PR #32; requires `agy` 1.5.30+): interactive permissions, live mode/model/effort changes, native system prompt, per-session MCP, and cross-device isolation.
+- Added background, terminal-free CLI updates (`<cli> update`).
+- Added 0-token Claude Code quota refresh via `/usage`.
+- Fixed crash opening chats on older remote hosts missing `plugins` in extension snapshots.
+
+## [0.2.28] - 2026-12-09
+- Fixed Antigravity cumulative context-token overflow with `is_plausible_context_tokens` guard.
+
+## [0.2.27] - 2026-12-09
+- Instant Codex plugin disk scanning, non-blocking store search, and add-GitHub-source empty-state CTA.
+- Moved context meter to an icon-only ring and compact context button inside the composer.
+
+## [0.2.26] - 2026-12-08
+- Added Plan mode + "Allow everything" (`plan_auto_approve`, migration `0018`) to auto-approve inspection tools while keeping direct edits, `ExitPlanMode`, and `AskUserQuestion` interactive.
+
+## [0.2.25] - 2026-12-08
+- Added dedicated Extensions view (plugins, skills, MCP) and plugin store with Rust-side search and pagination.
+- Shown killed Claude background tasks as stopped instead of failed.
+- Merged PRs #25, #27, #29, #31 (failed-start status, Codex web search, shell wrapper stripping, `#` in folder names and extensionless file links).
+
+## [0.2.24] - 2026-12-06
+- Merged PRs #18–#23: Antigravity context window from LiteLLM, dock attention cleanup, `agy` effort handling, sub-agent utility-call filtering, multiple task plans per chat, and Android `content://` attachments + keyboard image paste (`mobile-attachments` plugin).
+
+## [0.2.23] - 2026-12-05
+- Merged PR #17: MCP & skills inspector/manager with opt-in health checks.
+- Added unified local slash-command router (`/skills`, `/plugin`, `/mcp`, `/doctor`, `/hooks`, `/features`, `/status`, `/cost`, `/help`).
+- Improved `neuron status` legacy compatibility, `install.sh` systemd service stopping, and stale CLI session clearing.
+
+## [0.2.22] - 2026-12-05
+- *Liquid glass* theme polish (opaque sticky bars, custom scrollbar, composer opacity), nested `neuron` process filtering in `proc_watch`, and Live Dock header alignment.
+
+## [0.2.21] - 2026-12-05
+- Added themes support (desktop + mobile) and *Liquid glass* theme (Windows 11 Acrylic, transparent mode, custom wallpaper with SVG refraction).
+
+## [0.2.19] - 2026-12-04
+- Added Android in-app APK self-updater (`apk-installer` plugin) and sidebar device status alignment.
+
+## [0.2.18] - 2026-12-04
+- Security, performance, MCP, and UX audit waves 1–3 (migration `0017`, `allow_remote_shell` opt-in, pairing level picker, scoped MCP tokens & `control.token`, new MCP tools `neuron_workspace`/`remote_git`/batch `remote_read`, Settings consolidated from 9 to 6 sections, sub-agent model display).
+
+## [0.2.17] - 2026-12-04
+- Cross-device inter-chat (`device` parameter), automatic CLI update checks, and Linux package rename `neuron` → `neuron-desktop` (issue #15).
+
+## [0.2.16] - 2026-12-03
+- Chat header wrapping fix, compact running background task line, and improved sub-agent graph layout.

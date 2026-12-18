@@ -8,7 +8,14 @@ name: Linux packages (main)
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", ".github/workflows/windows-release.yml"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "mobile/**"
+      - "src-tauri/installer/**"
+      - ".github/workflows/windows-release.yml"
+      - ".github/workflows/android.yml"
+      - ".github/ISSUE_TEMPLATE/**"
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -100,7 +107,11 @@ jobs:
           cp packaging/arch/PKGBUILD-bin /home/builder/pkg/PKGBUILD
           cp dist/neuron-x86_64.tar.gz /home/builder/pkg/neuron-linux.tar.gz
           chown -R builder /home/builder/pkg
-          su builder -c "cd ~/pkg && NEURON_PKGVER='$version' PKGEXT=.pkg.tar.zst makepkg --nodeps --noconfirm"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::unexpected version format in build-info.txt: $version"
+            exit 1
+          fi
+          env NEURON_PKGVER="$version" PKGEXT=.pkg.tar.zst su -m builder -c 'cd /home/builder/pkg && makepkg --nodeps --noconfirm'
           cp /home/builder/pkg/neuron-desktop-*.pkg.tar.zst out/neuron-x86_64.pkg.tar.zst
           ls -la out
 
@@ -113,6 +124,8 @@ jobs:
   publish:
     needs: [build, arch-package]
     if: ${{ !cancelled() }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,18 +149,19 @@ jobs:
           short=${GITHUB_SHA:0:7}
           title="Neuron main ($version+$short)"
           notes="Automatic build of \`main\` at $GITHUB_SHA, used by install.sh and \`neuron update\` on Linux. Not a release: Windows installers are on the [latest release](https://github.com/$GITHUB_REPOSITORY/releases/latest)."
+          (cd dist && sha256sum neuron-* > SHA256SUMS)
           git push -f origin "$GITHUB_SHA:refs/tags/main-build"
           if gh release view main-build >/dev/null 2>&1; then
-            # Packages first, build-info.txt last: a reader never sees a commit whose packages are not there yet.
-            gh release upload main-build dist/neuron-* --clobber
+            # Packages and SHA256SUMS first, build-info.txt last: a reader never sees a commit whose assets are not there yet.
+            gh release upload main-build dist/neuron-* dist/SHA256SUMS --clobber
             gh release edit main-build --prerelease --title "$title" --notes "$notes"
             # Asset of an architecture that failed this time: removed rather than offered under the new commit.
-            for asset in $(gh release view main-build --json assets --jq '.assets[].name'); do
-              if [ "$asset" != build-info.txt ] && [ ! -f "dist/$asset" ]; then
+            while IFS= read -r asset; do
+              if [ -n "$asset" ] && [ "$asset" != build-info.txt ] && [ "$asset" != SHA256SUMS ] && [ ! -f "dist/$asset" ]; then
                 gh release delete-asset main-build "$asset" --yes
               fi
-            done
+            done < <(gh release view main-build --json assets --jq '.assets[].name')
           else
-            gh release create main-build dist/neuron-* --prerelease --latest=false --title "$title" --notes "$notes"
+            gh release create main-build dist/neuron-* dist/SHA256SUMS --prerelease --latest=false --title "$title" --notes "$notes"
           fi
           gh release upload main-build dist/build-info.txt --clobber
