@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, House, MessagesSquare, Monitor, Settings } from "lucide-react";
 import { cn } from "cn";
 import { DeleteChatDialog } from "@/components/chat/DeleteChatDialog";
@@ -12,7 +12,9 @@ import { useRemoteDevices } from "@/hooks/useRemoteDevices";
 import { t } from "@/i18n";
 import { connectedHosts, deviceOfThread } from "@/lib/deviceRouting";
 import { events, ipc, isTauri, notify, remote } from "@/lib/ipc";
+import { createMobileBackStack, DISMISSIBLE_OVERLAY_SELECTOR, type MobileBackStack } from "@/lib/mobileBackStack";
 import { statusMeta } from "@/lib/status";
+import type { ChatViewTab } from "@/views/chat/ThreadHeader";
 import { useAgentGraph } from "@/stores/agentGraph";
 import { useChat } from "@/stores/chat";
 import { useDevices } from "@/stores/devices";
@@ -216,41 +218,41 @@ function useResume(): void {
   }, []);
 }
 
-/** Android's back button goes back in the webview's history: a chat (or the new chat picker) is one step above
- *  the tabs. Cleans up synthetic entries on programmatic closes and dismisses open overlays before leaving a chat. */
-function useBackButton(above: boolean, onBack: () => void): void {
-  const back = useRef(onBack);
-  back.current = onBack;
-  const pushedRef = useRef(false);
-  const poppedByEventRef = useRef(false);
+/**
+ * Android's back button and the in-app back arrow both step through the webview's session history:
+ * depth 1 = chat / draft / project picker above the tabs; depth 2 = the chat's Agents graph tab.
+ * Open overlays (dialogs, sheets, popovers, menus) are dismissed first before stepping back.
+ */
+function useBackStack(depth: number, onStepBack: () => void): () => void {
+  const stepBackRef = useRef(onStepBack);
+  stepBackRef.current = onStepBack;
+  const stackRef = useRef<MobileBackStack | null>(null);
+  if (stackRef.current === null) {
+    stackRef.current = createMobileBackStack({
+      pushState: (data) => window.history.pushState(data, ""),
+      go: (delta) => window.history.go(delta),
+      hasOpenOverlay: () => document.querySelector(DISMISSIBLE_OVERLAY_SELECTOR) !== null,
+      dismissOverlay: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    });
+  }
+
   useEffect(() => {
-    if (!above) return;
-    poppedByEventRef.current = false;
-    pushedRef.current = true;
-    window.history.pushState({ neuronChat: true }, "");
-    const onPop = () => {
-      const openOverlay = document.querySelector<HTMLElement>(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
-      );
-      if (openOverlay) {
-        // Dismiss the active overlay first instead of leaving the chat underneath.
-        window.history.pushState({ neuronChat: true }, "");
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        return;
-      }
-      poppedByEventRef.current = true;
-      pushedRef.current = false;
-      back.current();
-    };
+    const stack = stackRef.current!;
+    const onPop = (event: PopStateEvent) => stack.handlePopState(event.state, () => stepBackRef.current());
     window.addEventListener("popstate", onPop);
     return () => {
       window.removeEventListener("popstate", onPop);
-      if (pushedRef.current && !poppedByEventRef.current) {
-        pushedRef.current = false;
-        window.history.back();
-      }
+      stack.cleanup();
     };
-  }, [above]);
+  }, []);
+
+  useEffect(() => {
+    stackRef.current!.sync(depth);
+  }, [depth]);
+
+  return useCallback(() => {
+    stackRef.current?.requestBack(() => stepBackRef.current());
+  }, []);
 }
 
 const TABS: { id: Tab; icon: typeof MessagesSquare; label: () => string }[] = [
@@ -260,16 +262,24 @@ const TABS: { id: Tab; icon: typeof MessagesSquare; label: () => string }[] = [
   { id: "settings", icon: Settings, label: () => t("mobile.tabSettings") },
 ];
 
-const goBack = () => window.history.back();
-
 /** Phone app: chats of the paired computers, their pairing, and this phone's settings. */
 export function MobileApp() {
   const [tab, setTab] = useState<Tab>("home");
   const [picking, setPicking] = useState(false);
+  const [chatTab, setChatTab] = useState<ChatViewTab>("chat");
   const view = useUi((s) => s.view);
   const [scrollRoot, setScrollRoot] = useState<HTMLElement | null>(null);
   const threadId = view.kind === "thread" ? view.id : null;
   const inChat = view.kind === "thread" || view.kind === "draft";
+  const above = inChat || picking;
+  const inAgentsTab = view.kind === "thread" && chatTab === "agents";
+  const inAgentsTabRef = useRef(inAgentsTab);
+  inAgentsTabRef.current = inAgentsTab;
+  const backDepth = inAgentsTab ? 2 : above ? 1 : 0;
+
+  useEffect(() => {
+    setChatTab("chat");
+  }, [threadId]);
 
   useAgentEventBridge();
   useRemoteDevices();
@@ -277,7 +287,12 @@ export function MobileApp() {
   useEventFocus(threadId);
   useResume();
   useChatSync();
-  useBackButton(inChat || picking, () => {
+  const goBack = useBackStack(backDepth, () => {
+    if (inAgentsTabRef.current) {
+      inAgentsTabRef.current = false;
+      setChatTab("chat");
+      return;
+    }
     setPicking(false);
     if (useUi.getState().view.kind !== "home") useUi.getState().navigate({ kind: "home" });
   });
@@ -303,7 +318,6 @@ export function MobileApp() {
     return <main className="flex h-full items-center justify-center p-8 text-muted-foreground">{t("shell.notInTauri")}</main>;
   }
 
-  const above = inChat || picking;
   const heading =
     view.kind === "draft"
       ? t("mobile.newChat")
@@ -333,7 +347,15 @@ export function MobileApp() {
             <div className="flex min-h-full min-w-0 flex-col *:flex-1">
               <ErrorBoundary key={inChat ? (view.kind === "thread" ? view.id : "draft") : picking ? "picker" : tab} compact>
                 <Suspense fallback={null}>
-                  {view.kind === "thread" && <ChatView key={view.id} threadId={view.id} onBack={goBack} />}
+                  {view.kind === "thread" && (
+                    <ChatView
+                      key={view.id}
+                      threadId={view.id}
+                      onBack={goBack}
+                      viewTab={chatTab}
+                      onViewTabChange={setChatTab}
+                    />
+                  )}
                   {view.kind === "draft" && (
                     <DraftChat
                       key={`draft-${view.projectId ?? view.device ?? ""}`}

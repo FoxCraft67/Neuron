@@ -8,6 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useHotkey } from "@/hooks/useHotkey";
 import { deviceOfThread } from "@/lib/deviceRouting";
+import { DISMISSIBLE_OVERLAY_SELECTOR } from "@/lib/mobileBackStack";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { statusMeta } from "@/lib/status";
 import { EMPTY_GRAPH_NODES, useAgentGraph } from "@/stores/agentGraph";
@@ -31,7 +32,17 @@ const EMPTY_ITEMS: ChatItem[] = [];
 /** Window within which a second Escape press confirms stopping the running agent. */
 const STOP_CONFIRM_MS = 600;
 
-export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () => void }) {
+export function ChatView({
+  threadId,
+  onBack,
+  viewTab: controlledViewTab,
+  onViewTabChange,
+}: {
+  threadId: string;
+  onBack?: () => void;
+  viewTab?: ChatViewTab;
+  onViewTabChange?: (tab: ChatViewTab) => void;
+}) {
   const thread = useChat((s) => s.threads[threadId]);
   const threadStatus = useLive((s) => s.threads[threadId]?.status ?? "idle");
   const active = statusMeta(threadStatus).active;
@@ -44,7 +55,16 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
   const runningSubagents = useAgentGraph((s) =>
     (s.threads[threadId]?.nodes ?? EMPTY_GRAPH_NODES).reduce((n, sub) => n + (sub.status === "running" ? 1 : 0), 0),
   );
-  const [viewTab, setViewTab] = useState<ChatViewTab>("chat");
+  const [uncontrolledViewTab, setUncontrolledViewTab] = useState<ChatViewTab>("chat");
+  const isControlledTab = controlledViewTab !== undefined;
+  const viewTab = isControlledTab ? controlledViewTab : uncontrolledViewTab;
+  const setViewTab = useCallback(
+    (next: ChatViewTab) => {
+      if (!isControlledTab) setUncontrolledViewTab(next);
+      onViewTabChange?.(next);
+    },
+    [isControlledTab, onViewTabChange],
+  );
 
   const scrollRoot = useScrollRoot();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -59,11 +79,11 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
     void useChat.getState().load(threadId);
     void useAgentGraph.getState().load(threadId);
     setViewTab("chat");
-  }, [threadId]);
+  }, [threadId, setViewTab]);
 
   useEffect(() => {
     if (subagentCount === 0 && viewTab === "agents") setViewTab("chat");
-  }, [subagentCount, viewTab]);
+  }, [subagentCount, viewTab, setViewTab]);
 
   const [confirmStop, setConfirmStop] = useState(false);
   const stopTimerRef = useRef<number | null>(null);
@@ -99,11 +119,7 @@ export function ChatView({ threadId, onBack }: { threadId: string; onBack?: () =
       ) {
         return;
       }
-      if (
-        document.querySelector(
-          '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
-        )
-      ) {
+      if (document.querySelector(`${DISMISSIBLE_OVERLAY_SELECTOR}, #slash-menu-listbox`)) {
         return;
       }
       const now = performance.now();
