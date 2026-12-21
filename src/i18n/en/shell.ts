@@ -83,6 +83,9 @@ const shell: Translation<typeof fr> = {
   // SidebarResizer
   resizeSidebar: "Resize the sidebar",
   resizeSidebarHint: "Drag to resize · click to collapse",
+  // DockResizer
+  resizeDock: "Resize live threads",
+  resizeDockHint: "Drag to resize · double-click to reset",
   // SiteHeader
   chat: "Chat",
   project: "Project",

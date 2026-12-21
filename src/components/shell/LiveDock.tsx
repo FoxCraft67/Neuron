@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Activity, ListX, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -10,11 +10,11 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
 import { STATUS } from "@/lib/status";
+import { dockMaxWidth, useLayout } from "@/stores/layout";
 import { selectDockIds, useLive } from "@/stores/live";
 import { useUi } from "@/stores/ui";
+import { DockResizer } from "./DockResizer";
 import { DockCard } from "./dock/DockCard";
-
-const DOCK_WIDTH = 368;
 
 /** Ids of dock threads, optionally filtered by the selected project. */
 function useDockIds(): string[] {
@@ -34,13 +34,35 @@ function useDockIds(): string[] {
 export function LiveDock() {
   const open = useUi((s) => s.dockOpen);
   const isMobile = useIsMobile();
+  const dockWidth = useLayout((s) => s.dockWidth);
+  const [resizing, setResizing] = useState(false);
   const [rendered, setRendered] = useState(open);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
   if (open && !rendered) setRendered(true);
+  if ((!open || isMobile) && resizing) setResizing(false);
+
   useEffect(() => {
     if (open) return;
     const timer = window.setTimeout(() => setRendered(false), 240);
     return () => window.clearTimeout(timer);
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (isMobile) return;
+    const parent = containerRef.current?.parentElement;
+    if (!parent) return;
+    const measure = () => {
+      const next = Math.round(parent.clientWidth);
+      if (next > 0) setContainerWidth((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [isMobile]);
 
   if (isMobile) {
     return (
@@ -58,32 +80,51 @@ export function LiveDock() {
     );
   }
 
+  const maxWidth = dockMaxWidth(containerWidth ?? undefined);
+  const effectiveWidth = Math.min(dockWidth, maxWidth);
+
   return (
     <div
+      ref={containerRef}
       aria-hidden={!open}
       inert={!open}
-      className="flex shrink-0 overflow-hidden transition-[width] duration-200 ease-snappy"
-      style={{ width: open ? DOCK_WIDTH : 0 }}
-    >
-      {rendered && (
-        <aside
-          data-surface="panel"
-          className={cn(
-            "flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
-            "transition-[opacity,transform] duration-200 ease-snappy",
-            open ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0",
-          )}
-          style={{ width: DOCK_WIDTH }}
-          aria-label={t("shell.liveThreads")}
-        >
-          <DockInner />
-        </aside>
+      data-slot="dock-container"
+      className={cn(
+        "relative flex shrink-0",
+        !resizing && "transition-[width] duration-200 ease-snappy",
       )}
+      style={{ width: open ? effectiveWidth : 0 }}
+    >
+      {open && (
+        <DockResizer
+          width={effectiveWidth}
+          maxWidth={maxWidth}
+          resizing={resizing}
+          onResizingChange={setResizing}
+        />
+      )}
+      <div className="flex min-w-0 flex-1 overflow-hidden">
+        {rendered && (
+          <aside
+            data-slot="dock-panel"
+            data-surface="panel"
+            className={cn(
+              "flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
+              !resizing && "transition-[width,opacity,transform] duration-200 ease-snappy",
+              open ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0",
+            )}
+            style={{ width: effectiveWidth }}
+            aria-label={t("shell.liveThreads")}
+          >
+            <DockInner />
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
 
-function DockInner() {
+const DockInner = memo(function DockInner() {
   const ids = useDockIds();
   const activeCount = useLive((s) => Object.values(s.threads).filter((t) => STATUS[t.status].active).length);
   const finishedIds = useLive(
@@ -151,7 +192,7 @@ function DockInner() {
       </div>
     </>
   );
-}
+});
 
 function ProjectFilterNote() {
   const projectId = useUi((s) => s.selectedProjectId);

@@ -252,7 +252,9 @@
 
 /* Sidebar being resized (SidebarResizer): follow the pointer without the width transition, no selection. */
 :root[data-sidebar-resizing] [data-slot="sidebar-gap"],
-:root[data-sidebar-resizing] [data-slot="sidebar-container"] {
+:root[data-sidebar-resizing] [data-slot="sidebar-container"],
+:root[data-sidebar-resizing] [data-slot="dock-container"],
+:root[data-sidebar-resizing] [data-slot="dock-panel"] {
   transition: none;
 }
 :root[data-sidebar-resizing],
@@ -555,6 +557,12 @@ html[data-theme="glass"] [data-surface="panel"] {
   background: var(--sidebar);
   -webkit-backdrop-filter: var(--glass-frost);
   backdrop-filter: var(--glass-frost);
+}
+/* Live dock resize highlight hugs the straight vertical edge between the glass plate's rounded corners. */
+html[data-theme="glass"] [data-slot="dock-resizer"]::after {
+  top: var(--radius-xl);
+  bottom: var(--radius-xl);
+  border-radius: 9999px;
 }
 /* Sticky bars over scrolling text (composer): frosted, no warp, so the text below doesn't wobble through. */
 html[data-theme="glass"] [data-surface="bar"] {

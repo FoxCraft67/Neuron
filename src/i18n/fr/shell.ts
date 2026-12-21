@@ -82,6 +82,9 @@ const shell = {
   // SidebarResizer
   resizeSidebar: "Redimensionner la barre latérale",
   resizeSidebarHint: "Glisser pour redimensionner · clic pour replier",
+  // DockResizer
+  resizeDock: "Redimensionner les threads live",
+  resizeDockHint: "Glisser pour redimensionner · double-clic pour réinitialiser",
   // SiteHeader
   chat: "Chat",
   project: "Projet",
