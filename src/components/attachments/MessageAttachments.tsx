@@ -1,28 +1,14 @@
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useState,
-  type KeyboardEvent,
-} from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { cn } from "cn";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import type { Attachment } from "@/bindings/Attachment";
 import { assetUrl } from "@/lib/ipc";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { fileIcon, fileTypeLabel, formatSize } from "./fileMeta";
+import { ImageLightbox } from "./ImageLightbox";
 import { t } from "@/i18n";
 
 interface MessageAttachmentsProps {
@@ -143,42 +129,9 @@ export const MessageAttachments = memo(function MessageAttachments({
     if (!open) setLightboxOpen(false);
   }, []);
 
-  const imageCount = images.length;
-
-  const goPrev = useCallback(() => {
-    if (imageCount <= 1) return;
-    setLightboxIndex((prev) =>
-      prev === null ? 0 : (prev - 1 + imageCount) % imageCount,
-    );
-  }, [imageCount]);
-
-  const goNext = useCallback(() => {
-    if (imageCount <= 1) return;
-    setLightboxIndex((prev) => (prev === null ? 0 : (prev + 1) % imageCount));
-  }, [imageCount]);
-
-  const handleLightboxKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (imageCount <= 1) return;
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        goPrev();
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        goNext();
-      }
-    },
-    [imageCount, goPrev, goNext],
-  );
-
   if (items.length === 0) return null;
 
-  const safeIndex =
-    lightboxIndex !== null && imageCount > 0
-      ? Math.min(lightboxIndex, imageCount - 1)
-      : null;
-  const activeImage = safeIndex !== null ? (images[safeIndex] ?? null) : null;
-
+  const imageCount = images.length;
   const rowJustify = align === "end" ? "justify-end" : "justify-start";
 
   return (
@@ -211,74 +164,14 @@ export const MessageAttachments = memo(function MessageAttachments({
         </div>
       )}
 
-      <Dialog
-        open={lightboxOpen && activeImage !== null}
+      <ImageLightbox
+        images={images}
+        index={lightboxIndex}
+        open={lightboxOpen}
         onOpenChange={handleOpenChange}
-      >
-        <DialogContent
-          showCloseButton={false}
-          onKeyDown={handleLightboxKeyDown}
-          className="flex w-auto max-w-[90vw] min-w-[min(20rem,90vw)] flex-col gap-0 overflow-hidden bg-popover p-0 sm:max-w-[90vw]"
-        >
-          {activeImage && (
-            <>
-              <img
-                src={assetUrl(activeImage.path)}
-                alt={activeImage.name}
-                draggable={false}
-                onError={() => markBroken(activeImage.id)}
-                className="mx-auto block h-auto max-h-[85vh] w-auto max-w-[90vw] object-contain"
-              />
-              <div className="flex w-0 min-w-full items-center gap-3 border-t py-2 pr-2 pl-4 text-sm">
-                <DialogTitle className="min-w-0 flex-1 truncate text-sm font-medium">
-                  {activeImage.name}
-                </DialogTitle>
-                <DialogDescription className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                  {fileTypeLabel(activeImage.name, activeImage.mime)} ·{" "}
-                  {formatSize(activeImage.size)}
-                </DialogDescription>
-                <div className="flex shrink-0 items-center gap-1">
-                  {imageCount > 1 && safeIndex !== null && (
-                    <>
-                      <span className="px-1.5 font-mono text-xs text-muted-foreground tabular-nums">
-                        {safeIndex + 1} / {imageCount}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={goPrev}
-                        aria-label={t("chat.previousImage")}
-                      >
-                        <ChevronLeft className="size-4" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={goNext}
-                        aria-label={t("chat.nextImage")}
-                      >
-                        <ChevronRight className="size-4" aria-hidden="true" />
-                      </Button>
-                    </>
-                  )}
-                  <DialogClose asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("common.close")}
-                    >
-                      <X className="size-4" aria-hidden="true" />
-                    </Button>
-                  </DialogClose>
-                </div>
-              </div>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+        onIndexChange={setLightboxIndex}
+        onBroken={markBroken}
+      />
     </div>
   );
 });

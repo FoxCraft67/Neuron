@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import type { Attachment } from "@/bindings/Attachment";
 import { assetUrl } from "@/lib/ipc";
@@ -9,6 +9,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { fileIcon, fileTypeLabel, formatSize } from "./fileMeta";
+import { ImageLightbox } from "./ImageLightbox";
 import { t } from "@/i18n";
 
 interface AttachmentTrayProps {
@@ -19,13 +20,18 @@ interface AttachmentTrayProps {
 
 const AttachmentTile = memo(function AttachmentTile({
   item,
+  imageIndex,
+  onOpenImage,
+  onBroken,
   onRemove,
 }: {
   item: Attachment;
+  imageIndex: number | null;
+  onOpenImage: (index: number) => void;
+  onBroken: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const [broken, setBroken] = useState(false);
-  const showImage = item.isImage && !broken;
+  const showImage = imageIndex !== null;
   const size = formatSize(item.size);
 
   if (showImage) {
@@ -36,15 +42,20 @@ const AttachmentTile = memo(function AttachmentTile({
       >
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="size-full">
+            <button
+              type="button"
+              onClick={() => onOpenImage(imageIndex)}
+              aria-label={t("chat.enlargeImage", { name: item.name })}
+              className="block size-full cursor-pointer outline-none transition-opacity duration-150 hover:opacity-90 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
               <img
                 src={assetUrl(item.path)}
                 alt={item.name}
                 draggable={false}
-                onError={() => setBroken(true)}
+                onError={() => onBroken(item.id)}
                 className="size-full object-cover"
               />
-            </div>
+            </button>
           </TooltipTrigger>
           <TooltipContent className="max-w-xs">
             <div className="flex flex-col gap-0.5">
@@ -111,6 +122,49 @@ export const AttachmentTray = memo(function AttachmentTray({
   pending,
   onRemove,
 }: AttachmentTrayProps) {
+  const [brokenIds, setBrokenIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  // Index survives closing so the exit animation keeps showing the image.
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  const { images, imageIndexById } = useMemo(() => {
+    const imgs: Attachment[] = [];
+    const byId = new Map<string, number>();
+    for (const item of items) {
+      if (item.isImage && !brokenIds.has(item.id)) {
+        byId.set(item.id, imgs.length);
+        imgs.push(item);
+      }
+    }
+    return { images: imgs, imageIndexById: byId };
+  }, [items, brokenIds]);
+
+  const markBroken = useCallback(
+    (id: string) => {
+      setBrokenIds((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      if (images.length <= 1 && images[0]?.id === id) {
+        setLightboxOpen(false);
+      }
+    },
+    [images],
+  );
+
+  const openLightbox = useCallback((index: number) => {
+    setLightboxIndex(index);
+    setLightboxOpen(true);
+  }, []);
+
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (!open) setLightboxOpen(false);
+  }, []);
+
   const pendingCount = Math.max(0, pending);
   if (items.length === 0 && pendingCount === 0) return null;
 
@@ -122,7 +176,14 @@ export const AttachmentTray = memo(function AttachmentTray({
         className="flex flex-wrap items-center gap-2 px-3 pt-3"
       >
         {items.map((item) => (
-          <AttachmentTile key={item.id} item={item} onRemove={onRemove} />
+          <AttachmentTile
+            key={item.id}
+            item={item}
+            imageIndex={imageIndexById.get(item.id) ?? null}
+            onOpenImage={openLightbox}
+            onBroken={markBroken}
+            onRemove={onRemove}
+          />
         ))}
         {Array.from({ length: pendingCount }, (_, index) => (
           <Skeleton
@@ -140,6 +201,14 @@ export const AttachmentTray = memo(function AttachmentTray({
             ? t("chat.importingOne")
             : t("chat.importingMany", { n: pendingCount })}
       </span>
+      <ImageLightbox
+        images={images}
+        index={lightboxIndex}
+        open={lightboxOpen}
+        onOpenChange={handleOpenChange}
+        onIndexChange={setLightboxIndex}
+        onBroken={markBroken}
+      />
     </>
   );
 });
