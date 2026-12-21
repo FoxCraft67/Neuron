@@ -4,6 +4,14 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
+## [0.2.33] - 2026-12-21
+
+### Fixed
+- **Claude Code dynamic model catalog**: discover available models, `[1m]` variants, effort levels, and active default model directly from the installed `claude` CLI via `stream-json` `initialize` (0 tokens, no session, no MCP servers) instead of a hardcoded list, so newly released models (e.g. Opus 5.6 / Sonnet 5.6 and future releases) appear automatically after updating Claude Code.
+- Automatically invalidate and refresh the model catalog when any managed agent CLI changes version (including updates done outside Neuron), and generalize Claude 5.x context-window fallbacks, `[1m]` stripping, and `formatModelShort`.
+- **Extensions store** (PR #36): preserve each CLI's native curated/popular catalog ranking for the default "Recommended" sort (interleaving agents round-robin when viewing All) instead of falling back to A-Z when `installCount` is absent, and restore Claude catalog-cache enrichment for `anthropic-plugin-directory` entries with source compatibility guards.
+- **Mobile navigation** (PR #35): fix Android/mobile back navigation from the Agents tab so back returns to Conversation and then the main tabs cleanly.
+
 ## [0.2.32] - 2026-12-18
 
 ### Security
