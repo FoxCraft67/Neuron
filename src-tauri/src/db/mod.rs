@@ -101,7 +101,14 @@ fn configure(conn: &Connection, file_backed: bool) -> AppResult<()> {
          PRAGMA temp_store = MEMORY;",
     )?;
     if file_backed {
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        // 16 MiB page cache + 64 MiB mmap speed up history/FTS5/dashboard reads on large databases.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -16000;
+             PRAGMA mmap_size = 67108864;
+             PRAGMA wal_autocheckpoint = 1000;",
+        )?;
     } else {
         conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
     }
@@ -127,16 +134,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("neuron-db-wal-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let db = Db::open(&dir.join("test.db")).expect("open file db");
-        let (mode, timeout): (String, i64) = db
+        let (mode, timeout, cache_size): (String, i64, i64) = db
             .call(|c| {
                 let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
                 let timeout: i64 = c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
-                Ok((mode, timeout))
+                let cache_size: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+                Ok((mode, timeout, cache_size))
             })
             .await
             .expect("pragmas");
         assert_eq!(mode.to_lowercase(), "wal");
         assert_eq!(timeout, 5000);
+        assert_eq!(cache_size, -16000);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -15,10 +15,12 @@ export const ToolBlock = memo(function ToolBlock({
   item,
   defaultOpen = false,
   expandSeq = 0,
+  fresh = false,
 }: {
   item: ToolItem;
   defaultOpen?: boolean;
   expandSeq?: number;
+  fresh?: boolean;
 }) {
   const [manual, setManual] = useState<boolean | null>(null);
   const prevExpandSeq = useRef(expandSeq);
@@ -37,7 +39,10 @@ export const ToolBlock = memo(function ToolBlock({
     <Collapsible
       open={open}
       onOpenChange={setManual}
-      className="rounded-xl border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+      className={cn(
+        "rounded-xl border bg-card",
+        fresh && "animate-in fade-in-0 slide-in-from-bottom-2 duration-200",
+      )}
     >
       <CollapsibleTrigger asChild>
         <button

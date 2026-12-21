@@ -14,9 +14,11 @@ import { deviceOfThread } from "@/lib/deviceRouting";
 import { nextFrame } from "@/lib/frame";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
 import { statusMeta } from "@/lib/status";
+import { useLive } from "@/stores/live";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
-import { mergeRefreshedHistory, reduceTimeline } from "./chatTimeline";
+import { mergeRefreshedHistory, reduceTimelineBatch } from "./chatTimeline";
+import { MAX_CACHED_THREADS, dropLru, pickLruEvictions, touchLru } from "./threadLru";
 
 export interface ChatThread {
   items: ChatItem[];
@@ -76,10 +78,42 @@ interface ActiveLoad {
 const loadSeqs = new Map<string, number>();
 const inFlightLoads = new Map<string, Map<number, ActiveLoad>>();
 const midStreamJoins = new Set<string>();
+const lruOrder: string[] = [];
 
 export const useChat = create<ChatState>((set, get) => {
   const patch = (threadId: string, fn: (t: ChatThread) => ChatThread) =>
     set((s) => ({ threads: { ...s.threads, [threadId]: fn(s.threads[threadId] ?? EMPTY) } }));
+
+  const evictStaleThreads = (keepId: string) => {
+    const focused = useUi.getState().focusedThreadId;
+    const liveThreads = useLive.getState().threads;
+    const evicted = pickLruEvictions(
+      lruOrder,
+      MAX_CACHED_THREADS,
+      (id) =>
+        id === keepId ||
+        id === focused ||
+        inFlightLoads.has(id) ||
+        Boolean(liveThreads[id] && statusMeta(liveThreads[id].status).active),
+    );
+    if (evicted.length === 0) return;
+    for (const id of evicted) {
+      dropLru(lruOrder, id);
+      queue.delete(id);
+      midStreamJoins.delete(id);
+      loadSeqs.set(id, (loadSeqs.get(id) ?? 0) + 1);
+    }
+    set((s) => {
+      let next: Record<string, ChatThread> | null = null;
+      for (const id of evicted) {
+        if (id in (next ?? s.threads)) {
+          next ??= { ...s.threads };
+          delete next[id];
+        }
+      }
+      return next ? { threads: next } : s;
+    });
+  };
 
   const flush = () => {
     frame = null;
@@ -93,25 +127,24 @@ export const useChat = create<ChatState>((set, get) => {
       for (const [threadId, events] of pending) {
         const t = (threads ?? s.threads)[threadId];
         if (!t?.loaded) continue;
-        let items = t.items;
-        let needsResync = false;
-        for (const e of events) {
-          const res = reduceTimeline(items, e, localId);
-          items = res.items;
-          if (res.missedMessage) needsResync = true;
-          if (
-            midStreamJoins.has(threadId) &&
-            (e.event.kind === "MessageCompleted" ||
-              (e.event.kind === "ThreadStatusChanged" && !statusMeta(e.event.status).active))
-          ) {
-            midStreamJoins.delete(threadId);
-            needsResync = true;
+        const res = reduceTimelineBatch(t.items, events, localId);
+        let needsResync = res.missedMessage;
+        if (midStreamJoins.has(threadId)) {
+          for (const e of events) {
+            if (
+              e.event.kind === "MessageCompleted" ||
+              (e.event.kind === "ThreadStatusChanged" && !statusMeta(e.event.status).active)
+            ) {
+              midStreamJoins.delete(threadId);
+              needsResync = true;
+              break;
+            }
           }
         }
         if (needsResync) resyncNeeded.push(threadId);
-        if (items !== t.items) {
+        if (res.items !== t.items) {
           threads ??= { ...s.threads };
-          threads[threadId] = { ...t, items };
+          threads[threadId] = { ...t, items: res.items };
         }
       }
       return threads ? { threads } : s;
@@ -139,8 +172,12 @@ export const useChat = create<ChatState>((set, get) => {
     threads: {},
 
     load: async (threadId, force = false) => {
+      touchLru(lruOrder, threadId);
       const current = get().threads[threadId];
-      if (!force && (current?.loaded || current?.loading)) return;
+      if (!force && (current?.loaded || current?.loading)) {
+        evictStaleThreads(threadId);
+        return;
+      }
 
       const existingLoads = inFlightLoads.get(threadId);
       if (force && existingLoads && existingLoads.size > 0) {
@@ -161,9 +198,7 @@ export const useChat = create<ChatState>((set, get) => {
         snapshotBeforeLoad = current.items;
         const queuedBefore = queue.get(threadId);
         if (queuedBefore) {
-          for (const env of queuedBefore) {
-            snapshotBeforeLoad = reduceTimeline(snapshotBeforeLoad, env, localId).items;
-          }
+          snapshotBeforeLoad = reduceTimelineBatch(snapshotBeforeLoad, queuedBefore, localId).items;
         }
       }
 
@@ -193,6 +228,7 @@ export const useChat = create<ChatState>((set, get) => {
         queue.delete(threadId);
         const merged = mergeRefreshedHistory(persisted, snapshotBeforeLoad, eventsBuf, latest.items, localId);
         patch(threadId, () => ({ items: merged, loaded: true, loading: false, error: null }));
+        evictStaleThreads(threadId);
       } catch (err) {
         if (loadSeqs.get(threadId) !== seq) return;
         patch(threadId, (t) => ({
@@ -299,6 +335,7 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     forget: (threadId) => {
+      dropLru(lruOrder, threadId);
       queue.delete(threadId);
       inFlightLoads.delete(threadId);
       midStreamJoins.delete(threadId);

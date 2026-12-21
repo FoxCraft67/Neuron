@@ -140,6 +140,9 @@ function upsert(list: TermLine[], line: TermLine): TermLine[] {
   return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
 }
 
+/** Rolling tail kept per streaming message (only the last non-empty line is shown in the dock). */
+const MAX_ACCUM_CHARS = 2048;
+
 // Streaming text arrives in many small deltas: accumulate them and publish at most once per frame.
 const pendingText = new Map<string, { threadId: string; messageId: string; thinking: boolean; text: string }>();
 const fullText = new Map<string, string>();
@@ -177,21 +180,26 @@ export const useActivity = create<ActivityState>((set, get) => {
     const batch = [...pendingText.values()];
     pendingText.clear();
     set((state) => {
-      const lines = { ...state.lines };
+      let lines: Record<string, TermLine[]> | null = null;
       for (const p of batch) {
         const key = `${p.threadId}:${p.messageId}`;
-        const text = (fullText.get(key) ?? "") + p.text;
+        const combined = (fullText.get(key) ?? "") + p.text;
+        const tail = combined.length > MAX_ACCUM_CHARS ? combined.slice(-MAX_ACCUM_CHARS) : combined;
         if (completedText.delete(key)) fullText.delete(key);
-        else fullText.set(key, text);
+        else fullText.set(key, tail);
         // Directives for another app (`::browser-complete{…}`) are not shown, as in the chat.
-        const shown = lastLine(stripAppDirectives(text, true));
+        const shown = lastLine(stripAppDirectives(tail, true));
         if (!shown) continue;
         const id = `msg:${p.messageId}`;
-        const prev = (lines[p.threadId] ?? EMPTY_LINES).find((l) => l.id === id);
-        lines[p.threadId] = upsert(lines[p.threadId] ?? EMPTY_LINES, {
+        const kind: TermLineKind = p.thinking ? "thinking" : "text";
+        const currentList = (lines ?? state.lines)[p.threadId] ?? EMPTY_LINES;
+        const prev = currentList.find((l) => l.id === id);
+        if (prev && prev.text === shown && prev.kind === kind) continue;
+        lines ??= { ...state.lines };
+        lines[p.threadId] = upsert(currentList, {
           id,
           ts: prev?.ts ?? Date.now(),
-          kind: p.thinking ? "thinking" : "text",
+          kind,
           text: shown,
           state: null,
           tool: null,
@@ -199,7 +207,7 @@ export const useActivity = create<ActivityState>((set, get) => {
           parentId: null,
         });
       }
-      return { lines };
+      return lines ? { lines } : state;
     });
   };
 

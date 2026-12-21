@@ -4,6 +4,7 @@ import type { Message } from "../index";
 const chat = {
   // ChatView
   historyLoadError: "Impossible de charger l'historique",
+  showEarlierItems: "Afficher plus haut ({n} masqués)",
   emptyTitle: "Nouvelle conversation",
   emptyHint: "Envoie un premier message pour démarrer l'agent.",
   working: "En cours",

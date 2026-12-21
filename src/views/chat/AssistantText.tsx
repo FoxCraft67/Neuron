@@ -43,7 +43,7 @@ export const AssistantText = memo(function AssistantText({
   return (
     <div className="group/msg min-w-0">
       <Markdown
-        highlight={!writing}
+        highlight
         streaming={writing}
         breaks
         className={cn(

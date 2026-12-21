@@ -36,6 +36,58 @@ use crate::util::now_ms;
 
 /// How long a stop request may take before the process tree is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Coalesce consecutive `TextDelta` chunks for the same `(item_id, channel)` before emitting over IPC.
+const DELTA_COALESCE_WINDOW: Duration = Duration::from_millis(20);
+const DELTA_COALESCE_MAX_BYTES: usize = 4096;
+
+struct PendingDelta {
+    item_id: String,
+    channel: crate::agents::events::DeltaChannel,
+    text: String,
+    flush_at: tokio::time::Instant,
+}
+
+fn flush_pending_delta(pending: &mut Option<PendingDelta>, sink: &dyn EventSink, thread_id: &str) {
+    if let Some(d) = pending.take()
+        && !d.text.is_empty()
+    {
+        emit(sink, thread_id, AgentEvent::MessageDelta { message_id: d.item_id, channel: d.channel, text: d.text });
+    }
+}
+
+fn push_pending_delta(
+    pending: &mut Option<PendingDelta>,
+    sink: &dyn EventSink,
+    thread_id: &str,
+    item_id: String,
+    channel: crate::agents::events::DeltaChannel,
+    text: String,
+) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(d) = pending.as_mut()
+        && d.item_id == item_id
+        && d.channel == channel
+    {
+        d.text.push_str(&text);
+        if d.text.len() >= DELTA_COALESCE_MAX_BYTES {
+            flush_pending_delta(pending, sink, thread_id);
+        }
+        return;
+    }
+    flush_pending_delta(pending, sink, thread_id);
+    if text.len() >= DELTA_COALESCE_MAX_BYTES {
+        emit(sink, thread_id, AgentEvent::MessageDelta { message_id: item_id, channel, text });
+    } else {
+        *pending = Some(PendingDelta {
+            item_id,
+            channel,
+            text,
+            flush_at: tokio::time::Instant::now() + DELTA_COALESCE_WINDOW,
+        });
+    }
+}
 
 /// One background task currently running under a live session (Claude Code `run_in_background: true`).
 #[derive(Debug, Clone)]
@@ -1320,15 +1372,34 @@ impl AgentRegistry {
                 (changed, status_changed, detail)
             };
 
+        let mut pending_delta: Option<PendingDelta> = None;
+
         loop {
             // The CLI's channel ends the pump; Neuron's own closes with the session (branch then disabled).
             let event = tokio::select! {
                 event = events.recv() => match event {
                     Some(event) => event,
-                    None => break,
+                    None => {
+                        flush_pending_delta(&mut pending_delta, sink, &id);
+                        break;
+                    }
                 },
                 Some(event) = injected.recv() => event,
+                _ = async {
+                    if let Some(d) = pending_delta.as_ref() {
+                        tokio::time::sleep_until(d.flush_at).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    flush_pending_delta(&mut pending_delta, sink, &id);
+                    continue;
+                }
             };
+            // Always flush buffered deltas before any non-delta event so ordering stays exact.
+            if !matches!(event, AdapterEvent::TextDelta { .. }) {
+                flush_pending_delta(&mut pending_delta, sink, &id);
+            }
             // A turn the agent starts by itself (e.g. Claude woken by a finished background task) never went through
             // `send_prompt`: mark the session busy on its first sign of work, or `reap_idle` would kill it mid-turn.
             if marks_agent_working(&event) {
@@ -1425,7 +1496,7 @@ impl AgentRegistry {
                         db.call(move |c| crate::db::settings::auto_compact_percent_for(c, &m)).await.ok().flatten();
                 }
                 AdapterEvent::TextDelta { item_id, channel, text } => {
-                    emit(sink, &id, AgentEvent::MessageDelta { message_id: item_id, channel, text });
+                    push_pending_delta(&mut pending_delta, sink, &id, item_id, channel, text);
                 }
                 AdapterEvent::BlockCompleted { item_id, channel, text } => {
                     let role = match channel {
@@ -3929,5 +4000,46 @@ mod tests {
             if id == "req_b" && tool_name == "ExitPlanMode"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pending_delta_coalesces_same_channel_and_flushes_on_switch_or_cap() {
+        use crate::agents::events::DeltaChannel;
+
+        struct CollectSink(Mutex<Vec<Value>>);
+        impl EventSink for CollectSink {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let sink = CollectSink(Mutex::new(Vec::new()));
+        let mut pending: Option<PendingDelta> = None;
+        push_pending_delta(&mut pending, &sink, "t1", "m1".into(), DeltaChannel::Text, "Hel".into());
+        push_pending_delta(&mut pending, &sink, "t1", "m1".into(), DeltaChannel::Text, "lo ".into());
+        push_pending_delta(&mut pending, &sink, "t1", "m1".into(), DeltaChannel::Text, "world".into());
+        assert!(sink.0.lock().unwrap().is_empty(), "buffered until window or flush");
+
+        // Switching channel/message flushes previous buffer first.
+        push_pending_delta(&mut pending, &sink, "t1", "m2".into(), DeltaChannel::Thinking, "hmm".into());
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+        flush_pending_delta(&mut pending, &sink, "t1");
+        assert_eq!(sink.0.lock().unwrap().len(), 2);
+
+        // Large payload flushes immediately without waiting.
+        let big = "x".repeat(DELTA_COALESCE_MAX_BYTES);
+        push_pending_delta(&mut pending, &sink, "t1", "m3".into(), DeltaChannel::Text, big.clone());
+        assert!(pending.is_none());
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["event"]["messageId"], "m1");
+        assert_eq!(events[0]["event"]["text"], "Hello world");
+        assert_eq!(events[1]["event"]["messageId"], "m2");
+        assert_eq!(events[1]["event"]["channel"], "thinking");
+        assert_eq!(events[1]["event"]["text"], "hmm");
+        assert_eq!(events[2]["event"]["messageId"], "m3");
+        assert_eq!(events[2]["event"]["text"], big);
     }
 }

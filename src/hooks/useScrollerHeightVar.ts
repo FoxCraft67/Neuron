@@ -9,12 +9,14 @@ import { useCallback } from "react";
 export function useScrollerHeightVar(
   name: `--${string}`,
   enabled = true,
+  hostSelector?: string,
 ): (el: HTMLElement | null) => (() => void) | undefined {
   return useCallback(
     (el: HTMLElement | null) => {
       if (!enabled) return undefined;
-      const host =
-        el?.closest<HTMLElement>('[data-slot="sidebar-inset"]') ?? el?.closest<HTMLElement>('[data-surface="main"]');
+      const host = hostSelector
+        ? el?.closest<HTMLElement>(hostSelector)
+        : (el?.closest<HTMLElement>('[data-slot="sidebar-inset"]') ?? el?.closest<HTMLElement>('[data-surface="main"]'));
       if (!el || !host) return undefined;
       let last = -1;
       let raf: number | null = null;
@@ -39,6 +41,6 @@ export function useScrollerHeightVar(
         host.style.removeProperty(name);
       };
     },
-    [name, enabled],
+    [name, enabled, hostSelector],
   );
 }

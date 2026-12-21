@@ -9,7 +9,11 @@ import type { SubagentNode } from "@/bindings/SubagentNode";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { ipc } from "@/lib/ipc";
 import { keepIfSame } from "@/lib/sameValue";
+import { statusMeta } from "@/lib/status";
+import { useLive } from "@/stores/live";
+import { useUi } from "@/stores/ui";
 import { mergeHistoryWithLive, reduceGraphEvent } from "./agentGraphReducer";
+import { MAX_CACHED_THREADS, dropLru, pickLruEvictions, touchLru } from "./threadLru";
 
 export interface ThreadAgentGraph {
   nodes: SubagentNode[];
@@ -32,8 +36,37 @@ const EMPTY_THREAD: ThreadAgentGraph = { nodes: EMPTY_GRAPH_NODES, loaded: false
 
 const loadSeqs = new Map<string, number>();
 const inFlightLoads = new Map<string, Map<number, AgentEventEnvelope[]>>();
+const lruOrder: string[] = [];
 
 export const useAgentGraph = create<AgentGraphState>((set, get) => {
+  const evictStaleGraphs = (keepId: string) => {
+    const focused = useUi.getState().focusedThreadId;
+    const liveThreads = useLive.getState().threads;
+    const evicted = pickLruEvictions(
+      lruOrder,
+      MAX_CACHED_THREADS,
+      (id) =>
+        id === keepId ||
+        id === focused ||
+        inFlightLoads.has(id) ||
+        Boolean(liveThreads[id] && statusMeta(liveThreads[id].status).active),
+    );
+    if (evicted.length === 0) return;
+    for (const id of evicted) {
+      dropLru(lruOrder, id);
+      loadSeqs.set(id, (loadSeqs.get(id) ?? 0) + 1);
+    }
+    set((s) => {
+      let next: Record<string, ThreadAgentGraph> | null = null;
+      for (const id of evicted) {
+        if (id in (next ?? s.threads)) {
+          next ??= { ...s.threads };
+          delete next[id];
+        }
+      }
+      return next ? { threads: next } : s;
+    });
+  };
   const resyncIds = (ids: readonly string[], focusedThreadId: string | null) => {
     const state = get();
     for (const id of ids) {
@@ -51,8 +84,12 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => {
     threads: {},
 
     load: async (threadId, force = false) => {
+      touchLru(lruOrder, threadId);
       const current = get().threads[threadId];
-      if (!force && (current?.loaded || current?.loading)) return;
+      if (!force && (current?.loaded || current?.loading)) {
+        evictStaleGraphs(threadId);
+        return;
+      }
       const seq = (loadSeqs.get(threadId) ?? 0) + 1;
       loadSeqs.set(threadId, seq);
       const wasLoaded = current?.loaded ?? false;
@@ -90,6 +127,7 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => {
             },
           };
         });
+        evictStaleGraphs(threadId);
       } catch {
         if (loadSeqs.get(threadId) !== seq) return;
         // Older paired host without `get_thread_subagents`: keep any live nodes received so far.
@@ -152,6 +190,7 @@ export const useAgentGraph = create<AgentGraphState>((set, get) => {
     },
 
     forget: (threadId) => {
+      dropLru(lruOrder, threadId);
       inFlightLoads.delete(threadId);
       loadSeqs.set(threadId, (loadSeqs.get(threadId) ?? 0) + 1);
       set((s) => {

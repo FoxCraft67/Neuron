@@ -15,6 +15,8 @@ export interface Draft {
 
 const STORAGE_KEY = "neuron.drafts";
 const MAX_PERSISTED = 200;
+/** Debounce localStorage serialization so fast typing never blocks the main thread on every keystroke. */
+const STORAGE_DEBOUNCE_MS = 400;
 
 /** Key for a chat's draft (or the new-chat draft for a project / without project). */
 export function draftKey(threadId: string | null, projectId: string | null): string {
@@ -23,6 +25,33 @@ export function draftKey(threadId: string | null, projectId: string | null): str
 
 /** In-memory mirror of persisted texts, in insertion order (oldest first for LRU eviction). */
 const persistedTexts: Record<string, string> = {};
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistDirty = false;
+
+function flushStorageNow(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!persistDirty) return;
+  persistDirty = false;
+  try {
+    if (Object.keys(persistedTexts).length === 0) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistedTexts));
+    }
+  } catch {
+    // Storage unavailable or full: the in-memory draft still works.
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushStorageNow);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushStorageNow();
+  });
+}
 
 function loadPersisted(): Record<string, Draft> {
   try {
@@ -45,7 +74,7 @@ function loadPersisted(): Record<string, Draft> {
   }
 }
 
-function syncStorage(key: string, text: string): void {
+function syncStorage(key: string, text: string, immediate = false): void {
   const nonEmpty = text.trim().length > 0;
   const prev = persistedTexts[key];
   if (!nonEmpty && prev === undefined) return;
@@ -65,15 +94,13 @@ function syncStorage(key: string, text: string): void {
     delete persistedTexts[key];
   }
 
-  try {
-    if (Object.keys(persistedTexts).length === 0) {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistedTexts));
-    }
-  } catch {
-    // Storage unavailable or full: the in-memory draft still works.
+  persistDirty = true;
+  if (immediate) {
+    flushStorageNow();
+    return;
   }
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushStorageNow, STORAGE_DEBOUNCE_MS);
 }
 
 interface DraftsState {
@@ -97,7 +124,7 @@ export const useDrafts = create<DraftsState>((set, get) => ({
   },
 
   clear: (key) => {
-    syncStorage(key, "");
+    syncStorage(key, "", true);
     set((s) => {
       if (!(key in s.drafts)) return s;
       const drafts = { ...s.drafts };

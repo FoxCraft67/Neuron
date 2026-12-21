@@ -16,12 +16,18 @@ interface AgentCursorProps {
   visible: boolean;
 }
 
-/** Bottom line of the latest element of the conversation (text line, shell/code block, "Working" row…). */
-function targetY(container: HTMLElement, self: HTMLElement): number {
+/** Latest non-skipped child element of the conversation (text line, shell/code block, "Working" row…). */
+function lastTargetChild(container: HTMLElement, self: HTMLElement): HTMLElement | null {
   let last = container.lastElementChild as HTMLElement | null;
   while (last && (last === self || last.hasAttribute("data-cursor-skip"))) {
     last = last.previousElementSibling as HTMLElement | null;
   }
+  return last;
+}
+
+/** Bottom line of the latest element of the conversation. */
+function targetY(container: HTMLElement, self: HTMLElement): number {
+  const last = lastTargetChild(container, self);
   if (!last) return 0;
   return Math.max(last.offsetTop, last.offsetTop + last.offsetHeight - LINE);
 }
@@ -75,15 +81,20 @@ export const AgentCursor = memo(function AgentCursor({ containerRef, agent, visi
       if (target !== state.y && frame === 0) frame = requestAnimationFrame(tick);
     };
 
-    // The column may keep its height while its content grows (it fills the view): watch its children too.
+    // Observe only the container and its single last target child (O(1) regardless of chat length).
     const resize = new ResizeObserver(retarget);
-    const watchChildren = () => {
-      for (const child of Array.from(container.children)) if (child !== el) resize.observe(child);
+    let observedLast: HTMLElement | null = null;
+    const syncObservedLast = () => {
+      const next = lastTargetChild(container, el);
+      if (next === observedLast) return;
+      if (observedLast) resize.unobserve(observedLast);
+      if (next) resize.observe(next);
+      observedLast = next;
     };
     resize.observe(container);
-    watchChildren();
+    syncObservedLast();
     const mutations = new MutationObserver(() => {
-      watchChildren();
+      syncObservedLast();
       retarget();
     });
     mutations.observe(container, { childList: true });

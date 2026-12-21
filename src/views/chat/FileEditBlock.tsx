@@ -17,9 +17,17 @@ function splitPath(path: string): { dir: string; name: string } {
   return i < 0 ? { dir: "", name: path } : { dir: path.slice(0, i + 1), name: path.slice(i + 1) };
 }
 
-/** One modified file: header (path, +/−) and its diff, open by default. */
-export const FileEditBlock = memo(function FileEditBlock({ change }: { change: FileChange }) {
-  const [open, setOpen] = useState(true);
+/** One modified file: header (path, +/−) and its diff (open by default on recent turns, collapsed on older history). */
+export const FileEditBlock = memo(function FileEditBlock({
+  change,
+  defaultOpen = true,
+  fresh = false,
+}: {
+  change: FileChange;
+  defaultOpen?: boolean;
+  fresh?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   const meta = KIND[change.kind as keyof typeof KIND] ?? KIND.update;
   const Icon = meta.icon;
   const { dir, name } = splitPath(change.path);
@@ -28,7 +36,10 @@ export const FileEditBlock = memo(function FileEditBlock({ change }: { change: F
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="overflow-hidden rounded-xl border bg-card animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+      className={cn(
+        "overflow-hidden rounded-xl border bg-card",
+        fresh && "animate-in fade-in-0 slide-in-from-bottom-2 duration-200",
+      )}
     >
       <CollapsibleTrigger asChild>
         <button

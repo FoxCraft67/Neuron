@@ -52,6 +52,7 @@ export function useStickToBottom(
         const grew = nextHeight > prevHeight;
         prevHeight = nextHeight;
 
+        if (root.dataset.timelinePrepending === "1") return;
         if (!atBottomRef.current && !grew) return;
 
         if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);

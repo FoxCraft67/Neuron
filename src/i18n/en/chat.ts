@@ -5,6 +5,7 @@ import type fr from "../fr/chat";
 const chat: Translation<typeof fr> = {
   // ChatView
   historyLoadError: "Couldn't load the history",
+  showEarlierItems: "Show earlier ({n} hidden)",
   emptyTitle: "New conversation",
   emptyHint: "Send a first message to start the agent.",
   working: "Working",

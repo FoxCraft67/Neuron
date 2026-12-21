@@ -47,6 +47,7 @@ import { ComposerContextIndicator } from "@/components/context/ComposerContextIn
 import { events, ipc, ipcErrorMessage } from "@/lib/ipc";
 import { PASTE_ATTACHMENTS_EVENT, type PastedAttachments } from "@/lib/pasteGuard";
 import { IS_LINUX, IS_PHONE_APP, IS_WINDOWS } from "@/lib/platform";
+import { useTheme } from "@/stores/theme";
 import { toast } from "@/stores/toast";
 import { useChat } from "@/stores/chat";
 import { NewMessagesPill } from "./NewMessagesPill";
@@ -171,9 +172,13 @@ export const Composer = memo(function Composer({
   const [resizing, setResizing] = useState(false);
   const composerHeight = useLayout((s) => s.composerHeight);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const singleLineHeightRef = useRef(0);
   const composerAreaRef = useRef<HTMLDivElement>(null);
-  // The bar's height (`--composer-h`): only consumed by the Windows 11 glass backdrop scrollbar tint (styles/index.css).
-  const barRef = useScrollerHeightVar("--composer-h", IS_WINDOWS);
+  // `--composer-h` is only read by the Windows 11 Acrylic glass backdrop scrollbar tint (styles/index.css).
+  const needComposerHeightVar = useTheme(
+    (s) => IS_WINDOWS && s.theme === "glass" && s.backdrop !== "none" && !s.wallpaper,
+  );
+  const barRef = useScrollerHeightVar("--composer-h", needComposerHeightVar, '[data-surface="main"]');
   const resizePreviewRef = useRef<HTMLDivElement>(null);
   const resizeDragRef = useRef<{
     pointerId: number;
@@ -310,10 +315,19 @@ export const Composer = memo(function Composer({
       if (el.style.overflowY !== "") el.style.overflowY = "";
       return;
     }
+    // Fast path: when already at single-line height and the text still fits on one line, avoid toggling
+    // `height = "auto"` on every keystroke (which forced a synchronous layout reflow on the whole chat).
+    const singleH = singleLineHeightRef.current;
+    if (singleH > 0 && !el.value.includes("\n") && el.style.height === `${singleH}px` && el.scrollHeight <= singleH + 1) {
+      return;
+    }
     const prevScrollTop = el.scrollTop;
     el.style.height = "auto";
     const maxAuto = Math.min(COMPOSER_AUTO_MAX_HEIGHT, composerMaxHeight());
     const scrollH = el.scrollHeight;
+    if (!el.value.includes("\n") && el.value.length === 0 && scrollH > 0) {
+      singleLineHeightRef.current = scrollH;
+    }
     const overflows = scrollH > maxAuto;
     el.style.height = `${Math.min(scrollH, maxAuto)}px`;
     const nextOverflow = overflows ? "auto" : "hidden";

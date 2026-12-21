@@ -108,11 +108,18 @@
   from {
     opacity: 0;
     transform: translateY(4px);
-    filter: blur(2px);
   }
 }
 .chat-reveal > * {
-  animation: chat-rise 0.35s ease-out both;
+  animation: chat-rise 0.3s ease-out both;
+}
+
+/* Skip layout/paint for off-screen settled timeline items in long chats. */
+@supports (content-visibility: auto) {
+  .timeline-item-settled {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 96px;
+  }
 }
 
 /* User messages (Markdown in a bg-muted bubble): inline code and code blocks stand out from the bubble. */

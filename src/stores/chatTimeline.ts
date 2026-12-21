@@ -265,6 +265,53 @@ export function reduceTimeline(
   }
 }
 
+/** Coalesce consecutive `MessageDelta` events of the same message/channel before reducing a frame batch. */
+export function reduceTimelineBatch(
+  items: ChatItem[],
+  events: readonly AgentEventEnvelope[],
+  makeLocalId: (prefix: string) => string,
+): ReduceResult {
+  if (events.length === 0) return { items, missedMessage: false };
+  let cur = items;
+  let missedMessage = false;
+  let i = 0;
+  while (i < events.length) {
+    const env = events[i]!;
+    if (env.event.kind === "MessageDelta") {
+      const { messageId, channel } = env.event;
+      let text = env.event.text;
+      let lastTs = env.ts;
+      let j = i + 1;
+      while (j < events.length) {
+        const next = events[j]!;
+        if (
+          next.event.kind === "MessageDelta" &&
+          next.event.messageId === messageId &&
+          next.event.channel === channel
+        ) {
+          text += next.event.text;
+          lastTs = next.ts;
+          j++;
+        } else {
+          break;
+        }
+      }
+      const coalesced: AgentEventEnvelope =
+        j === i + 1 ? env : { ...env, ts: lastTs, event: { kind: "MessageDelta", messageId, channel, text } };
+      const res = reduceTimeline(cur, coalesced, makeLocalId);
+      cur = res.items;
+      if (res.missedMessage) missedMessage = true;
+      i = j;
+    } else {
+      const res = reduceTimeline(cur, env, makeLocalId);
+      cur = res.items;
+      if (res.missedMessage) missedMessage = true;
+      i++;
+    }
+  }
+  return { items: cur, missedMessage };
+}
+
 /** Whether `item` has an authoritative backend id stored in SQLite (not live-only or client-synthetic). */
 function isBackendPersisted(item: ChatItem): boolean {
   if (item.kind === "permission") return false;

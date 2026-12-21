@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentEventEnvelope } from "../bindings/AgentEventEnvelope.ts";
 import type { ChatItem } from "../bindings/ChatItem.ts";
-import { mergeRefreshedHistory, reduceTimeline } from "./chatTimeline.ts";
+import { mergeRefreshedHistory, reduceTimeline, reduceTimelineBatch } from "./chatTimeline.ts";
 
 let seq = 0;
 const makeId = (prefix: string) => `${prefix}-${++seq}`;
@@ -208,4 +208,21 @@ test("refresh merges backend-rehydrated pending permission without duplicating l
   assert.equal(merged.length, 2);
   assert.equal(merged[1]?.kind, "permission");
   assert.equal(merged[1]?.id, "req-1");
+});
+
+test("reduceTimelineBatch coalesces consecutive MessageDeltas and preserves event ordering", () => {
+  const user: ChatItem = { kind: "user", id: "u1", text: "hi", ts: 10, attachments: [], from: null };
+  const batch: AgentEventEnvelope[] = [
+    env({ kind: "MessageDelta", messageId: "m1", channel: "thinking", text: "a" }, 11),
+    env({ kind: "MessageDelta", messageId: "m1", channel: "thinking", text: "b" }, 12),
+    env({ kind: "MessageCompleted", messageId: "m1" }, 13),
+    env({ kind: "MessageDelta", messageId: "m2", channel: "text", text: "Hel" }, 14),
+    env({ kind: "MessageDelta", messageId: "m2", channel: "text", text: "lo " }, 15),
+    env({ kind: "MessageDelta", messageId: "m2", channel: "text", text: "world" }, 16),
+  ];
+  const res = reduceTimelineBatch([user], batch, makeId);
+  assert.equal(res.missedMessage, false);
+  assert.equal(res.items.length, 3);
+  assert.deepEqual(res.items[1], { kind: "thinking", id: "m1", text: "ab", streaming: false });
+  assert.deepEqual(res.items[2], { kind: "text", id: "m2", text: "Hello world", streaming: true });
 });

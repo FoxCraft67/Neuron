@@ -1,4 +1,4 @@
-import { type ComponentProps, type CSSProperties, memo, type ReactNode } from "react";
+import { type ComponentProps, type CSSProperties, memo, type ReactNode, useMemo } from "react";
 import { cn } from "cn";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -88,11 +88,16 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, highlight, breaks }: B
   );
 });
 
-/** Blocks of a streaming answer: unchanged ones keep their parsed output; the last one is shown settled. */
-function streamingBlocks(text: string): string[] {
+/** Reference link definitions (`[id]: https://...`) require whole-document parsing once streaming completes. */
+const REF_LINK_DEF = /^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S/m;
+
+/** Top-level blocks: settled blocks keep their exact string & memoized syntax highlighting across stream end. */
+function renderBlocks(text: string, streaming: boolean): string[] {
   const blocks = splitBlocks(text);
-  const last = blocks.length - 1;
-  if (last >= 0) blocks[last] = settleStreamingTail(blocks[last] ?? "");
+  if (streaming) {
+    const last = blocks.length - 1;
+    if (last >= 0) blocks[last] = settleStreamingTail(blocks[last] ?? "");
+  }
   return blocks;
 }
 
@@ -106,6 +111,14 @@ export const Markdown = memo(function Markdown({
   streaming = false,
   breaks = false,
 }: MarkdownProps) {
+  // Keep block-level rendering across the streaming -> settled transition (unless reference link definitions exist),
+  // so settled blocks never remount or re-run rehypeHighlight when the agent finishes writing.
+  const useBlockMode = streaming || (!doc && !REF_LINK_DEF.test(children));
+  const blocks = useMemo(
+    () => (useBlockMode ? renderBlocks(children, streaming) : null),
+    [useBlockMode, children, streaming],
+  );
+
   return (
     <div
       className={cn(
@@ -116,10 +129,18 @@ export const Markdown = memo(function Markdown({
       )}
       style={doc ? docStyle() : undefined}
     >
-      {streaming ? (
-        streamingBlocks(children).map((block, i) => (
-          <MarkdownBlock key={i} text={block} highlight={highlight} breaks={breaks} />
-        ))
+      {blocks ? (
+        blocks.map((block, i) => {
+          const isStreamingTail = streaming && i === blocks.length - 1;
+          return (
+            <MarkdownBlock
+              key={i}
+              text={block}
+              highlight={highlight && !isStreamingTail}
+              breaks={breaks}
+            />
+          );
+        })
       ) : (
         <MarkdownBlock text={children} highlight={highlight} breaks={breaks} />
       )}
