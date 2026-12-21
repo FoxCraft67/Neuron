@@ -765,13 +765,31 @@ pub(crate) async fn agent_images_inner(
 ) -> AppResult<Vec<crate::attachments::Attachment>> {
     const MAX: usize = 24;
     let id = thread_id.clone();
-    let cwd = state.db.call(move |conn| threads::get(conn, &id)).await?.and_then(|t| t.cwd);
+    let (cwd, assistant_texts) = state
+        .db
+        .call(move |conn| {
+            let cwd = threads::get(conn, &id)?.and_then(|t| t.cwd);
+            let texts = if confined { crate::db::chat::assistant_message_texts(conn, &id)? } else { Vec::new() };
+            Ok((cwd, texts))
+        })
+        .await?;
     let images = tokio::task::spawn_blocking(move || {
         let cwd = cwd.map(std::path::PathBuf::from);
+        let cited = if confined {
+            crate::attachments::cited_image_paths(&assistant_texts, cwd.as_deref())
+        } else {
+            std::collections::HashSet::new()
+        };
         let mut seen = std::collections::HashSet::new();
         paths
             .iter()
-            .filter_map(|p| crate::attachments::local_image_checked(p, cwd.as_deref(), confined))
+            .filter_map(|p| {
+                if confined {
+                    crate::attachments::local_image_for_remote(p, cwd.as_deref(), &cited)
+                } else {
+                    crate::attachments::local_image(p, cwd.as_deref())
+                }
+            })
             .filter(|a| seen.insert(a.path.to_lowercase()))
             .take(MAX)
             .collect::<Vec<_>>()

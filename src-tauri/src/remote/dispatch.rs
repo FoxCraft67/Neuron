@@ -179,13 +179,25 @@ async fn read_attachment(
 ) -> AppResult<crate::attachments::SharedFile> {
     let root = crate::attachments::root(&state.paths.data_dir);
     let id = thread_id.clone();
-    let thread = state
+    let (thread, assistant_texts) = state
         .db
-        .call(move |c| crate::db::threads::get(c, &id))
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("thread {thread_id}")))?;
+        .call(move |c| {
+            let thread = crate::db::threads::get(c, &id)?;
+            let texts = if thread.is_some() { crate::db::chat::assistant_message_texts(c, &id)? } else { Vec::new() };
+            Ok((thread, texts))
+        })
+        .await?;
+    let thread = thread.ok_or_else(|| AppError::NotFound(format!("thread {thread_id}")))?;
     let cwd = thread.cwd.map(std::path::PathBuf::from);
-    tokio::task::spawn_blocking(move || crate::attachments::read_shared(&root, cwd.as_deref(), &path)).await?
+    tokio::task::spawn_blocking(move || {
+        // Fast path: regular attachments and in-cwd images don't need to scan assistant messages.
+        if let Ok(file) = crate::attachments::read_shared(&root, cwd.as_deref(), &path) {
+            return Ok(file);
+        }
+        let cited = crate::attachments::cited_image_paths(&assistant_texts, cwd.as_deref());
+        crate::attachments::read_shared_with_cited(&root, cwd.as_deref(), &cited, &path)
+    })
+    .await?
 }
 
 /// Runs a remote call with the caller's level.

@@ -495,6 +495,17 @@ pub fn message_exists(conn: &Connection, id: &str) -> AppResult<bool> {
     Ok(conn.query_row("SELECT 1 FROM messages WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some())
 }
 
+/// Content of assistant messages in `thread_id` (most recent first, capped) to verify remote agent image access.
+pub fn assistant_message_texts(conn: &Connection, thread_id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT content FROM messages
+         WHERE thread_id = ?1 AND role = 'assistant'
+         ORDER BY seq DESC LIMIT 200",
+    )?;
+    let rows = stmt.query_map([thread_id], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Id and optional inter-chat origin of the most recent user message in a thread.
 pub fn latest_user_message(conn: &Connection, thread_id: &str) -> AppResult<Option<(String, Option<InterChatOrigin>)>> {
     let row: Option<(String, Option<String>)> = conn

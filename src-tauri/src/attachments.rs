@@ -1,6 +1,7 @@
 //! Files attached to a message (« + » button or pasted images). Every attachment is copied into
 //! `<data_dir>/attachments/<id>/<name>`: the agent reads a stable copy, and the chat history keeps its thumbnails.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -65,16 +66,184 @@ fn is_displayable_image(mime: &str) -> bool {
     is_image_mime(mime) || matches!(mime, "image/bmp" | "image/svg+xml" | "image/avif")
 }
 
+/// Strip a `file://` URI prefix while keeping the leading `/` on Unix paths
+/// (`file:///C:/a.png` → `C:/a.png`, `file:///home/u/a.png` → `/home/u/a.png`).
+fn strip_file_uri(raw: &str) -> &str {
+    let Some(rest) = raw.strip_prefix("file://").or_else(|| raw.strip_prefix("FILE://")) else {
+        return raw;
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        &rest[1..]
+    } else {
+        rest
+    }
+}
+
+/// Decode percent-encoded bytes (e.g. `%20` → space) commonly emitted in Markdown file links.
+fn decode_percent(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn clean_candidate_path(candidate: &str) -> Option<String> {
+    let trimmed = candidate.trim().trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>'));
+    let stripped = strip_file_uri(trimmed);
+    if stripped.is_empty() || stripped.contains("://") {
+        return None;
+    }
+    let decoded = decode_percent(stripped);
+    let name = Path::new(&decoded).file_name()?.to_str()?;
+    is_displayable_image(mime_of(name)).then_some(decoded)
+}
+
+/// Extract local displayable image paths cited in an assistant message (Markdown links, backticks, bare paths).
+pub fn extract_image_paths_from_text(text: &str) -> Vec<String> {
+    const MAX_PER_MSG: usize = 64;
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |raw: &str| {
+        if found.len() >= MAX_PER_MSG {
+            return;
+        }
+        if let Some(cleaned) = clean_candidate_path(raw)
+            && seen.insert(cleaned.to_ascii_lowercase())
+        {
+            found.push(cleaned);
+        }
+    };
+
+    // 1. Markdown links/images: `](<path>)` or `](path)` (with optional `"title"` suffix).
+    let mut rest = text;
+    while let Some(pos) = rest.find("](") {
+        let after = &rest[pos + 2..];
+        let line_end = after.find('\n').unwrap_or(after.len());
+        let line = &after[..line_end];
+        if let Some(close) = line.find(')') {
+            let mut inner = line[..close].trim();
+            if let Some(angle) = inner.strip_prefix('<') {
+                if let Some(end) = angle.find('>') {
+                    inner = &angle[..end];
+                }
+            } else if let Some(q) = inner.rfind('"')
+                && q == inner.len().saturating_sub(1)
+                && let Some(open_q) = inner[..q].rfind('"')
+            {
+                inner = inner[..open_q].trim_end();
+            }
+            push(inner);
+            rest = &after[close + 1..];
+        } else {
+            rest = after;
+        }
+    }
+
+    // 2. Single-line inline code spans: `` `C:\path\shot.png` ``.
+    let mut tick_rest = text;
+    while let Some(open) = tick_rest.find('`') {
+        let after = &tick_rest[open + 1..];
+        if let Some(close) = after.find('`') {
+            let span = &after[..close];
+            if !span.contains('\n') {
+                push(span);
+            }
+            tick_rest = &after[close + 1..];
+        } else {
+            break;
+        }
+    }
+
+    // 3. Bare tokens in prose.
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| {
+            matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '<' | '>' | ',' | ';' | ':' | '!' | '?' | '.')
+        });
+        push(trimmed);
+    }
+
+    found
+}
+
+/// Canonical paths of existing displayable image files cited by the AI in `texts` (assistant messages of a thread).
+pub fn cited_image_paths(texts: &[String], cwd: Option<&Path>) -> HashSet<PathBuf> {
+    let mut cited = HashSet::new();
+    for text in texts {
+        for raw in extract_image_paths_from_text(text) {
+            let mut full = PathBuf::from(&raw);
+            if full.is_relative() {
+                let Some(dir) = cwd else { continue };
+                full = dir.join(full);
+            }
+            let Ok(canon) = std::fs::canonicalize(&full) else { continue };
+            let Some(name) = canon.file_name().and_then(|n| n.to_str()) else { continue };
+            if !is_displayable_image(mime_of(name)) {
+                continue;
+            }
+            if std::fs::metadata(&canon).is_ok_and(|m| m.is_file() && m.len() <= MAX_AGENT_IMAGE) {
+                cited.insert(canon);
+            }
+        }
+    }
+    cited
+}
+
+/// Resolve a local image path for a remote client: allowed when it canonicalizes inside `cwd` OR matches an
+/// image explicitly cited by the assistant in that thread (`cited`), blocking arbitrary filesystem probing.
+pub fn local_image_for_remote(path: &str, cwd: Option<&Path>, cited: &HashSet<PathBuf>) -> Option<Attachment> {
+    let raw = path.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
+    let raw = strip_file_uri(raw);
+    if raw.is_empty() || raw.contains("://") {
+        return None;
+    }
+    let decoded = decode_percent(raw);
+    let mut full = PathBuf::from(decoded);
+    if full.is_relative() {
+        full = cwd?.join(full);
+    }
+    let full_canon = std::fs::canonicalize(&full).ok()?;
+    let in_cwd = cwd.and_then(|c| std::fs::canonicalize(c).ok()).is_some_and(|root| full_canon.starts_with(&root));
+    if !in_cwd && !cited.contains(&full_canon) {
+        return None;
+    }
+    let name = full_canon.file_name()?.to_str()?.to_string();
+    let mime = mime_of(&name);
+    if !is_displayable_image(mime) {
+        return None;
+    }
+    let meta = std::fs::metadata(&full_canon).ok().filter(|m| m.is_file() && m.len() <= MAX_AGENT_IMAGE)?;
+    let path = full_canon.display().to_string();
+    Some(Attachment { id: path.clone(), name, path, mime: mime.to_string(), size: meta.len(), is_image: true })
+}
+
 /// An image file an agent mentioned (`path` absolute or relative to `cwd`), described like an attachment so the
 /// chat reuses its thumbnails and viewer. `None` unless it is an existing image file of a sane size.
 /// When `confined` is `true` (remote requests), `path` must canonicalize inside `cwd` to block filesystem probing.
 pub fn local_image_checked(path: &str, cwd: Option<&Path>, confined: bool) -> Option<Attachment> {
     let raw = path.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
-    let raw = raw.strip_prefix("file:///").unwrap_or(raw);
+    let raw = strip_file_uri(raw);
     if raw.is_empty() || raw.contains("://") {
         return None;
     }
-    let mut full = PathBuf::from(raw);
+    let decoded = decode_percent(raw);
+    let mut full = PathBuf::from(decoded);
     if full.is_relative() {
         full = cwd?.join(full);
     }
@@ -252,16 +421,21 @@ pub struct SharedFile {
     pub data: String,
 }
 
-/// A file a paired device asks to display: only one of Neuron's attachment copies, or an image inside the chat's
-/// folder — never any other file of this machine.
-pub fn read_shared(root: &Path, cwd: Option<&Path>, path: &str) -> AppResult<SharedFile> {
+/// A file a paired device asks to display: one of Neuron's attachment copies, an image inside the chat's
+/// folder, or an image explicitly cited in an assistant message of that chat — never any other file of this machine.
+pub fn read_shared_with_cited(
+    root: &Path,
+    cwd: Option<&Path>,
+    cited: &HashSet<PathBuf>,
+    path: &str,
+) -> AppResult<SharedFile> {
     let refused = || AppError::Invalid(crate::tr!("fichier non partagé : {path}", "file not shared: {path}"));
     let full = Path::new(path).canonicalize().map_err(|_| refused())?;
     let name = full.file_name().and_then(|n| n.to_str()).ok_or_else(refused)?.to_string();
     let mime = mime_of(&name);
     let in_attachments = root.canonicalize().is_ok_and(|r| full.starts_with(r));
-    let image_of_the_chat =
-        is_displayable_image(mime) && cwd.and_then(|c| c.canonicalize().ok()).is_some_and(|c| full.starts_with(c));
+    let image_of_the_chat = is_displayable_image(mime)
+        && (cwd.and_then(|c| c.canonicalize().ok()).is_some_and(|c| full.starts_with(c)) || cited.contains(&full));
     if !in_attachments && !image_of_the_chat {
         return Err(refused());
     }
@@ -271,6 +445,12 @@ pub fn read_shared(root: &Path, cwd: Option<&Path>, path: &str) -> AppResult<Sha
     }
     let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&full)?);
     Ok(SharedFile { name, mime: mime.to_string(), data })
+}
+
+/// A file a paired device asks to display: only one of Neuron's attachment copies, or an image inside the chat's
+/// folder — never any other file of this machine.
+pub fn read_shared(root: &Path, cwd: Option<&Path>, path: &str) -> AppResult<SharedFile> {
+    read_shared_with_cited(root, cwd, &HashSet::new(), path)
 }
 
 /// Base64 content of an image small enough to be sent inline.
@@ -377,6 +557,29 @@ mod tests {
         assert!(read_shared(&root, Some(&cwd), &cwd.join("secret.env").display().to_string()).is_err());
         assert!(read_shared(&root, Some(&cwd), &elsewhere.join("photo.png").display().to_string()).is_err());
         assert!(read_shared(&root, None, &cwd.join("chart.png").display().to_string()).is_err());
+
+        // Assistant-cited image outside `cwd` (e.g. `%TEMP%` or Antigravity brain screenshot) is allowed remotely,
+        // while uncited images and cited non-image files remain strictly refused.
+        let cited_shot = elsewhere.join("my screen.png");
+        let uncited_photo = elsewhere.join("photo.png");
+        let cited_secret = elsewhere.join("secret.env");
+        std::fs::write(&cited_shot, b"png").unwrap();
+        std::fs::write(&cited_secret, b"KEY=1").unwrap();
+        let encoded_uri =
+            format!("file:///{}", cited_shot.display().to_string().replace('\\', "/").replace(' ', "%20"));
+        let assistant_texts =
+            vec![format!("Voici la capture : ![screen]({encoded_uri}) et aussi `{}`", cited_secret.display())];
+        let cited = cited_image_paths(&assistant_texts, Some(&cwd));
+        assert!(local_image_for_remote(&cited_shot.display().to_string(), Some(&cwd), &cited).is_some());
+        assert!(local_image_for_remote(&cited_shot.display().to_string(), None, &cited).is_some());
+        assert!(read_shared_with_cited(&root, Some(&cwd), &cited, &cited_shot.display().to_string()).is_ok());
+        assert!(local_image_for_remote(&uncited_photo.display().to_string(), Some(&cwd), &cited).is_none());
+        assert!(read_shared_with_cited(&root, Some(&cwd), &cited, &uncited_photo.display().to_string()).is_err());
+        assert!(read_shared_with_cited(&root, Some(&cwd), &cited, &cited_secret.display().to_string()).is_err());
+
+        assert_eq!(strip_file_uri("file:///C:/Users/kevin/a.png"), "C:/Users/kevin/a.png");
+        assert_eq!(strip_file_uri("file:///home/kevin/a.png"), "/home/kevin/a.png");
+
         let _ = std::fs::remove_dir_all(base);
     }
 
