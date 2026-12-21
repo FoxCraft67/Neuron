@@ -596,15 +596,70 @@ pub(crate) fn agy_catalog_from_disk(home: &Path, installed: &HashSet<String>) ->
     out
 }
 
-/// Components, category, author and context cost from Claude's local catalog cache.
+/// Lower-cased GitHub owner from `https://github.com/<owner>/<repo>...`.
+fn github_owner(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let owner = rest.split('/').next()?;
+    (!owner.is_empty()).then(|| owner.to_lowercase())
+}
+
+/// Normalized source URL for an entry in `~/.claude/plugins/plugin-catalog-cache.json`.
+fn cache_entry_source_url(entry: &Value) -> Option<String> {
+    let src = entry.get("marketplace_entry")?.get("source")?;
+    if let Some(rel) = src.as_str() {
+        let rel = rel.trim();
+        return (!rel.is_empty() && !rel.contains("://"))
+            .then(|| "https://github.com/anthropics/claude-plugins-official".into());
+    }
+    claude_source_url(Some(src))
+}
+
+/// Guards the cross-marketplace fallback (`anthropic-plugin-directory` → `claude-plugins-official`)
+/// against unrelated plugins that merely share a slug (e.g. `data`).
+fn sources_compatible(plugin_url: Option<&str>, cache_url: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (plugin_url, cache_url) else {
+        return false;
+    };
+    if let (Some(oa), Some(ob)) = (github_owner(a), github_owner(b)) {
+        return oa == ob;
+    }
+    let norm = |u: &str| u.trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+    let (na, nb) = (norm(a), norm(b));
+    na == nb || na.starts_with(&format!("{nb}/")) || nb.starts_with(&format!("{na}/"))
+}
+
+/// Components, category, author, install count and context cost from Claude's local catalog cache.
 fn enrich_claude(list: &mut [CatalogPlugin], home: &Path) {
     let path = home.join(".claude").join("plugins").join("plugin-catalog-cache.json");
-    let Some(root) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    enrich_claude_from_json(list, &raw);
+}
+
+pub(crate) fn enrich_claude_from_json(list: &mut [CatalogPlugin], raw: &str) {
+    let Ok(root) = serde_json::from_str::<Value>(raw) else {
         return;
     };
     let Some(plugins) = root.get("catalog").and_then(|c| c.get("plugins")).and_then(Value::as_object) else { return };
+    // Claude Code migrated its default catalog from `claude-plugins-official` to `anthropic-plugin-directory`,
+    // while `plugin-catalog-cache.json` still keys entries under `@claude-plugins-official`.
+    let official_by_slug: HashMap<String, &Value> = plugins
+        .iter()
+        .filter_map(|(k, v)| k.strip_suffix("@claude-plugins-official").map(|slug| (slug.to_lowercase(), v)))
+        .collect();
+
     for p in list.iter_mut() {
-        let Some(entry) = plugins.get(&p.id) else { continue };
+        let entry = plugins.get(&p.id).or_else(|| {
+            if p.marketplace != "anthropic-plugin-directory" {
+                return None;
+            }
+            let slug = p.id.rsplit_once('@').map(|(s, _)| s).unwrap_or(&p.name).to_lowercase();
+            let candidate = official_by_slug.get(&slug).copied()?;
+            sources_compatible(p.source_url.as_deref(), cache_entry_source_url(candidate).as_deref())
+                .then_some(candidate)
+        });
+        let Some(entry) = entry else { continue };
         let arr = |key: &str| {
             entry
                 .get("components")
@@ -679,23 +734,48 @@ fn score(item: &CatalogPlugin, terms: &[String]) -> u32 {
     total
 }
 
+struct RankedHit<'a> {
+    score: u32,
+    /// Position of the plugin in its own agent's recommended order (0 = top).
+    agent_rank: usize,
+    /// Position of the agent in `lists` (round-robin tie-breaker when showing all agents).
+    agent_order: usize,
+    plugin: &'a CatalogPlugin,
+}
+
 pub(crate) fn filter_page(
     lists: &[(AgentKind, Arc<Vec<CatalogPlugin>>)],
     q: &CatalogQuery,
 ) -> (Vec<CatalogPlugin>, u32, Vec<CatalogMarketplace>) {
     let terms: Vec<String> = q.query.split_whitespace().map(str::to_lowercase).collect();
     let mut marketplaces: Vec<CatalogMarketplace> = Vec::new();
-    let mut hits: Vec<(u32, &CatalogPlugin)> = Vec::new();
-    for (agent, list) in lists {
+    let mut hits: Vec<RankedHit<'_>> = Vec::new();
+    for (agent_order, (agent, list)) in lists.iter().enumerate() {
         let mut counts: HashMap<&str, u32> = HashMap::new();
-        for item in list.iter() {
+        let mut eligible: Vec<(usize, &CatalogPlugin)> = Vec::new();
+        let mut with_install_counts: usize = 0;
+        for (idx, item) in list.iter().enumerate() {
             *counts.entry(item.marketplace.as_str()).or_default() += 1;
             if q.marketplace.as_deref().is_some_and(|m| m != item.marketplace) || (q.hide_installed && item.installed) {
                 continue;
             }
+            if item.install_count.is_some() {
+                with_install_counts += 1;
+            }
+            eligible.push((idx, item));
+        }
+        // Only sort internally by `install_count` when it covers at least half of the agent's catalog
+        // (e.g. legacy `claude-plugins-official`); otherwise preserve the CLI's native curated/popular order
+        // so sparse legacy metrics don't override newer top-ranked directory entries.
+        if !eligible.is_empty() && with_install_counts * 2 >= eligible.len() {
+            eligible.sort_by(|(ia, a), (ib, b)| {
+                b.install_count.unwrap_or(0).cmp(&a.install_count.unwrap_or(0)).then_with(|| ia.cmp(ib))
+            });
+        }
+        for (agent_rank, (_, item)) in eligible.into_iter().enumerate() {
             let s = score(item, &terms);
             if s > 0 {
-                hits.push((s, item));
+                hits.push(RankedHit { score: s, agent_rank, agent_order, plugin: item });
             }
         }
         let mut mps: Vec<CatalogMarketplace> = counts
@@ -705,18 +785,29 @@ pub(crate) fn filter_page(
         mps.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
         marketplaces.extend(mps);
     }
-    hits.sort_by(|(sa, a), (sb, b)| {
-        let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
-        let by_pop = || b.install_count.unwrap_or(0).cmp(&a.install_count.unwrap_or(0));
+    hits.sort_by(|a, b| {
+        let by_name = || {
+            a.plugin
+                .name
+                .to_lowercase()
+                .cmp(&b.plugin.name.to_lowercase())
+                .then_with(|| a.agent_order.cmp(&b.agent_order))
+                .then_with(|| a.plugin.id.cmp(&b.plugin.id))
+        };
         match q.sort {
             CatalogSort::Name => by_name(),
-            // With a query, relevance first; popularity breaks ties.
-            CatalogSort::Popular => sb.cmp(sa).then_with(by_pop).then_with(by_name),
+            // Relevance first when searching; otherwise interleave agents by their native catalog rank.
+            CatalogSort::Popular => b
+                .score
+                .cmp(&a.score)
+                .then_with(|| a.agent_rank.cmp(&b.agent_rank))
+                .then_with(|| a.agent_order.cmp(&b.agent_order))
+                .then_with(by_name),
         }
     });
     let total = hits.len() as u32;
     let limit = if q.limit == 0 { 30 } else { q.limit.min(MAX_PAGE) };
-    let items = hits.into_iter().skip(q.offset as usize).take(limit as usize).map(|(_, p)| p.clone()).collect();
+    let items = hits.into_iter().skip(q.offset as usize).take(limit as usize).map(|h| h.plugin.clone()).collect();
     (items, total, marketplaces)
 }
 
@@ -1191,5 +1282,177 @@ mod tests {
         assert!(!mps[1].can_remove);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn stub_plugin(agent: AgentKind, id: &str, name: &str, mp: &str, install_count: Option<u64>) -> CatalogPlugin {
+        CatalogPlugin {
+            agent,
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            marketplace: mp.into(),
+            version: None,
+            install_count,
+            category: None,
+            author: None,
+            source_url: None,
+            components: None,
+            context_tokens: None,
+            requires_command: false,
+            installed: false,
+        }
+    }
+
+    #[test]
+    fn recommended_sort_preserves_native_order_and_interleaves_agents() {
+        let claude = Arc::new(vec![
+            stub_plugin(AgentKind::ClaudeCode, "superpowers@dir", "superpowers", "dir", Some(1_000_000)),
+            stub_plugin(AgentKind::ClaudeCode, "design@dir", "design", "dir", None),
+            stub_plugin(AgentKind::ClaudeCode, "alpha@dir", "alpha", "dir", None),
+            stub_plugin(AgentKind::ClaudeCode, "beta@dir", "beta", "dir", None),
+        ]);
+        let agy = Arc::new(vec![
+            stub_plugin(AgentKind::Antigravity, "gcalendar@official", "Google Calendar", "official", None),
+            stub_plugin(AgentKind::Antigravity, "aiven@partners", "Aiven", "partners", None),
+        ]);
+        let codex = Arc::new(vec![
+            stub_plugin(AgentKind::Codex, "slack@remote", "slack", "remote", None),
+            stub_plugin(AgentKind::Codex, "asana@remote", "asana", "remote", None),
+        ]);
+        let lists = vec![(AgentKind::ClaudeCode, claude), (AgentKind::Antigravity, agy), (AgentKind::Codex, codex)];
+
+        let q = CatalogQuery {
+            agent: None,
+            query: String::new(),
+            marketplace: None,
+            sort: CatalogSort::Popular,
+            offset: 0,
+            limit: 10,
+            hide_installed: false,
+            refresh: false,
+        };
+        let (items, total, _) = filter_page(&lists, &q);
+        assert_eq!(total, 8);
+        // Sparse install_count (1/4 in Claude) preserves native rank and interleaves agents evenly.
+        let ordered: Vec<(AgentKind, &str)> = items.iter().map(|p| (p.agent, p.name.as_str())).collect();
+        assert_eq!(
+            ordered,
+            [
+                (AgentKind::ClaudeCode, "superpowers"),
+                (AgentKind::Antigravity, "Google Calendar"),
+                (AgentKind::Codex, "slack"),
+                (AgentKind::ClaudeCode, "design"),
+                (AgentKind::Antigravity, "Aiven"),
+                (AgentKind::Codex, "asana"),
+                (AgentKind::ClaudeCode, "alpha"),
+                (AgentKind::ClaudeCode, "beta"),
+            ]
+        );
+
+        // Name sort produces pure A-Z, distinct from Popular.
+        let mut by_name = q.clone();
+        by_name.sort = CatalogSort::Name;
+        let (alpha_items, _, _) = filter_page(&lists, &by_name);
+        let alpha_names: Vec<&str> = alpha_items.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            alpha_names,
+            ["Aiven", "alpha", "asana", "beta", "design", "Google Calendar", "slack", "superpowers"]
+        );
+
+        // With a search query, relevance comes first and native catalog rank breaks ties.
+        let mut search_q = q;
+        search_q.query = "a".into();
+        let (hits, _, _) = filter_page(&lists, &search_q);
+        // Prefix matches on 'a': Aiven (rank 1, agy), asana (rank 1, codex), alpha (rank 2, claude).
+        let top3: Vec<&str> = hits.iter().take(3).map(|p| p.name.as_str()).collect();
+        assert_eq!(top3, ["Aiven", "asana", "alpha"]);
+    }
+
+    #[test]
+    fn enriches_claude_directory_entries_and_rejects_unrelated_slug_collisions() {
+        let mut list = vec![
+            CatalogPlugin {
+                source_url: Some("https://github.com/obra/superpowers".into()),
+                ..stub_plugin(
+                    AgentKind::ClaudeCode,
+                    "superpowers@anthropic-plugin-directory",
+                    "superpowers",
+                    "anthropic-plugin-directory",
+                    None,
+                )
+            },
+            CatalogPlugin {
+                source_url: Some(
+                    "https://github.com/anthropics/claude-plugins-official/tree/HEAD/plugins/frontend-design".into(),
+                ),
+                ..stub_plugin(
+                    AgentKind::ClaudeCode,
+                    "frontend-design@anthropic-plugin-directory",
+                    "frontend-design",
+                    "anthropic-plugin-directory",
+                    None,
+                )
+            },
+            CatalogPlugin {
+                source_url: Some("https://github.com/anthropics/knowledge-work-plugins/tree/HEAD/data".into()),
+                ..stub_plugin(
+                    AgentKind::ClaudeCode,
+                    "data@anthropic-plugin-directory",
+                    "data",
+                    "anthropic-plugin-directory",
+                    None,
+                )
+            },
+        ];
+        let cache = r#"{
+          "catalog": {
+            "plugins": {
+              "superpowers@claude-plugins-official": {
+                "unique_installs": 1169209,
+                "tokens": { "claude-sonnet": { "always_on": 850 } },
+                "components": { "skills": [{}, {}], "commands": [], "agents": [], "mcpServers": [], "lspServers": [], "hooks": [] },
+                "marketplace_entry": {
+                  "category": "development",
+                  "author": { "name": "Jesse Vincent" },
+                  "source": { "source": "url", "url": "https://github.com/Obra/superpowers.git" }
+                }
+              },
+              "frontend-design@claude-plugins-official": {
+                "unique_installs": 1319975,
+                "components": { "skills": [{}], "commands": [], "agents": [], "mcpServers": [], "lspServers": [], "hooks": [] },
+                "marketplace_entry": {
+                  "category": "design",
+                  "author": "Anthropic",
+                  "source": "./plugins/frontend-design"
+                }
+              },
+              "data@claude-plugins-official": {
+                "unique_installs": 8789,
+                "marketplace_entry": {
+                  "category": "data",
+                  "author": "Astronomer",
+                  "source": { "source": "url", "url": "https://github.com/astronomer/agents.git" }
+                }
+              }
+            }
+          }
+        }"#;
+
+        enrich_claude_from_json(&mut list, cache);
+
+        assert_eq!(list[0].install_count, Some(1_169_209));
+        assert_eq!(list[0].context_tokens, Some(850));
+        assert_eq!(list[0].category.as_deref(), Some("development"));
+        assert_eq!(list[0].author.as_deref(), Some("Jesse Vincent"));
+        assert_eq!(list[0].components.as_ref().map(|c| c.skills), Some(2));
+
+        assert_eq!(list[1].install_count, Some(1_319_975));
+        assert_eq!(list[1].author.as_deref(), Some("Anthropic"));
+        assert_eq!(list[1].category.as_deref(), Some("design"));
+
+        // Different GitHub owner (`anthropics` vs `astronomer`): must not enrich with wrong plugin's metadata.
+        assert_eq!(list[2].install_count, None);
+        assert_eq!(list[2].author, None);
+        assert_eq!(list[2].components, None);
     }
 }
