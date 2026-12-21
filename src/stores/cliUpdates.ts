@@ -36,6 +36,16 @@ function mergeList(
   return changed ? next : prev;
 }
 
+function installedVersionChanged(
+  prev: Partial<Record<AgentKind, CliUpdateInfo>>,
+  list: CliUpdateInfo[],
+): boolean {
+  return list.some((item) => {
+    const before = prev[item.agent];
+    return before !== undefined && before.installed !== item.installed;
+  });
+}
+
 export const useCliUpdateStore = create<CliUpdatesState>((set, get) => ({
   byAgent: {},
   checking: false,
@@ -45,7 +55,9 @@ export const useCliUpdateStore = create<CliUpdatesState>((set, get) => ({
     if (!isTauri()) return;
     try {
       const list = await ipc.cliUpdates(false);
+      const versionMoved = installedVersionChanged(get().byAgent, list);
       set((s) => ({ byAgent: mergeList(s.byAgent, list) }));
+      if (versionMoved) void useModels.getState().load(true);
     } catch {
       /* ignore transient read errors */
     }
@@ -56,7 +68,9 @@ export const useCliUpdateStore = create<CliUpdatesState>((set, get) => ({
     set({ checking: true });
     try {
       const list = await ipc.cliUpdates(true);
+      const versionMoved = installedVersionChanged(get().byAgent, list);
       set((s) => ({ byAgent: mergeList(s.byAgent, list) }));
+      if (versionMoved) void useModels.getState().load(true);
     } catch (err: unknown) {
       toast({
         tone: "danger",

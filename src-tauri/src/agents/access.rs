@@ -339,7 +339,7 @@ fn store(list: &[AgentAccess]) {
         for a in list {
             match current.iter_mut().find(|c| c.agent == a.agent) {
                 Some(c) => {
-                    changed |= c.installed != a.installed || c.logged_in != a.logged_in;
+                    changed |= c.installed != a.installed || c.logged_in != a.logged_in || c.version != a.version;
                     *c = a.clone();
                 }
                 None => current.push(a.clone()),

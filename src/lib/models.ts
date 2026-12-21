@@ -96,19 +96,20 @@ export function permissionLabel(id: string): string {
 export function formatModelShort(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  // Strip provider prefix (`anthropic/…`, `models/…`) and date/latest suffixes (`-20251001`, `-latest`, `:latest`).
+  // Strip provider prefix (`anthropic/…`, `models/…`), context bracket (`[1m]`), and date/latest suffixes.
   const cleaned = trimmed
     .replace(/^(?:anthropic|openai|google|models)\//i, "")
+    .replace(/\[[^\]]+\]$/, "")
     .replace(/-\d{8}$/, "")
     .replace(/[-:]latest$/i, "");
 
-  // Short aliases (`opus`, `sonnet`, `haiku`).
-  if (/^(?:opus|sonnet|haiku)$/i.test(cleaned)) {
+  // Short aliases (`opus`, `sonnet`, `haiku`, `fable`).
+  if (/^(?:opus|sonnet|haiku|fable)$/i.test(cleaned)) {
     return cleaned[0]!.toUpperCase() + cleaned.slice(1).toLowerCase();
   }
 
-  // `claude-sonnet-4-5`, `claude-opus-4-6`, `claude-haiku-4-5`, `claude-opus-4`
-  const claudeNew = /^claude-(opus|sonnet|haiku)-(\d+)(?:[-.](\d+))?(?:-(.+))?$/i.exec(cleaned);
+  // `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-fable-5-2`, `claude-haiku-4-5`, `claude-opus-4`
+  const claudeNew = /^claude-([a-z]+)-(\d+)(?:[-.](\d+))?(?:-(.+))?$/i.exec(cleaned);
   if (claudeNew) {
     const family = claudeNew[1]![0]!.toUpperCase() + claudeNew[1]!.slice(1).toLowerCase();
     const version = claudeNew[3] ? `${claudeNew[2]}.${claudeNew[3]}` : claudeNew[2]!;
@@ -116,7 +117,7 @@ export function formatModelShort(raw: string): string {
   }
 
   // `claude-3-5-sonnet`, `claude-3-7-sonnet`
-  const claudeOld = /^claude-(\d+)(?:[-.](\d+))?-(opus|sonnet|haiku)$/i.exec(cleaned);
+  const claudeOld = /^claude-(\d+)(?:[-.](\d+))?-([a-z]+)$/i.exec(cleaned);
   if (claudeOld) {
     const family = claudeOld[3]![0]!.toUpperCase() + claudeOld[3]!.slice(1).toLowerCase();
     const version = claudeOld[2] ? `${claudeOld[1]}.${claudeOld[2]}` : claudeOld[1]!;

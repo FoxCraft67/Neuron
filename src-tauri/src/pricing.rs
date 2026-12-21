@@ -73,10 +73,10 @@ const CONTEXT_WINDOWS: &[(&str, i64)] = &[
     ("gemini-pro", 1_048_576),
     ("gemini-flash", 1_048_576),
     // Anthropic (also offered by Antigravity)
-    ("claude-fable-5-2", 1_000_000),
-    ("claude-opus-5-5", 1_000_000),
-    ("claude-sonnet-5-5", 1_000_000),
-    ("claude-haiku-5-5", 1_000_000),
+    ("claude-fable-5-", 1_000_000),
+    ("claude-opus-5-", 1_000_000),
+    ("claude-sonnet-5-", 1_000_000),
+    ("claude-haiku-5-", 1_000_000),
     ("claude-opus-4-6", 1_000_000),
     ("claude-sonnet-4-6", 1_000_000),
     ("claude-opus-4-5", 200_000),
@@ -93,7 +93,11 @@ const LEVELS: &[&str] = &["-minimal", "-low", "-medium", "-high", "-xhigh", "-ma
 
 fn family(model: &str) -> String {
     let model = model.trim().to_ascii_lowercase();
-    LEVELS.iter().find_map(|s| model.strip_suffix(s)).map(str::to_string).unwrap_or(model)
+    let without_bracket = match model.rsplit_once('[') {
+        Some((base, rest)) if rest.ends_with(']') && !base.is_empty() => base,
+        _ => model.as_str(),
+    };
+    LEVELS.iter().find_map(|s| without_bracket.strip_suffix(s)).unwrap_or(without_bracket).to_string()
 }
 
 // ---- LiteLLM ---------------------------------------------------------------------------------------
@@ -401,6 +405,9 @@ mod tests {
         assert_eq!(context_window_of("gemini-pro-orchestrator-neon"), Some(1_048_576));
         assert_eq!(context_window_of("gemini-pro-orchestrator"), Some(1_048_576));
         assert_eq!(context_window_of("claude-opus-5-5-high"), Some(1_000_000));
+        assert_eq!(context_window_of("claude-opus-5-6"), Some(1_000_000));
+        assert_eq!(context_window_of("claude-sonnet-5-6[1m]"), Some(1_000_000));
+        assert_eq!(price_of("claude-fable-5-2[1m]").map(|p| p.output), Some(40.0));
         assert_eq!(context_window_of("claude-sonnet-4-5"), Some(200_000));
         assert_eq!(context_window_of("unknown-model"), None);
         assert_eq!(context_window_of("   "), None);

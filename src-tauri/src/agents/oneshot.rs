@@ -16,8 +16,8 @@ fn pick_agent() -> String {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(180);
-/// Fast, cheap Claude model for utility prompts.
-const CLAUDE_MODEL: &str = "claude-haiku-5-5";
+/// Fast, cheap Claude alias for utility prompts (always resolves to the latest Haiku in Claude Code).
+const CLAUDE_MODEL: &str = "haiku";
 
 /// Send `prompt` to `agent` and return its answer.
 pub async fn run(agent: AgentKind, prompt: &str) -> AppResult<String> {

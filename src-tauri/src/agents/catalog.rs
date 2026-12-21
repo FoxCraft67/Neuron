@@ -96,38 +96,306 @@ pub(crate) async fn run_cli(binary: &str, args: &[&str]) -> Option<String> {
 }
 
 const CLAUDE_EFFORTS: &[&str] = crate::agents::claude::EFFORT_LEVELS;
+const CLAUDE_INIT_REQUEST_ID: &str = "neuron-models";
+const CLAUDE_INIT_REQUEST: &str =
+    r#"{"type":"control_request","request_id":"neuron-models","request":{"subtype":"initialize"}}"#;
+
+fn strip_bracket_suffix(id: &str) -> (&str, Option<&str>) {
+    match id.rsplit_once('[') {
+        Some((base, rest)) if rest.ends_with(']') && !base.is_empty() && rest.len() > 1 => {
+            (base, Some(&rest[..rest.len() - 1]))
+        }
+        _ => (id, None),
+    }
+}
+
+fn capitalize_word(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect(),
+        None => String::new(),
+    }
+}
+
+/// Format a Claude model id (`claude-opus-5-6`, `claude-fable-5-2[1m]`, `claude-3-7-sonnet-20250219`) into
+/// a readable label (`Claude Opus 5.6`, `Claude Fable 5.2`), falling back to `display_name` for custom ids.
+fn format_claude_label(id: &str, display_name: Option<&str>, disambiguate_bracket: bool) -> String {
+    let (base, bracket) = strip_bracket_suffix(id.trim());
+    let without_date = match base.rsplit_once('-') {
+        Some((prefix, tail)) if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) => prefix,
+        _ => base,
+    };
+    let lower = without_date.to_ascii_lowercase();
+    let parsed = lower.strip_prefix("claude-").and_then(|rest| {
+        let parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        // New naming: `claude-<family>-<major>[-<minor>][-<extra>...]`
+        if parts[0].chars().all(|c| c.is_ascii_alphabetic()) && parts[1].chars().all(|c| c.is_ascii_digit()) {
+            let family = capitalize_word(parts[0]);
+            let (version, extra_start) = if parts.get(2).is_some_and(|p| p.chars().all(|c| c.is_ascii_digit())) {
+                (format!("{}.{}", parts[1], parts[2]), 3)
+            } else {
+                (parts[1].to_string(), 2)
+            };
+            let mut label = format!("Claude {family} {version}");
+            for extra in &parts[extra_start..] {
+                label.push(' ');
+                label.push_str(&capitalize_word(extra));
+            }
+            return Some(label);
+        }
+        // Legacy naming: `claude-<major>[-<minor>]-<family>`
+        if parts[0].chars().all(|c| c.is_ascii_digit()) {
+            let (version, fam_idx) = if parts.get(1).is_some_and(|p| p.chars().all(|c| c.is_ascii_digit())) {
+                (format!("{}.{}", parts[0], parts[1]), 2)
+            } else {
+                (parts[0].to_string(), 1)
+            };
+            if let Some(fam) = parts.get(fam_idx)
+                && fam.chars().all(|c| c.is_ascii_alphabetic())
+                && parts.len() == fam_idx + 1
+            {
+                return Some(format!("Claude {} {version}", capitalize_word(fam)));
+            }
+        }
+        None
+    });
+
+    let mut label = parsed.unwrap_or_else(|| {
+        display_name.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| id.to_string())
+    });
+    if disambiguate_bracket
+        && let Some(b) = bracket
+        && !label.to_ascii_lowercase().contains(&b.to_ascii_lowercase())
+    {
+        label.push_str(&format!(" ({})", b.to_ascii_uppercase()));
+    }
+    label
+}
+
+/// Remove a redundant leading `<ShortName> · ` prefix from Claude Code's description when it duplicates `label`.
+fn clean_claude_hint(description: Option<&str>, label: &str) -> Option<String> {
+    let desc = description?.trim();
+    if desc.is_empty() {
+        return None;
+    }
+    let label_lower = label.to_ascii_lowercase();
+    if let Some((head, rest)) = desc.split_once(" · ") {
+        let head_lower = head.trim().to_ascii_lowercase();
+        if !head_lower.is_empty() && (label_lower == head_lower || label_lower.ends_with(&format!(" {head_lower}"))) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    Some(desc.to_string())
+}
+
+/// Parse Claude Code's `stream-json` `initialize` `control_response` into `(models, default_model)`.
+pub fn parse_claude_models(raw: &str) -> (Vec<ModelInfo>, Option<String>) {
+    let entries = raw.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        if !trimmed.contains("\"control_response\"") {
+            return None;
+        }
+        let v = serde_json::from_str::<Value>(trimmed).ok()?;
+        if v.get("type").and_then(Value::as_str) != Some("control_response")
+            || v.pointer("/response/subtype").and_then(Value::as_str) != Some("success")
+        {
+            return None;
+        }
+        v.pointer("/response/response/models").and_then(Value::as_array).cloned()
+    });
+    let Some(entries) = entries else {
+        return (Vec::new(), None);
+    };
+
+    struct RawClaudeModel {
+        id: String,
+        base: String,
+        display_name: Option<String>,
+        description: Option<String>,
+        efforts: Vec<String>,
+    }
+
+    let mut default_resolved: Option<String> = None;
+    let mut parsed: Vec<RawClaudeModel> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut base_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for entry in &entries {
+        let Some(value) = entry.get("value").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let resolved = entry.get("resolvedModel").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        if value.eq_ignore_ascii_case("default") {
+            if let Some(r) = resolved {
+                default_resolved = Some(r.to_string());
+            }
+            continue;
+        }
+        let (_, val_bracket) = strip_bracket_suffix(value);
+        let id = match (resolved, val_bracket) {
+            (Some(r), Some(b)) => {
+                let suffix = format!("[{b}]");
+                if r.ends_with(&suffix) { r.to_string() } else { format!("{r}{suffix}") }
+            }
+            (Some(r), None) => r.to_string(),
+            (None, _) => value.to_string(),
+        };
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let base = strip_bracket_suffix(&id).0.to_ascii_lowercase();
+        *base_counts.entry(base.clone()).or_default() += 1;
+
+        let efforts = if entry.get("supportsEffort").and_then(Value::as_bool) == Some(false) {
+            Vec::new()
+        } else {
+            let listed: Vec<String> = entry
+                .get("supportedEffortLevels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if listed.is_empty() { strings(CLAUDE_EFFORTS) } else { listed }
+        };
+
+        parsed.push(RawClaudeModel {
+            id,
+            base,
+            display_name: entry.get("displayName").and_then(Value::as_str).map(str::to_string),
+            description: entry.get("description").and_then(Value::as_str).map(str::to_string),
+            efforts,
+        });
+    }
+
+    let models: Vec<ModelInfo> = parsed
+        .into_iter()
+        .map(|m| {
+            let disambiguate = base_counts.get(&m.base).copied().unwrap_or(0) > 1;
+            let label = format_claude_label(&m.id, m.display_name.as_deref(), disambiguate);
+            let hint = clean_claude_hint(m.description.as_deref(), &label);
+            ModelInfo {
+                id: m.id,
+                label,
+                hint,
+                vendor: "anthropic".into(),
+                efforts: m.efforts,
+                default_effort: None,
+                effort_models: None,
+            }
+        })
+        .collect();
+
+    let default_model = default_resolved.map(|target| {
+        models
+            .iter()
+            .find(|m| m.id == target || strip_bracket_suffix(&m.id).0 == target)
+            .map(|m| m.id.clone())
+            .unwrap_or(target)
+    });
+
+    (models, default_model)
+}
+
+/// Ask Claude Code for its live model catalog via `stream-json` `initialize` (0 tokens, no session, no MCP).
+async fn run_claude_initialize(binary: &str) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        r#"--mcp-config={"mcpServers":{}}"#,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let mut child = command(binary, &args, &std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+
+    let response = tokio::time::timeout(CLI_TIMEOUT, async {
+        stdin.write_all(CLAUDE_INIT_REQUEST.as_bytes()).await.ok()?;
+        stdin.write_all(b"\n").await.ok()?;
+        stdin.flush().await.ok()?;
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if !trimmed.contains("\"control_response\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(trimmed) else { continue };
+            if v.get("type").and_then(Value::as_str) == Some("control_response")
+                && v.pointer("/response/request_id").and_then(Value::as_str) == Some(CLAUDE_INIT_REQUEST_ID)
+            {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+
+    drop(stdin);
+    if tokio::time::timeout(Duration::from_millis(500), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+    response
+}
+
+fn claude_fallback_models() -> Vec<ModelInfo> {
+    let entry = |id: &str, label: &str, hint: Option<&str>| ModelInfo {
+        id: id.into(),
+        label: label.into(),
+        hint: hint.map(str::to_string),
+        vendor: "anthropic".into(),
+        efforts: strings(CLAUDE_EFFORTS),
+        default_effort: None,
+        effort_models: None,
+    };
+    vec![
+        entry("opus", "Claude Opus", Some(crate::i18n::pick("Le plus capable", "Most capable"))),
+        entry("sonnet", "Claude Sonnet", Some(crate::i18n::pick("Équilibré", "Balanced"))),
+        entry("haiku", "Claude Haiku", Some(crate::i18n::pick("Rapide et économique", "Fast and cheap"))),
+        entry("fable", "Claude Fable", None),
+    ]
+}
 
 async fn claude() -> ProviderCatalog {
-    let available = run_cli("claude", &["--version"]).await.is_some();
+    let bin = crate::agents::claude::quota::binary();
+    let (live_models, default_model) =
+        run_claude_initialize(&bin).await.map(|raw| parse_claude_models(&raw)).unwrap_or_default();
+    let (available, models) = if !live_models.is_empty() {
+        (true, live_models)
+    } else {
+        let installed = run_cli(&bin, &["--version"]).await.is_some();
+        (installed, claude_fallback_models())
+    };
     ProviderCatalog {
         agent: AgentKind::ClaudeCode,
         label: "Claude Code".into(),
         available,
-        models: vec![
-            model(
-                "claude-opus-5-5",
-                "Claude Opus 5.5",
-                Some(crate::i18n::pick("Le plus capable", "Most capable")),
-                CLAUDE_EFFORTS,
-                None,
-            ),
-            model(
-                "claude-sonnet-5-5",
-                "Claude Sonnet 5.5",
-                Some(crate::i18n::pick("Équilibré", "Balanced")),
-                CLAUDE_EFFORTS,
-                None,
-            ),
-            model(
-                "claude-haiku-5-5",
-                "Claude Haiku 5.5",
-                Some(crate::i18n::pick("Rapide et économique", "Fast and cheap")),
-                CLAUDE_EFFORTS,
-                None,
-            ),
-            model("claude-fable-5-2", "Claude Fable 5.2", None, CLAUDE_EFFORTS, None),
-        ],
-        default_model: None,
+        models,
+        default_model,
         note: None,
     }
 }
@@ -164,11 +432,12 @@ pub fn parse_codex_models(raw: &str) -> Vec<ModelInfo> {
 }
 
 async fn codex() -> ProviderCatalog {
-    let models = match run_cli("codex", &["debug", "models"]).await {
+    let bin = crate::agents::access::binary_for(AgentKind::Codex).unwrap_or_else(|| "codex".into());
+    let models = match run_cli(&bin, &["debug", "models"]).await {
         Some(raw) => parse_codex_models(&raw),
         None => Vec::new(),
     };
-    let available = !models.is_empty() || run_cli("codex", &["--version"]).await.is_some();
+    let available = !models.is_empty() || run_cli(&bin, &["--version"]).await.is_some();
     ProviderCatalog {
         agent: AgentKind::Codex,
         label: "Codex".into(),
@@ -314,6 +583,8 @@ pub async fn catalog(refresh: bool) -> Vec<ProviderCatalog> {
                 }
             }
         }
+    } else {
+        crate::env_path::refresh_path();
     }
     let (c, x, a) = tokio::join!(claude(), codex(), antigravity());
     let list = vec![c, x, a];
@@ -371,5 +642,49 @@ mod tests {
         );
         assert_eq!(parse_agy_default_model(r#"{"status":"ERROR","error":"not signed in"}"#), None);
         assert_eq!(parse_agy_default_model("not json"), None);
+    }
+
+    #[test]
+    fn parses_claude_initialize_models() {
+        let raw = concat!(
+            r#"{"type":"system","subtype":"ui_invalidate"}"#,
+            "\n",
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"neuron-models","response":{"models":["#,
+            r#"{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","description":"Use the default model (currently Opus 5.6)","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},"#,
+            r#"{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","description":"Opus 5.6 · For complex work · $4/$20 per Mtok","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},"#,
+            r#"{"value":"claude-fable-5-2[1m]","resolvedModel":"claude-fable-5-2","displayName":"Fable","description":"Fable 5.2 · Most capable for hardest tasks","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},"#,
+            r#"{"value":"sonnet","resolvedModel":"claude-sonnet-5-6","displayName":"Sonnet","description":"Sonnet 5.6 · Most efficient · $2/$10 per Mtok","supportsEffort":true,"supportedEffortLevels":["low","medium","high"]},"#,
+            r#"{"value":"sonnet[1m]","resolvedModel":"claude-sonnet-5-6","displayName":"Sonnet (1M context)","description":"Sonnet 5.6 · Long context","supportsEffort":true,"supportedEffortLevels":["low","medium","high"]},"#,
+            r#"{"value":"haiku","resolvedModel":"claude-haiku-5-5-20261001","displayName":"Haiku","description":"Haiku 5.5 · Fastest","supportsEffort":false}"#,
+            r#"]}}}"#
+        );
+        let (models, default_model) = parse_claude_models(raw);
+        assert_eq!(default_model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(models.len(), 5, "default alias excluded, concrete variants kept");
+
+        assert_eq!(models[0].id, "claude-opus-5-6");
+        assert_eq!(models[0].label, "Claude Opus 5.6");
+        assert_eq!(models[0].hint.as_deref(), Some("For complex work · $4/$20 per Mtok"));
+        assert_eq!(models[0].vendor, "anthropic");
+        assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+
+        assert_eq!(models[1].id, "claude-fable-5-2[1m]");
+        assert_eq!(models[1].label, "Claude Fable 5.2");
+        assert_eq!(models[1].hint.as_deref(), Some("Most capable for hardest tasks"));
+
+        assert_eq!(models[2].id, "claude-sonnet-5-6");
+        assert_eq!(models[2].label, "Claude Sonnet 5.6");
+        assert_eq!(models[2].efforts, ["low", "medium", "high"]);
+
+        assert_eq!(models[3].id, "claude-sonnet-5-6[1m]");
+        assert_eq!(models[3].label, "Claude Sonnet 5.6 (1M)");
+
+        assert_eq!(models[4].id, "claude-haiku-5-5-20261001");
+        assert_eq!(models[4].label, "Claude Haiku 5.5");
+        assert!(models[4].efforts.is_empty(), "supportsEffort=false clears efforts");
+
+        // Error or garbage yields empty list (caller falls back to static aliases).
+        assert_eq!(parse_claude_models(r#"{"type":"control_response","response":{"subtype":"error"}}"#).0.len(), 0);
+        assert_eq!(parse_claude_models("not json").0.len(), 0);
     }
 }

@@ -16,8 +16,10 @@ use crate::error::AppResult;
 
 use parser::ClaudeParser;
 
-/// Reasoning effort levels accepted by `claude --effort`.
+/// Default reasoning effort levels accepted by `claude --effort` when the CLI catalog does not list them.
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Safe known reasoning effort names that `--effort` may forward (keeps arbitrary flag injection blocked).
+const ALLOWED_EFFORT_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 /// Per-process env for Claude Code: raise MCP tool timeout to 660 s so `neuron_chats_send` wait (max 600 s) fits.
 pub const EXTRA_ENV: &[(&str, &str)] = &[("MCP_TOOL_TIMEOUT", "660000")];
 /// Task-planning tools enabled on top of Claude Code's built-in defaults (headless `-p` hides them unless passed
@@ -95,7 +97,7 @@ pub fn build_args(spec: &SessionSpec) -> Vec<String> {
     if let Some(model) = spec.model.as_deref().filter(|m| !m.trim().is_empty()) {
         args.extend(["--model".into(), model.trim().into()]);
     }
-    if let Some(effort) = spec.effort.as_deref().filter(|e| EFFORT_LEVELS.contains(e)) {
+    if let Some(effort) = spec.effort.as_deref().filter(|e| ALLOWED_EFFORT_LEVELS.contains(e)) {
         args.extend(["--effort".into(), effort.into()]);
     }
     if let Some(session) = spec.resume.as_deref().filter(|s| !s.is_empty()) {
