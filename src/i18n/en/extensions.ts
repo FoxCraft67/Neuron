@@ -234,7 +234,7 @@ const extensions: Translation<typeof fr> = {
   storeAllSources: "All sources",
   storeSourceLabel: "Source",
   storeSortLabel: "Sort plugins",
-  storeSortPopular: "Popular",
+  storeSortPopular: "Recommended",
   storeSortName: "A-Z",
   storeHideInstalled: "Hide installed",
   storeRefresh: "Reload catalogs",

@@ -234,7 +234,7 @@ const extensions = {
   storeAllSources: "Toutes les sources",
   storeSourceLabel: "Source",
   storeSortLabel: "Trier les plugins",
-  storeSortPopular: "Populaires",
+  storeSortPopular: "Recommandés",
   storeSortName: "A-Z",
   storeHideInstalled: "Masquer les installés",
   storeRefresh: "Recharger les catalogues",
