@@ -4,6 +4,19 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
+## [0.2.34] - 2026-12-22
+
+### Added
+- **Composer image preview**: clicking any attached image thumbnail in the composer opens it full-size in the shared `ImageLightbox` viewer (with keyboard/arrow navigation across attached images).
+
+### Performance
+- **Long chat timeline optimization**: progressive 80-item turn-aligned windowing (auto-expanding upward on scroll without viewport jumps), collapsing historical `FileEditBlock` diffs before the latest turn (keeping the latest turn + 3 most recent edits open), CSS `content-visibility: auto` on settled timeline rows, and removing history mount animations and `filter: blur()` reveal layers.
+- **60 FPS streaming & composer typing**: reduced `AgentCursor` `ResizeObserver` tracking from `O(N)` children to `O(1)` last child, kept block-level syntax-highlighted `Markdown` stable across stream completion (eliminating end-of-message freezes), coalesced `MessageDelta` chunks on both Rust IPC (20 ms / 4 KiB window) and frontend (`reduceTimelineBatch`), bounded `useActivity` streaming accumulation to a 2 KiB rolling tail, debounced `localStorage` draft writes (400 ms), scoped `--composer-h` to Windows Acrylic glass only, and avoided single-line textarea `height="auto"` reflows.
+- **Memory & SQLite**: added 12-thread LRU cache eviction for inactive timelines and agent graphs in `useChat` / `useAgentGraph`, and configured SQLite `cache_size = -16000` (16 MiB), `mmap_size = 64 MiB`, and `wal_autocheckpoint = 1000`.
+
+### Fixed
+- **AI screenshots on mobile & paired devices**: allow remote clients to view displayable image files outside `cwd` (e.g. `%TEMP%`, Antigravity brain artifacts, Desktop, or chats without a project folder) when explicitly cited in the thread's persisted `assistant` messages, while keeping uncited paths and non-image files strictly refused; fixed Unix `file:///` path stripping and unencoded spaces in Markdown links; added automatic retry in `AgentImages` when a paired host reconnects; added `https://asset.localhost` to the mobile CSP.
+
 ## [0.2.33] - 2026-12-21
 
 ### Fixed

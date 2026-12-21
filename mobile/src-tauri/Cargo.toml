@@ -1,6 +1,6 @@
 [package]
 name = "neuron-mobile"
-version = "0.2.33"
+version = "0.2.34"
 description = "Neuron for phones: control the chats of your paired computers"
 license = "MIT"
 repository = "https://github.com/Kwinzz/Neuron"
