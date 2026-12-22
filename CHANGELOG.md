@@ -4,6 +4,23 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
+## [0.2.35] - 2026-12-22
+
+### Added
+- `/btw <question>` in Claude Code chats: ask a side question while the agent works, without interrupting it.
+- Chats of a paired computer show that computer's subscription quotas (phone and desktop).
+- The Threads live panel can be resized by dragging its edge.
+
+### Changed
+- Much lighter status animations while an agent works; paused when the window is hidden.
+- Tidier chat spacing; the agent's logo follows the conversation more closely.
+
+### Fixed
+- `/usage` answers at once while Claude is working instead of waiting for the end of the turn.
+- The chat no longer bounces when coming back from the Agents tab, and keeps its reading position.
+- CLI probes no longer show up as sub-agents in the graph.
+- Linux: large diffs no longer block the interface; `neuron service` works from shells without session variables.
+
 ## [0.2.34] - 2026-12-22
 
 ### Added
