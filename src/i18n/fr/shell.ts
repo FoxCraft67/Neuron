@@ -79,6 +79,10 @@ const shell = {
   dockProjectFilter: "Projet :",
   dockProjectSelected: "sélectionné",
   dockClearFilter: "Retirer le filtre projet",
+  // DockResizer
+  resizeDock: "Redimensionner le panneau Threads live",
+  resizeDockHint: "Glisser pour redimensionner · double-clic pour la taille par défaut",
+
   // SidebarResizer
   resizeSidebar: "Redimensionner la barre latérale",
   resizeSidebarHint: "Glisser pour redimensionner · clic pour replier",

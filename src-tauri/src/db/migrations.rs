@@ -24,6 +24,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0016_subagent_graph", include_str!("../../migrations/0016_subagent_graph.sql")),
     ("0017_security_perf_subagent_model", include_str!("../../migrations/0017_security_perf_subagent_model.sql")),
     ("0018_thread_plan_auto_approve", include_str!("../../migrations/0018_thread_plan_auto_approve.sql")),
+    ("0019_drop_probe_subagents", include_str!("../../migrations/0019_drop_probe_subagents.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -224,7 +225,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 18);
+        assert_eq!(LATEST_VERSION, 19);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {

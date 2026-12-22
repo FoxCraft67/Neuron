@@ -225,6 +225,19 @@ fn tool_result_text(content: &Value) -> String {
     }
 }
 
+/// Response to a control request of ours, as the answer of a side question. The other requests (mode, interrupt) also
+/// end up here when they fail: the registry ignores the ids it is not waiting for.
+fn side_answer(v: &Value) -> Option<AdapterEvent> {
+    let response = v.get("response")?;
+    let request_id = s(response, "request_id")?;
+    let answer = if response.get("subtype").and_then(Value::as_str) == Some("error") {
+        Err(s(response, "error").unwrap_or_default())
+    } else {
+        Ok(response.pointer("/response/response")?.as_str()?.to_string())
+    };
+    Some(AdapterEvent::SideAnswer { request_id, answer })
+}
+
 impl ClaudeParser {
     pub fn new() -> Self {
         Self::default()
@@ -245,9 +258,10 @@ impl ClaudeParser {
             Some("assistant") => self.on_assistant(&value),
             Some("user") => self.on_user(&value),
             Some("control_request") => self.on_control_request(&value),
+            Some("control_response") => side_answer(&value).into_iter().collect(),
             Some("result") => self.on_result(&value),
             Some("rate_limit_event") => self.on_rate_limit(&value),
-            _ => Vec::new(), // control_response, keep_alive, hook events…
+            _ => Vec::new(), // keep_alive, hook events…
         }
     }
 
@@ -1221,6 +1235,18 @@ mod tests {
         assert!(matches!(ev.as_slice(), [AdapterEvent::ModeChanged(m)] if m == "acceptEdits"));
         let ev = p.feed(r#"{"type":"system","subtype":"status","status":null,"permissionMode":"default"}"#);
         assert!(matches!(ev.as_slice(), [AdapterEvent::ModeChanged(m)] if m == "manual"));
+    }
+
+    #[test]
+    fn side_question_answers() {
+        let mut p = ClaudeParser::new();
+        let ok = r#"{"type":"control_response","response":{"subtype":"success","request_id":"q1","response":{"response":"CORBEAU","synthetic":false}}}"#;
+        assert!(matches!(p.feed(ok).as_slice(),
+            [AdapterEvent::SideAnswer { request_id, answer: Ok(t) }] if request_id == "q1" && t == "CORBEAU"));
+        let err = r#"{"type":"control_response","response":{"subtype":"error","request_id":"q2","error":"nope"}}"#;
+        assert!(matches!(p.feed(err).as_slice(), [AdapterEvent::SideAnswer { answer: Err(e), .. }] if e == "nope"));
+        let mode = r#"{"type":"control_response","response":{"subtype":"success","request_id":"m","response":{"mode":"plan"}}}"#;
+        assert!(p.feed(mode).is_empty());
     }
 
     #[test]

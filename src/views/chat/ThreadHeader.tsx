@@ -364,7 +364,7 @@ export const ThreadHeader = memo(function ThreadHeader({
                   )}
                 </Button>
               )}
-              <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} compact />
+              <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} device={device} compact />
               <ExtensionsIndicator
                 threadId={threadId}
                 agent={live.agent}
@@ -488,7 +488,7 @@ export const ThreadHeader = memo(function ThreadHeader({
               <span className="truncate">{t("chat.backgroundTaskCount", { n: live.backgroundTasks })}</span>
             </Badge>
           )}
-          <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} />
+          <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} device={device} />
           <ExtensionsIndicator
             threadId={threadId}
             agent={live.agent}

@@ -691,6 +691,7 @@ async fn run_loop(
                             break 'main;
                         }
                     }
+                    SessionCommand::SideQuestion { .. } => {}
                     SessionCommand::Shutdown => {
                         shutdown_requested = true;
                         if let Phase::Ready { session_id, .. } = &phase {

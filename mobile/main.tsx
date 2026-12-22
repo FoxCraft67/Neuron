@@ -5,6 +5,7 @@ import "./mobile.css";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { getLang, useLocale } from "@/i18n";
 import { ipc, isTauri } from "@/lib/ipc";
+import { syncStatusAnimations } from "@/lib/animationClock";
 import { applyCachedLook } from "@/stores/theme";
 import { MobileApp } from "./MobileApp";
 
@@ -28,6 +29,8 @@ function LocalizedMobileApp() {
   const lang = useLocale((s) => s.lang);
   return <MobileApp key={lang} />;
 }
+
+syncStatusAnimations();
 
 createRoot(root).render(
   <StrictMode>

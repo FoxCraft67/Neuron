@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { type UIEvent, memo, useMemo, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { parseUnifiedDiff } from "./diffRows";
@@ -6,6 +6,11 @@ import { t } from "@/i18n";
 
 /** Rows shown before « Afficher tout ». */
 const VISIBLE_ROWS = 300;
+/** Rows created at first (the box shows about 21) and each time the scroll gets near the end: creating hundreds of
+ *  table rows at once froze the chat for ~0.1 s per edited file under WebKitGTK. */
+const ROW_CHUNK = 60;
+/** Distance to the end of the created rows (px) that adds the next ones. */
+const GROW_MARGIN_PX = 600;
 
 const ROW_TONE = {
   add: "bg-ok/10 text-foreground",
@@ -19,11 +24,20 @@ const MARK_TONE = { add: "text-ok", del: "text-destructive", ctx: "text-muted-fo
 export const UnifiedDiff = memo(function UnifiedDiff({ diff, truncated }: { diff: string; truncated?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const rows = useMemo(() => parseUnifiedDiff(diff), [diff]);
-  const visible = expanded ? rows : rows.slice(0, VISIBLE_ROWS);
+  const [created, setCreated] = useState(ROW_CHUNK);
+  const limit = expanded ? rows.length : Math.min(rows.length, VISIBLE_ROWS);
+  const visible = rows.slice(0, Math.min(created, limit));
+
+  const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (created < limit && el.scrollHeight - el.scrollTop - el.clientHeight < GROW_MARGIN_PX) {
+      setCreated(created + ROW_CHUNK * 2);
+    }
+  };
 
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="max-h-[420px] overflow-auto font-mono text-xs leading-5 select-text">
+      <div onScroll={onScroll} className="max-h-[420px] overflow-auto font-mono text-xs leading-5 select-text">
         <table className="w-full border-collapse">
           <tbody>
             {visible.map((row, i) =>

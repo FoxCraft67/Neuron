@@ -3,6 +3,7 @@ import type { AgentKind } from "@/bindings/AgentKind";
 import type { LiveWindow } from "@/bindings/LiveWindow";
 import { t } from "@/i18n";
 import { useDashboard } from "@/stores/dashboard";
+import { useDeviceQuotas } from "@/stores/deviceQuotas";
 import { findModel, useModels } from "@/stores/models";
 
 export function quotaLabel(window: string): string {
@@ -39,14 +40,18 @@ function groupFor(windows: LiveWindow[], modelLabel: string | null): string | nu
 
 /**
  * Subscription windows that apply to a chat (Claude: 5 h + weekly; Codex: per plan; Antigravity: the quota group of
- * the chat's model) and when they were reported. Empty when the provider reports none.
+ * the chat's model) and when they were reported. Empty when the provider reports none. A chat of a paired computer
+ * (`device`) uses that computer's subscriptions.
  */
 export function useChatQuotas(
   agent: AgentKind,
   model: string | null,
+  device: string | null,
 ): { windows: LiveWindow[]; reportedAt: number } {
   // `find` returns the store's own object: stable, no re-render loop.
-  const quotas = useDashboard((s) => s.snapshot?.liveQuotas.find((q) => q.agent === agent));
+  const local = useDashboard((s) => (device ? undefined : s.snapshot?.liveQuotas.find((q) => q.agent === agent)));
+  const remote = useDeviceQuotas((s) => (device ? s.byDevice[device]?.find((q) => q.agent === agent) : undefined));
+  const quotas = device ? remote : local;
   const modelLabel = useModels((s) => findModel(s.providers, agent, model)?.label ?? null);
   return useMemo(() => {
     if (!quotas) return { windows: [], reportedAt: 0 };

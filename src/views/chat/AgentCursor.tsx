@@ -16,20 +16,20 @@ interface AgentCursorProps {
   visible: boolean;
 }
 
-/** Latest non-skipped child element of the conversation (text line, shell/code block, "Working" row…). */
+/** Latest visible, non-skipped child element of the conversation (text line, shell/code block, "Working" row…). */
 function lastTargetChild(container: HTMLElement, self: HTMLElement): HTMLElement | null {
   let last = container.lastElementChild as HTMLElement | null;
-  while (last && (last === self || last.hasAttribute("data-cursor-skip"))) {
+  while (last && (last === self || last.offsetHeight === 0 || last.hasAttribute("data-cursor-skip"))) {
     last = last.previousElementSibling as HTMLElement | null;
   }
   return last;
 }
 
-/** Bottom line of the latest element of the conversation. */
-function targetY(container: HTMLElement, self: HTMLElement): number {
-  const last = lastTargetChild(container, self);
+/** Bottom line of that element. Its bottom padding only makes room for the hover actions: not a line. */
+function targetY(last: HTMLElement | null): number {
   if (!last) return 0;
-  return Math.max(last.offsetTop, last.offsetTop + last.offsetHeight - LINE);
+  const padding = Number.parseFloat(getComputedStyle(last).paddingBottom) || 0;
+  return Math.max(last.offsetTop, last.offsetTop + last.offsetHeight - padding - LINE);
 }
 
 /**
@@ -52,7 +52,7 @@ export const AgentCursor = memo(function AgentCursor({ containerRef, agent, visi
     if (!el || !container || !visible) return;
 
     const state = pos.current;
-    let target = targetY(container, el);
+    let target = targetY(lastTargetChild(container, el));
     if (!state.placed) {
       // First appearance: start on the target, don't fly in from the top.
       state.y = target;
@@ -76,13 +76,8 @@ export const AgentCursor = memo(function AgentCursor({ containerRef, agent, visi
         frame = requestAnimationFrame(tick);
       }
     };
-    const retarget = () => {
-      target = targetY(container, el);
-      if (target !== state.y && frame === 0) frame = requestAnimationFrame(tick);
-    };
-
     // Observe only the container and its single last target child (O(1) regardless of chat length).
-    const resize = new ResizeObserver(retarget);
+    const resize = new ResizeObserver(() => retarget());
     let observedLast: HTMLElement | null = null;
     const syncObservedLast = () => {
       const next = lastTargetChild(container, el);
@@ -91,12 +86,14 @@ export const AgentCursor = memo(function AgentCursor({ containerRef, agent, visi
       if (next) resize.observe(next);
       observedLast = next;
     };
-    resize.observe(container);
-    syncObservedLast();
-    const mutations = new MutationObserver(() => {
+    const retarget = () => {
+      // Also on resizes: an element that was empty (skipped) may have become the last visible one.
       syncObservedLast();
-      retarget();
-    });
+      target = targetY(observedLast);
+      if (target !== state.y && frame === 0) frame = requestAnimationFrame(tick);
+    };
+    resize.observe(container);
+    const mutations = new MutationObserver(retarget);
     mutations.observe(container, { childList: true });
     retarget();
 

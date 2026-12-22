@@ -206,6 +206,22 @@ pub fn insert_message(
     Ok(())
 }
 
+/// The chat's last `limit` answered side questions (`/btw`), oldest first.
+pub fn side_exchanges(conn: &Connection, thread_id: &str, limit: u32) -> AppResult<Vec<crate::agents::SideExchange>> {
+    let mut stmt = conn.prepare(
+        "SELECT json_extract(meta_json, '$.question'), content FROM messages
+         WHERE thread_id = ?1 AND role = 'command' AND json_extract(meta_json, '$.question') IS NOT NULL
+         ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let mut list = stmt
+        .query_map(params![thread_id, limit], |r| {
+            Ok(crate::agents::SideExchange { question: r.get(0)?, response: r.get(1)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    list.reverse();
+    Ok(list)
+}
+
 pub fn insert_tool_call(
     conn: &Connection,
     id: &str,

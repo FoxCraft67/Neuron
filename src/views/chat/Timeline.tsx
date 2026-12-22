@@ -165,6 +165,17 @@ const ENTER: Record<ChatItem["kind"], string> = {
   task_plan: "",
 };
 
+/**
+ * Room for the copy / edit row inside the wrapper's box, taken back by the negative margin: settled items clip what
+ * overflows them (`content-visibility`). An answer's row fits in the gap below it.
+ */
+const ACTIONS_ROOM: Partial<Record<ChatItem["kind"], string>> = { text: "pb-4 -mb-4", user: "pb-2 -mb-2" };
+
+/** One-line rows (tools, answered permissions): consecutive ones sit closer together, as a group. */
+function isRow(item: ChatItem | null): boolean {
+  return item !== null && (item.kind === "tool" || (item.kind === "permission" && item.state !== "pending"));
+}
+
 function isSettledItem(item: ChatItem, fresh: boolean): boolean {
   if (fresh) return false;
   if ((item.kind === "text" || item.kind === "thinking") && item.streaming) return false;
@@ -178,16 +189,29 @@ export const Timeline = memo(function Timeline({
   threadId,
   agent,
   active,
+  hidden = false,
 }: {
   items: ChatItem[];
   threadId: string;
   agent: AgentKind;
   active: boolean;
+  /** Another view covers the conversation (Agents tab). */
+  hidden?: boolean;
 }) {
   // Items present at first render (history) don't animate; only what arrives afterwards does.
   const initial = useRef<Set<string> | null>(null);
   if (initial.current === null) initial.current = new Set(items.map((i) => i.id));
   const seen = initial.current;
+  // Shown again, an element replays its CSS entrance: nothing that arrived before the return may still have one.
+  // Those have no known height yet: laid out in full (not « settled »), else the return shifts by the estimate.
+  const arrivedHidden = useRef(new Set<string>()).current;
+  if (hidden) {
+    for (const it of items) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      arrivedHidden.add(it.id);
+    }
+  }
 
   const scrollRoot = useScrollRoot();
   // Keep `windowStart` anchored as new live items append so neither streaming nor reading history jumps.
@@ -327,6 +351,8 @@ export const Timeline = memo(function Timeline({
     el.scrollIntoView({ behavior: "auto", block: "center" });
   }, [effectiveStart]);
 
+  let previous: ChatItem | null = null;
+
   return (
     <>
       {hiddenCount > 0 && (
@@ -356,13 +382,18 @@ export const Timeline = memo(function Timeline({
           return null;
         }
         const fresh = !seen.has(item.id);
-        const settled = isSettledItem(item, fresh);
+        const settled = isSettledItem(item, fresh || arrivedHidden.has(item.id));
+        const grouped = isRow(item) && isRow(previous);
+        previous = item;
         return (
           <div
             key={item.id}
             id={item.kind === "tool" ? `tool-item-${item.id}` : undefined}
             className={cn(
-              "min-w-0",
+              // An item with nothing to show must not leave a double gap.
+              "min-w-0 empty:hidden",
+              ACTIONS_ROOM[item.kind],
+              grouped && "-mt-2",
               item.kind === "tool" && "scroll-mt-24",
               settled && "timeline-item-settled",
               fresh && ENTER[item.kind],

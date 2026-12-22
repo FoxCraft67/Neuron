@@ -12,6 +12,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { RemoteHost } from "@/bindings/RemoteHost";
 import { useAgentEventBridge } from "@/hooks/useAgentEventBridge";
 import { useHotkey } from "@/hooks/useHotkey";
+import { usePauseWhenHidden } from "@/hooks/usePauseWhenHidden";
 import { useRemoteDevices } from "@/hooks/useRemoteDevices";
 import { useUpdates } from "@/hooks/useUpdates";
 import { useCliUpdates } from "@/hooks/useCliUpdates";
@@ -104,6 +105,7 @@ export function AppShell() {
   useUpdates();
   useCliUpdates();
   useStartupDiagnostics();
+  usePauseWhenHidden();
   useHydrateOpenThread();
   usePrefetchViews();
 

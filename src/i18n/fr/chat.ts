@@ -226,6 +226,7 @@ const chat = {
   copyFailed: "Copie impossible",
   // CommandOutput
   commandResult: "résultat de la commande",
+  sideAnswer: "réponse à part, l'agent n'en garde pas trace",
   percent: "{n} %",
   // UserMessage (« Commande /usage utilisée », « Envoyé par … »)
   commandUsedPrefix: "Commande",

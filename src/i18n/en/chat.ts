@@ -222,6 +222,7 @@ const chat: Translation<typeof fr> = {
   copyFailed: "Couldn't copy",
   // CommandOutput
   commandResult: "command output",
+  sideAnswer: "side answer, not kept by the agent",
   percent: "{n}%",
   // UserMessage (« Used the /usage command », « Sent by … »)
   commandUsedPrefix: "Used the",

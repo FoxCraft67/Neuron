@@ -70,7 +70,7 @@ export const PermissionCard = memo(function PermissionCard({
   if (!isPending) {
     const allowed = item.state === "allowed";
     return (
-      <div className="flex items-center gap-3 rounded-lg border px-3 py-2 text-sm animate-in fade-in-0 duration-200">
+      <div className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2 text-sm animate-in fade-in-0 duration-200">
         <ShieldAlert className="size-4 shrink-0 text-muted-foreground" />
         <span className="max-w-[50%] shrink-0 truncate font-medium text-foreground" title={item.toolName}>
           {item.toolName}

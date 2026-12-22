@@ -29,6 +29,7 @@ import type { AgyMcpStatus } from "@/bindings/AgyMcpStatus";
 import type { AppSettings } from "@/bindings/AppSettings";
 import type { WindowBackdrop } from "@/bindings/WindowBackdrop";
 import type { Attachment } from "@/bindings/Attachment";
+import type { AgentLiveQuotas } from "@/bindings/AgentLiveQuotas";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { SlashCommand } from "@/bindings/SlashCommand";
 import type { PricingStatus } from "@/bindings/PricingStatus";
@@ -292,6 +293,11 @@ export const ipc = {
   usageReport: (range: UsageRange) => invoke<UsageReport>("usage_report", { range }),
   /** Ask the agents for fresh subscription windows (throttled; the answer arrives as `quotas://changed`). */
   refreshQuotas: () => invoke<void>("refresh_quotas"),
+  /** Subscription windows of a paired computer (its own accounts). */
+  deviceQuotas: async (device: string): Promise<AgentLiveQuotas[]> =>
+    (await call<DashboardSnapshot>(device, "dashboard_snapshot", { range: "day" })).liveQuotas ?? [],
+  /** `refreshQuotas` on a paired computer. */
+  refreshDeviceQuotas: (device: string) => call<void>(device, "refresh_quotas"),
   updateProvider: (update: ProviderUpdate) => invoke<ProviderUsage>("update_provider", { update }),
   /** Projects of this device, then of the connected devices. */
   listProjects: async (): Promise<ProjectSummary[]> => {
@@ -670,6 +676,11 @@ export const events = {
     }),
   onMemoryChanged: (handler: () => void): Promise<UnlistenFn> => listen(MEMORY_CHANGED_CHANNEL, () => handler()),
   onQuotasChanged: (handler: () => void): Promise<UnlistenFn> => listen(QUOTAS_CHANGED_CHANNEL, () => handler()),
+  /** Same on a paired computer: its quotas or its usage changed. */
+  onDeviceQuotasChanged: (handler: (device: string) => void): Promise<UnlistenFn> =>
+    listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, ({ payload: { device, channel } }) => {
+      if (channel === QUOTAS_CHANGED_CHANNEL || channel === "usage://changed") handler(device);
+    }),
   /** Usage imported from the Claude Code / Codex logs. */
   onUsageChanged: (handler: () => void): Promise<UnlistenFn> => listen("usage://changed", () => handler()),
   /** A newer version of Neuron was found (once per version, automatic check). */
@@ -787,6 +798,16 @@ export const appWindow = {
   isMaximized: (): Promise<boolean> => getCurrentWindow().isMaximized(),
   /** Fires on every resize (maximize / restore included). */
   onResized: (handler: () => void): Promise<UnlistenFn> => getCurrentWindow().onResized(() => handler()),
+  onFocusChanged: (handler: (focused: boolean) => void): Promise<UnlistenFn> =>
+    getCurrentWindow().onFocusChanged((e) => handler(e.payload)),
+  /** Just hidden in the tray or brought back (`desktop.rs`): see `isShown`. */
+  onVisibilityChanged: (handler: () => void): Promise<UnlistenFn> =>
+    listen("window://visibility", () => handler()),
+  /** Neither hidden in the tray nor minimized. */
+  isShown: async (): Promise<boolean> => {
+    const [visible, minimized] = await Promise.all([getCurrentWindow().isVisible(), getCurrentWindow().isMinimized()]);
+    return visible && !minimized;
+  },
 };
 
 /** New versions of Neuron (GitHub releases). */

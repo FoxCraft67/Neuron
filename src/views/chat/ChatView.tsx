@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { cn } from "cn";
 import { XCircle } from "lucide-react";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { AgentLogo } from "@/components/ui/AgentLogo";
@@ -73,7 +74,8 @@ export function ChatView({
     contentRef.current = el;
     setContentEl(el);
   }, []);
-  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentEl);
+  const showAgents = viewTab === "agents" && subagentCount > 0;
+  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentEl, showAgents);
 
   useEffect(() => {
     void useChat.getState().load(threadId);
@@ -178,55 +180,62 @@ export function ChatView({
         onBack={onBack}
       />
 
-      {viewTab === "agents" && subagentCount > 0 ? (
+      {showAgents && (
         <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col">
           <AgentsGraphView threadId={threadId} agent={agent} />
         </div>
-      ) : (
-        <div
-          ref={setContentRef}
-          className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
-        >
-          {!loaded && (loading || thread === undefined) ? (
-            <TimelineSkeleton />
-          ) : !loaded && error ? (
-            <Alert variant="destructive" className="p-4">
-              <XCircle />
-              <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
-              <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
-                {error}
-              </AlertDescription>
-              <div className="col-start-2 mt-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="text-foreground"
-                  onClick={() => void useChat.getState().load(threadId, true)}
-                >
-                  {t("common.retry")}
-                </Button>
-              </div>
-            </Alert>
-          ) : loaded && items.length === 0 ? (
-            <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
-              <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
-              <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {t("chat.emptyHint")}
-              </p>
-            </div>
-          ) : (
-            <Timeline items={items} threadId={threadId} agent={agent} active={active} />
-          )}
-          {loaded && working && <WorkingIndicator threadId={threadId} />}
-          {/* Codex / Antigravity: no plan approval of their own, offer to run the plan only after a completed Plan turn. */}
-          {shouldShowPlanFollowUp({ loaded, planMode, active, threadStatus, agent, lastItem: last }) && (
-            <PlanFollowUp threadId={threadId} />
-          )}
-          {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
-          {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={active || revealing} />}
-        </div>
       )}
+      {/* Hidden, not unmounted, under the Agents tab: rebuilt on return, it was laid out from estimated heights for a
+          few frames (a visible bounce) and lost its scroll position and open blocks. */}
+      <div
+        ref={setContentRef}
+        hidden={showAgents}
+        className={cn(
+          "relative mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 sm:pl-10",
+          // As tall as the conversation, not as the window: any block that grows resizes the column, which the
+          // agent cursor and the stick-to-bottom follow.
+          loaded && items.length > 0 ? "mb-auto" : "flex-1",
+        )}
+      >
+        {!loaded && (loading || thread === undefined) ? (
+          <TimelineSkeleton />
+        ) : !loaded && error ? (
+          <Alert variant="destructive" className="p-4">
+            <XCircle />
+            <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
+            <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
+              {error}
+            </AlertDescription>
+            <div className="col-start-2 mt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-foreground"
+                onClick={() => void useChat.getState().load(threadId, true)}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
+          </Alert>
+        ) : loaded && items.length === 0 ? (
+          <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
+            <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
+            <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {t("chat.emptyHint")}
+            </p>
+          </div>
+        ) : (
+          <Timeline items={items} threadId={threadId} agent={agent} active={active} hidden={showAgents} />
+        )}
+        {loaded && working && <WorkingIndicator threadId={threadId} />}
+        {/* Codex / Antigravity: no plan approval of their own, offer to run the plan only after a completed Plan turn. */}
+        {shouldShowPlanFollowUp({ loaded, planMode, active, threadStatus, agent, lastItem: last }) && (
+          <PlanFollowUp threadId={threadId} />
+        )}
+        {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
+        {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={!showAgents && (active || revealing)} />}
+      </div>
 
       {/* The last error card already offers the fix; never show local CLI access notices for remote/mobile chats. */}
       {isLocalThread && !(last?.kind === "error" && last.issue !== null) && (
@@ -238,7 +247,7 @@ export function ChatView({
         projectId={projectId}
         active={active}
         onSent={handleSent}
-        showPill={showPill}
+        showPill={showPill && !showAgents}
         onPillClick={handlePillClick}
         timelineGutter
         stopConfirm={confirmStop}

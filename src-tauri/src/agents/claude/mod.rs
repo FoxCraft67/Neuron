@@ -218,6 +218,15 @@ pub fn encode_command(command: &SessionCommand) -> Option<Value> {
             "request_id": uuid::Uuid::new_v4().to_string(),
             "request": { "subtype": "interrupt" },
         })),
+        SessionCommand::SideQuestion { request_id, question, history } => {
+            let history: Vec<Value> =
+                history.iter().map(|e| json!({ "question": e.question, "response": e.response })).collect();
+            Some(json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": { "subtype": "side_question", "question": question, "history": history },
+            }))
+        }
         SessionCommand::SetConfig { .. } | SessionCommand::Shutdown => None,
     }
 }
@@ -349,6 +358,15 @@ mod tests {
 
         assert_eq!(encode_command(&SessionCommand::Interrupt).unwrap()["request"]["subtype"], "interrupt");
         assert!(encode_command(&SessionCommand::Shutdown).is_none());
+
+        let side = encode_command(&SessionCommand::SideQuestion {
+            request_id: "s1".into(),
+            question: "why?".into(),
+            history: vec![crate::agents::SideExchange { question: "a".into(), response: "b".into() }],
+        })
+        .unwrap();
+        assert_eq!((&side["request_id"], &side["request"]["subtype"]), (&json!("s1"), &json!("side_question")));
+        assert_eq!(side["request"]["history"], json!([{ "question": "a", "response": "b" }]));
     }
 
     #[test]

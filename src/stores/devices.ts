@@ -13,6 +13,7 @@ import type { WorkspaceGrant } from "@/bindings/WorkspaceGrant";
 import type { WorkspaceScope } from "@/bindings/WorkspaceScope";
 import { deviceOfThread, forgetDeviceRouting, setConnectedHosts } from "@/lib/deviceRouting";
 import { clearRemoteDeviceCache, isTauri, remote } from "@/lib/ipc";
+import { useDeviceQuotas } from "@/stores/deviceQuotas";
 import { keepIfSame, sameValue } from "@/lib/sameValue";
 import { useActivity } from "@/stores/activity";
 import { useAgentGraph } from "@/stores/agentGraph";
@@ -204,6 +205,7 @@ export const useDevices = create<DevicesState>((set, get) => ({
     for (const id of new Set([...liveIds, ...chatIds])) useChat.getState().forget(id);
     for (const id of new Set([...liveIds, ...graphIds])) useAgentGraph.getState().forget(id);
     useModels.getState().forgetDevice(nodeId);
+    useDeviceQuotas.getState().forget(nodeId);
     clearRemoteDeviceCache(nodeId);
     forgetDeviceRouting(nodeId);
     await get().load();

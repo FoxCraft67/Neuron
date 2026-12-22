@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IS_LINUX } from "@/lib/platform";
 
 const BOTTOM_THRESHOLD_PX = 120;
@@ -15,14 +15,27 @@ export interface StickToBottom {
 /**
  * Keeps a scroll container pinned to the bottom while content grows,
  * pausing auto-scroll when the user scrolls up and exposing a "new messages" pill trigger.
+ *
+ * `hidden`: the content stays mounted but another view uses the scroll container. Its scrolling is then ignored, and
+ * the content comes back where it was left (or at the bottom when it was followed) before the first paint.
  */
 export function useStickToBottom(
   root: HTMLElement | null,
   content: HTMLElement | null,
+  hidden = false,
 ): StickToBottom {
   const [showPill, setShowPill] = useState(false);
   const atBottomRef = useRef(true);
   const rafRef = useRef<number | null>(null);
+  const hiddenRef = useRef(hidden);
+  /** Last scroll position of the content itself. */
+  const topRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (!root || hiddenRef.current === hidden) return;
+    hiddenRef.current = hidden;
+    root.scrollTop = hidden ? 0 : atBottomRef.current ? root.scrollHeight : topRef.current;
+  }, [root, hidden]);
 
   useEffect(() => {
     if (!root) return;
@@ -31,7 +44,9 @@ export function useStickToBottom(
     // scrollTop down or not at all, so their intermediate scroll events never pause auto-follow.
     let lastTop = root.scrollTop;
     const onScroll = () => {
+      if (hiddenRef.current) return;
       const top = root.scrollTop;
+      topRef.current = top;
       const movedUp = top < lastTop - 1;
       lastTop = top;
       if (isNearBottom(root)) {
@@ -48,6 +63,8 @@ export function useStickToBottom(
     if (content) {
       let prevHeight = content.getBoundingClientRect().height;
       observer = new ResizeObserver((entries) => {
+        // Not a change of the conversation: keep the last real height to compare with on return.
+        if (hiddenRef.current) return;
         const nextHeight = entries[0]?.contentRect.height ?? content.getBoundingClientRect().height;
         const grew = nextHeight > prevHeight;
         prevHeight = nextHeight;
@@ -58,6 +75,7 @@ export function useStickToBottom(
         if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(() => {
           rafRef.current = null;
+          if (hiddenRef.current) return;
           if (atBottomRef.current) {
             root.scrollTop = root.scrollHeight;
           } else if (grew && !isNearBottom(root)) {
@@ -86,6 +104,7 @@ export function useStickToBottom(
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null;
+        if (hiddenRef.current) return; // done on return
         root.scrollTo({
           top: root.scrollHeight,
           // WebKitGTK's smooth scroll fights the follow-on-growth above while the answer arrives: jump on Linux.

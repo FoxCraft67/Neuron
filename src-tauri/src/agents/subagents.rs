@@ -6,6 +6,7 @@
 //! [`SubagentTracker`] (one per session) turns both into one sub-agent each, identified by the shell tool call that
 //! launched it, or `proc:<pid>` when no command announced it.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::agents::events::{SubagentSource, SubagentStatus};
@@ -211,6 +212,25 @@ pub fn is_utility_call<S: AsRef<str>>(args: &[S]) -> bool {
         let lower = a.to_ascii_lowercase();
         UTILITY_ARGS.contains(&lower.as_str()) || is_slash_utility(a)
     })
+}
+
+/// Whether `args` start an agent CLI that receives its work on stdin through a protocol (`claude --input-format
+/// stream-json`, `agy acp`). Its command line does not tell an agent at work from a probe that only reads the
+/// CLI's capabilities (`initialize`, then exit). No arguments at all (not readable yet) is just as undecided.
+pub fn is_protocol_driven<S: AsRef<str>>(args: &[S]) -> bool {
+    let arg = |i: usize| args.get(i).map(|a| a.as_ref());
+    arg(0).is_none_or(|a| a == "acp")
+        || (0..args.len()).any(|i| match arg(i) {
+            Some("--input-format") => arg(i + 1) == Some("stream-json"),
+            Some(a) => matches!(a, "--input-format=stream-json" | "--acp" | "--experimental-acp"),
+            None => false,
+        })
+}
+
+/// Whether a command writes out a stream-json user message (`{"type":"user",…}`): real work for the agent it feeds.
+fn has_user_message(command: &str) -> bool {
+    let compact: String = command.chars().filter(|c| !c.is_whitespace() && *c != '\\').collect();
+    compact.contains(r#""type":"user""#)
 }
 
 /// Commands that run the next word as the program.
@@ -546,6 +566,7 @@ fn detect_cli_depth(command: &str, depth: u8) -> Option<Detected> {
         return None;
     }
     let tokens = tokenize(command);
+    let user_message = has_user_message(command);
     for segment in tokens.split(|t| *t == ShellToken::Sep) {
         let words: Vec<&str> = segment
             .iter()
@@ -554,7 +575,7 @@ fn detect_cli_depth(command: &str, depth: u8) -> Option<Detected> {
                 ShellToken::Sep => None,
             })
             .collect();
-        if let Some(found) = detect_segment(&words, depth) {
+        if let Some(found) = detect_segment(&words, depth, user_message) {
             return Some(found);
         }
     }
@@ -614,7 +635,7 @@ fn parse_shell_invocation<'a>(words: &'a [&'a str], start: usize) -> ShellAction
     ShellAction::NextIndex(i)
 }
 
-fn detect_segment(words: &[&str], depth: u8) -> Option<Detected> {
+fn detect_segment(words: &[&str], depth: u8, user_message: bool) -> Option<Detected> {
     let mut i = 0;
     // `FOO=bar cmd`, prefix keywords, wrappers (`env`, `timeout N`, `nohup`…), runners, `bash script.sh` / `bash -c`.
     loop {
@@ -676,6 +697,10 @@ fn detect_segment(words: &[&str], depth: u8) -> Option<Detected> {
         return None;
     }
     if is_utility_call(args) {
+        return None;
+    }
+    // Maybe only a probe: left to the process watch, which lists it if it keeps running.
+    if !args.is_empty() && is_protocol_driven(args) && !user_message {
         return None;
     }
     let prompt = args.iter().filter(|a| a.contains(' ')).max_by_key(|a| a.len()).map(|a| a.trim().to_string());
@@ -770,6 +795,8 @@ pub struct ProcAgent {
     pub pid: u32,
     pub key: &'static str,
     pub command: String,
+    /// See [`is_protocol_driven`]: listed only once it has run for [`DRIVEN_MIN_AGE`].
+    pub driven: bool,
 }
 
 /// What the tracker reports after looking at the processes.
@@ -799,10 +826,15 @@ const UNSEEN_BACKGROUND_TTL: Duration = Duration::from_secs(15);
 /// Grace period after a foreground command's sub-agent process exits before ending it if the tool hasn't returned.
 const FOREGROUND_GONE_TTL: Duration = Duration::from_secs(6);
 
+/// A protocol-driven process nobody announced is a sub-agent only after this long: probes last a few seconds.
+const DRIVEN_MIN_AGE: Duration = Duration::from_secs(45);
+
 /// Sub-agents of one session, from commands, processes and native tasks (one entry each).
 #[derive(Debug, Default)]
 pub struct SubagentTracker {
     entries: Vec<Tracked>,
+    /// Protocol-driven processes not listed (yet): pid → first seen.
+    undecided: HashMap<u32, Instant>,
 }
 
 impl SubagentTracker {
@@ -891,6 +923,7 @@ impl SubagentTracker {
     /// Compares with the agent processes now running under the session.
     pub fn processes(&mut self, seen: &[ProcAgent], now: Instant) -> Vec<TrackerUpdate> {
         let mut updates = Vec::new();
+        self.undecided.retain(|pid, _| seen.iter().any(|a| a.pid == *pid));
         for agent in seen {
             if let Some(entry) = self.entries.iter_mut().find(|e| e.pid == Some(agent.pid)) {
                 entry.gone_at = None;
@@ -905,6 +938,12 @@ impl SubagentTracker {
                 entry.gone_at = None;
                 updates.push(TrackerUpdate::Started { id: entry.id.clone(), agent: agent.clone(), merged: true });
             } else {
+                if agent.driven {
+                    let since = *self.undecided.entry(agent.pid).or_insert(now);
+                    if now.duration_since(since) < DRIVEN_MIN_AGE {
+                        continue;
+                    }
+                }
                 let id = format!("proc:{}", agent.pid);
                 self.entries.push(Tracked {
                     id: id.clone(),
@@ -1031,6 +1070,45 @@ mod tests {
         assert_eq!(key("agy --print /model --output-format json; agy -p \"fix parser bug\""), Some("antigravity"));
     }
 
+    /// A CLI fed through stdin: a probe (seen in real chats) is not a sub-agent, a user message is.
+    #[test]
+    fn protocol_probes_are_not_subagents() {
+        let init = r#"'{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}'"#;
+        let flags = "-p --input-format stream-json --output-format stream-json --verbose --safe-mode";
+        assert_eq!(key(&format!("{init} | claude {flags} --strict-mcp-config")), None);
+        assert_eq!(key(&format!("$sw = 1\n$out = {init} | claude {flags} '--mcp-config={{}}'\n$sw.Stop()")), None);
+        assert_eq!(key("claude -p --input-format=stream-json < init.jsonl"), None);
+        assert_eq!(key("agy acp --stdio"), None);
+        let user = r#"'{"type": "user", "message": {"role":"user","content":"fix it"}}'"#;
+        assert_eq!(key(&format!("echo {user} | claude {flags}")), Some("claude"));
+        // A probe does not hide the agent started after it.
+        assert_eq!(key(&format!("{init} | claude {flags}; codex exec \"fix tests\"")), Some("codex"));
+    }
+
+    #[test]
+    fn driven_processes_are_listed_only_when_they_last() {
+        let t0 = Instant::now();
+        let driven = |pid| ProcAgent { driven: true, ..proc(pid, "claude") };
+        let mut tracker = SubagentTracker::default();
+        // A probe: gone before the delay, never reported.
+        assert!(tracker.processes(&[driven(1)], t0).is_empty());
+        assert!(tracker.processes(&[], t0 + Duration::from_secs(4)).is_empty());
+        // The same pid later starts a new delay.
+        assert!(tracker.processes(&[driven(1)], t0 + DRIVEN_MIN_AGE).is_empty());
+        // Still there after the delay: an agent at work, reported once, then ended.
+        let up = tracker.processes(&[driven(1)], t0 + DRIVEN_MIN_AGE * 2);
+        assert!(matches!(&up[..], [TrackerUpdate::Started { id, merged: false, .. }] if id == "proc:1"));
+        assert!(tracker.processes(&[driven(1)], t0 + DRIVEN_MIN_AGE * 2).is_empty());
+        assert_eq!(tracker.processes(&[], t0 + DRIVEN_MIN_AGE * 2).len(), 1);
+        // Announced by a command: merged at once.
+        tracker.command_started("call", "claude", false);
+        let up = tracker.processes(&[driven(2)], t0);
+        assert!(matches!(&up[..], [TrackerUpdate::Started { merged: true, .. }]));
+        // A command line not readable yet is undecided too.
+        assert!(is_protocol_driven::<&str>(&[]));
+        assert!(!is_protocol_driven(&["-p", "fix it", "--output-format", "stream-json"]));
+    }
+
     #[test]
     fn package_paths() {
         assert_eq!(program_key("C:\\nvm\\node_modules\\@google\\gemini-cli\\dist\\index.js"), Some("gemini"));
@@ -1047,7 +1125,7 @@ mod tests {
     }
 
     fn proc(pid: u32, key: &'static str) -> ProcAgent {
-        ProcAgent { pid, key, command: format!("{key} …") }
+        ProcAgent { pid, key, command: format!("{key} …"), driven: false }
     }
 
     #[test]

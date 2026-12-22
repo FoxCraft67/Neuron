@@ -128,8 +128,25 @@ pub fn parse_stream(stdout: &str) -> Vec<RateLimitWindow> {
     found
 }
 
+/// Text of the local command's answer in the same stream (what `/usage` shows in a chat).
+fn command_text(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .filter(|l| l.contains("\"local_command\""))
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| v.get("local_command").and_then(Value::as_str).is_some_and(|n| !n.is_empty()))
+        .find_map(|v| v.get("result").and_then(Value::as_str).map(|t| t.trim().to_string()))
+        .filter(|t| !t.is_empty())
+}
+
+/// Answer of `claude --print /usage`.
+pub struct UsageReport {
+    pub windows: Vec<RateLimitWindow>,
+    pub text: Option<String>,
+}
+
 /// Runs `claude --print /usage` without saving a session or launching MCP servers (0 tokens, 0 API cost).
-pub async fn run(cwd: &Path) -> AppResult<Vec<RateLimitWindow>> {
+pub async fn run(cwd: &Path) -> AppResult<UsageReport> {
     let bin = binary();
     let args: Vec<String> = [
         "--print",
@@ -159,11 +176,8 @@ pub async fn run(cwd: &Path) -> AppResult<Vec<RateLimitWindow>> {
     })??;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let windows = parse_stream(&stdout);
-    if !windows.is_empty() {
-        return Ok(windows);
-    }
-    if output.status.success() {
-        return Ok(Vec::new());
+    if !windows.is_empty() || output.status.success() {
+        return Ok(UsageReport { windows, text: command_text(&stdout) });
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail = stderr
@@ -172,6 +186,16 @@ pub async fn run(cwd: &Path) -> AppResult<Vec<RateLimitWindow>> {
         .find(|l| !l.trim().is_empty())
         .unwrap_or(crate::i18n::pick("réponse illisible", "unreadable answer"));
     Err(AppError::Other(crate::tr!("claude /usage : {}", "claude /usage: {}", detail.trim())))
+}
+
+/// `/usage` typed while the chat's agent works: answered by a separate process, because the session would only run
+/// it after the current turn.
+pub async fn run_for_chat(db: &Db, events: &dyn EventSink) -> AppResult<String> {
+    let report = run(&std::env::temp_dir()).await?;
+    store(db, events, report.windows).await;
+    report.text.ok_or_else(|| {
+        AppError::Other(crate::tr!("claude /usage : réponse illisible", "claude /usage: unreadable answer"))
+    })
 }
 
 /// Save `/usage` windows and tell the UI.
@@ -202,7 +226,7 @@ pub async fn refresh(db: Db, events: Arc<dyn EventSink>) {
     let _guard = ResetRefreshing;
     let cwd = std::env::temp_dir();
     match run(&cwd).await {
-        Ok(windows) if !windows.is_empty() => store(&db, events.as_ref(), windows).await,
+        Ok(report) if !report.windows.is_empty() => store(&db, events.as_ref(), report.windows).await,
         Ok(_) => {
             mark_fresh();
             tracing::debug!("claude /usage returned no rate limit windows");
@@ -233,6 +257,13 @@ mod tests {
         assert!((weekly.utilization - 0.25).abs() < 1e-9);
         assert_eq!(weekly.group, None);
         assert_eq!(weekly.resets_at, parse_rfc3339("2026-11-24T23:00:00.520251+00:00"));
+    }
+
+    #[test]
+    fn reads_the_command_text() {
+        let text = command_text(LOCAL_COMMAND).unwrap();
+        assert!(text.contains("Current session: 2% used"));
+        assert_eq!(command_text(r#"{"type":"result","result":"plain answer"}"#), None);
     }
 
     #[test]

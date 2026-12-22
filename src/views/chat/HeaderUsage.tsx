@@ -5,6 +5,7 @@ import type { AgentKind } from "@/bindings/AgentKind";
 import { Button } from "@/components/ui/button";
 import { CostLabel } from "@/components/ui/CostLabel";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useDeviceQuotasSync } from "@/hooks/useDeviceQuotasSync";
 import { t } from "@/i18n";
 import { formatPercent } from "@/lib/format";
 import { useChatQuotas } from "./chatQuotas";
@@ -18,6 +19,8 @@ interface HeaderUsageProps {
   model: string | null;
   tokens: number;
   costUsd: number;
+  /** Paired computer the chat runs on (null: this device). */
+  device: string | null;
   /** Icon-only trigger for narrow phone headers (full details still open in the popover). */
   compact?: boolean;
 }
@@ -26,9 +29,10 @@ interface HeaderUsageProps {
  * One compact button for the chat's consumption: its cost (plus the most used quota when it runs high); tokens,
  * cost and the subscription quotas in a popover.
  */
-export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, costUsd, compact }: HeaderUsageProps) {
+export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, costUsd, device, compact }: HeaderUsageProps) {
   const [open, setOpen] = useState(false);
-  const { windows, reportedAt } = useChatQuotas(agent, model);
+  const { windows, reportedAt } = useChatQuotas(agent, model, device);
+  useDeviceQuotasSync(device, open);
   const hottest = windows.reduce<number | null>((max, w) => (max === null || w.utilization > max ? w.utilization : max), null);
   const hot = hottest !== null && hottest >= HOT;
 
