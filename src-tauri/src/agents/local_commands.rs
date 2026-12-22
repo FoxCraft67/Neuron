@@ -290,7 +290,7 @@ pub fn menu_commands(agent: AgentKind) -> Vec<SlashCommand> {
         "skills",
         "Lister les skills chargés (projet, utilisateur, plugins)",
         "List loaded skills (project, user, plugins)",
-        Some("[filtre]"),
+        Some(crate::i18n::pick("[filtre]", "[filter]")),
         Manage,
         Vec::new(),
     ));
@@ -362,10 +362,25 @@ pub fn menu_commands(agent: AgentKind) -> Vec<SlashCommand> {
                 Manage,
                 vec![
                     sub("list", "Lister les plugins installés", "List installed plugins", None),
-                    sub("install", "Installer un plugin", "Install a plugin", Some("<target>")),
-                    sub("uninstall", "Désinstaller un plugin", "Uninstall a plugin", Some("<name>")),
-                    sub("enable", "Activer un plugin", "Enable a plugin", Some("<name>")),
-                    sub("disable", "Désactiver un plugin", "Disable a plugin", Some("<name>")),
+                    sub(
+                        "install",
+                        "Installer un plugin",
+                        "Install a plugin",
+                        Some(crate::i18n::pick("<cible>", "<target>")),
+                    ),
+                    sub(
+                        "uninstall",
+                        "Désinstaller un plugin",
+                        "Uninstall a plugin",
+                        Some(crate::i18n::pick("<nom>", "<name>")),
+                    ),
+                    sub("enable", "Activer un plugin", "Enable a plugin", Some(crate::i18n::pick("<nom>", "<name>"))),
+                    sub(
+                        "disable",
+                        "Désactiver un plugin",
+                        "Disable a plugin",
+                        Some(crate::i18n::pick("<nom>", "<name>")),
+                    ),
                     sub(
                         "import",
                         "Importer des plugins depuis gemini ou claude",
@@ -382,15 +397,30 @@ pub fn menu_commands(agent: AgentKind) -> Vec<SlashCommand> {
                 Manage,
                 vec![
                     sub("list", "Lister les serveurs MCP", "List configured MCP servers", None),
-                    sub("enable", "Activer un serveur MCP", "Enable an MCP server", Some("<name>")),
-                    sub("disable", "Désactiver un serveur MCP", "Disable an MCP server", Some("<name>")),
+                    sub(
+                        "enable",
+                        "Activer un serveur MCP",
+                        "Enable an MCP server",
+                        Some(crate::i18n::pick("<nom>", "<name>")),
+                    ),
+                    sub(
+                        "disable",
+                        "Désactiver un serveur MCP",
+                        "Disable an MCP server",
+                        Some(crate::i18n::pick("<nom>", "<name>")),
+                    ),
                     sub(
                         "add",
                         "Ajouter ou modifier un serveur MCP",
                         "Add or update an MCP server",
-                        Some("<name> <cmd|url>"),
+                        Some(crate::i18n::pick("<nom> <cmd|url>", "<name> <cmd|url>")),
                     ),
-                    sub("remove", "Supprimer un serveur MCP", "Remove an MCP server", Some("<name>")),
+                    sub(
+                        "remove",
+                        "Supprimer un serveur MCP",
+                        "Remove an MCP server",
+                        Some(crate::i18n::pick("<nom>", "<name>")),
+                    ),
                 ],
             ));
             list.push(cmd(
@@ -777,6 +807,15 @@ async fn render_skills(agent: AgentKind, cwd: &Path, filter: Option<&str>) -> Ap
                     "builtin",
                     &mut entries,
                 );
+            }
+            if !crate::i18n::is_en() {
+                for entry in &mut entries {
+                    if entry.source == "builtin"
+                        && let Some(fr) = slash::antigravity_builtin_fr(&entry.name)
+                    {
+                        entry.description = fr.to_string();
+                    }
+                }
             }
         }
         AgentKind::Codex => {
