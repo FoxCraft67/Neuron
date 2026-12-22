@@ -89,31 +89,45 @@ pub fn invalidate(agent: Option<AgentKind>, cwd: Option<&Path>) {
 
 /// Commands for an agent in a working directory (cached 15 min). Local Neuron commands are always included even when
 /// the CLI probe times out or is unavailable.
+///
+/// The cache stores raw CLI-probed entries so changing the app language takes effect immediately without re-spawning
+/// the provider CLI.
 pub async fn list(agent: AgentKind, cwd: &Path) -> Vec<SlashCommand> {
     let canon = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let key = (agent, canon.display().to_string());
-    if let Ok(guard) = CACHE.lock() {
-        if let Some((at, list)) = guard.as_ref().and_then(|m| m.get(&key)) {
-            if at.elapsed() < TTL {
-                return list.clone();
+    let cached = CACHE.lock().ok().and_then(|guard| {
+        guard.as_ref().and_then(|m| m.get(&key)).filter(|(at, _)| at.elapsed() < TTL).map(|(_, list)| list.clone())
+    });
+    let probed = match cached {
+        Some(list) => list,
+        None => {
+            let fresh = match agent {
+                AgentKind::ClaudeCode => tokio::time::timeout(LIST_TIMEOUT, claude(cwd)).await.ok().flatten(),
+                AgentKind::Antigravity => tokio::time::timeout(LIST_TIMEOUT, antigravity(cwd)).await.ok().flatten(),
+                AgentKind::Codex => Some(codex(cwd)),
+                AgentKind::Generic => Some(Vec::new()),
+            };
+            // Only cache when the CLI probe succeeded so transient CLI errors retry on the next `/` press.
+            match fresh {
+                Some(list) => {
+                    if let Ok(mut guard) = CACHE.lock() {
+                        guard.get_or_insert_with(HashMap::new).insert(key, (Instant::now(), list.clone()));
+                    }
+                    list
+                }
+                None => {
+                    tracing::warn!(?agent, "slash commands probe unavailable; falling back to local commands");
+                    Vec::new()
+                }
             }
         }
-    }
-    let probed = match agent {
-        AgentKind::ClaudeCode => tokio::time::timeout(LIST_TIMEOUT, claude(cwd)).await.ok().flatten(),
-        AgentKind::Antigravity => tokio::time::timeout(LIST_TIMEOUT, antigravity(cwd)).await.ok().flatten(),
-        AgentKind::Codex => Some(codex(cwd)),
-        AgentKind::Generic => Some(Vec::new()),
     };
-    let cli_ok = probed.is_some();
-    if !cli_ok {
-        tracing::warn!(?agent, "slash commands probe unavailable; falling back to local commands");
-    }
 
-    // Local commands come first so Neuron overrides (e.g. `/agents`, `/skills`, `/plugin`) win deduplication.
+    // Local commands overwrite CLI entries so Neuron overrides (e.g. `/usage`, `/agents`, `/skills`, `/plugin`) win.
     let mut by_name: HashMap<String, SlashCommand> = HashMap::new();
-    for c in probed.unwrap_or_default() {
-        by_name.entry(c.name.clone()).or_insert(c);
+    for c in probed {
+        let localized = localize_command(agent, c);
+        by_name.entry(localized.name.clone()).or_insert(localized);
     }
     for c in local_commands::menu_commands(agent) {
         by_name.insert(c.name.clone(), c);
@@ -121,14 +135,80 @@ pub async fn list(agent: AgentKind, cwd: &Path) -> Vec<SlashCommand> {
 
     let mut list: Vec<SlashCommand> = by_name.into_values().collect();
     list.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
-
-    // Only cache when the CLI probe succeeded so transient CLI errors retry on the next `/` press.
-    if cli_ok {
-        if let Ok(mut guard) = CACHE.lock() {
-            guard.get_or_insert_with(HashMap::new).insert(key, (Instant::now(), list.clone()));
-        }
-    }
     list
+}
+
+/// French descriptions for Antigravity's built-in ACP commands and built-in skills (the `agy` CLI only emits English).
+/// Unknown commands and user-installed skills keep their original upstream description.
+pub fn antigravity_builtin_fr(name: &str) -> Option<&'static str> {
+    match name {
+        // Built-in ACP commands
+        "goal" => Some("Exécuter jusqu'à ce que l'objectif indiqué soit complètement atteint"),
+        "compact" => Some("Compacter la conversation maintenant (résumer l'historique pour libérer le contexte)"),
+        "schedule" => Some("Exécuter une instruction de façon récurrente ou après un minuteur unique"),
+        "browser" => Some("Invoquer un agent navigateur pour des tâches web"),
+        "plan" => Some("Planifier soigneusement avant d'exécuter une tâche"),
+        "grill-me" => Some("Me poser des questions pour aligner et affiner un plan"),
+        "teamwork" => Some("Invoquer une équipe d'agents pour traiter en autonomie de gros projets"),
+        "learn" => Some("Tirer parti des succès ou corrections récents pour créer des skills ou règles réutilisables"),
+        "boost" => Some("Invoquer l'orchestrateur multi-agents Boost pour les tâches complexes"),
+        "swarm" => Some("(Aperçu · fort quota) Lancer un essaim d'agents travaillant en parallèle sur une même tâche"),
+        // Built-in Antigravity skills
+        "agy-customizations" => {
+            Some("Guide du système de personnalisation Antigravity (skills, règles, plugins, hooks, MCP)")
+        }
+        "antigravity-guide" => {
+            Some("Guide et documentation en direct de Google Antigravity (CLI, modèles, plans, quotas, crédits…)")
+        }
+        "run-workflow" => Some("Écrire et exécuter un workflow Python orchestrant plusieurs agents avec run_workflow"),
+        "automation" => Some("Concevoir, créer, vérifier et dépanner des automatisations planifiées en arrière-plan"),
+        "conversations" => {
+            Some("Gérer les conversations Antigravity locales par programme (créer, lister, renommer, archiver…)")
+        }
+        "document_deliverables" => {
+            Some("Produire et vérifier des tableurs (.xlsx), documents (.docx), présentations (.pptx) et PDF")
+        }
+        "generative_ui" => Some("Afficher des widgets HTML interactifs riches dans le chat ou en artefact autonome"),
+        "mcp-app-development" => {
+            Some("Créer, empaqueter et déboguer des applications MCP interactives pour Antigravity")
+        }
+        "memory" => Some("Consulter, comprendre, modifier ou supprimer ce que l'agent retient entre les chats"),
+        "migrate-agent-settings" => {
+            Some("Migrer serveurs MCP, skills, commandes et règles depuis d'autres agents vers un plugin Antigravity")
+        }
+        "migrate-workflows" => Some("Migrer automatiquement les anciens workflows vers des skills modernes"),
+        "permissioned-github" => {
+            Some("Bonnes pratiques pour interagir avec GitHub et demander les permissions nécessaires")
+        }
+        "plugin" => Some("Gérer et créer des plugins Antigravity (skills, agents, règles, MCP et hooks)"),
+        "swarm_monitor" => Some("Moniteur interne d'un essaim : détecte les blocages et relance le membre bloquant"),
+        "swarm_narrator" => Some("Narrateur interne d'un essaim : maintient à jour la vue d'ensemble"),
+        "swarm_pane" => Some("Coordinateur interne d'un essaim : alimente le panneau de vue d'ensemble"),
+        "theme" => Some("Créer, personnaliser et empaqueter des plugins de thème d'interface Antigravity"),
+        "ui-plugin-navigation" => {
+            Some("Découvrir les panneaux de plugins UI pertinents et proposer un raccourci pour les ouvrir")
+        }
+        _ => None,
+    }
+}
+
+fn localize_command(agent: AgentKind, mut cmd: SlashCommand) -> SlashCommand {
+    match agent {
+        AgentKind::Antigravity if !crate::i18n::is_en() => {
+            if let Some(fr) = antigravity_builtin_fr(&cmd.name) {
+                cmd.description = fr.to_string();
+            }
+        }
+        AgentKind::Codex if cmd.name == "review" => {
+            cmd.description = crate::i18n::pick(
+                "Revue de code des modifications non commitées (codex exec review), ou selon tes instructions",
+                "Code review of uncommitted changes (codex exec review), or following your instructions",
+            )
+            .into();
+        }
+        _ => {}
+    }
+    cmd
 }
 
 // ---- Claude Code ------------------------------------------------------------------------------------
@@ -519,13 +599,44 @@ mod tests {
 
         let a: Vec<Value> = serde_json::from_str(
             r#"[{"name":"goal","description":"Run until done","input":{"hint":"objectif"}},
-                {"name":"run-workflow","description":"Workflow skill"}]"#,
+                {"name":"run-workflow","description":"Workflow skill"},
+                {"name":"custom-skill","description":"User custom skill"}]"#,
         )
         .unwrap();
         let acp = parse_acp(&a);
         assert_eq!(acp[0].argument_hint.as_deref(), Some("objectif"));
         assert_eq!(acp[0].kind, SlashCommandKind::Command);
         assert_eq!(acp[1].kind, SlashCommandKind::Skill);
+
+        // Default test language is French: built-in Antigravity commands & skills get French descriptions,
+        // while unknown / user skills keep their upstream description.
+        let loc_goal = localize_command(AgentKind::Antigravity, acp[0].clone());
+        assert_eq!(loc_goal.description, antigravity_builtin_fr("goal").unwrap());
+        let loc_wf = localize_command(AgentKind::Antigravity, acp[1].clone());
+        assert_eq!(loc_wf.description, antigravity_builtin_fr("run-workflow").unwrap());
+        let loc_custom = localize_command(AgentKind::Antigravity, acp[2].clone());
+        assert_eq!(loc_custom.description, "User custom skill");
+    }
+
+    #[test]
+    fn all_known_acp_native_commands_have_french_descriptions() {
+        for name in [
+            "goal",
+            "compact",
+            "schedule",
+            "browser",
+            "plan",
+            "grill-me",
+            "teamwork",
+            "learn",
+            "boost",
+            "swarm",
+            "agy-customizations",
+            "antigravity-guide",
+            "run-workflow",
+        ] {
+            assert!(antigravity_builtin_fr(name).is_some(), "missing French description for /{name}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { SlashCommand } from "@/bindings/SlashCommand";
+import { useLocale } from "@/i18n";
 import { ipc, isTauri } from "@/lib/ipc";
 
 interface Entry {
@@ -76,3 +77,8 @@ export const useSlash = create<SlashState>((set, get) => ({
     });
   },
 }));
+
+// Drop cached localized descriptions when the interface language changes.
+useLocale.subscribe((state, prev) => {
+  if (state.lang !== prev.lang) useSlash.getState().invalidate();
+});
