@@ -20,6 +20,7 @@ import { ipcErrorMessage } from "@/lib/ipc";
 import { sanitizeEffort } from "@/lib/modelEffort";
 import type { ChatSettings } from "@/lib/models";
 import { useDashboard } from "@/stores/dashboard";
+import { useFreshCapabilities } from "@/hooks/useFreshCapabilities";
 import { useDevices } from "@/stores/devices";
 import { draftKey, fillComposer } from "@/stores/drafts";
 import { useLive } from "@/stores/live";
@@ -131,6 +132,7 @@ export function StartChatCard() {
     saveChatDefaults(next);
   }, []);
 
+  useFreshCapabilities(workspaceDevice === aiDevice ? null : workspaceDevice);
   const crossCheck = useMemo(
     () => validateCrossDevice(settings.agent, aiDevice, workspaceDevice, capabilities, (id) => deviceNameOf(id)),
     [settings.agent, aiDevice, workspaceDevice, capabilities, deviceNameOf],

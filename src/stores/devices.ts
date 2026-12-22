@@ -31,6 +31,8 @@ interface DevicesState {
   nearby: NearbyDevice[];
   loaded: boolean;
   load: () => Promise<void>;
+  /** Re-reads one connected host's capabilities (keeps the known ones if it does not answer). */
+  refreshCapabilities: (nodeId: string) => Promise<void>;
   scanNearby: () => Promise<NearbyDevice[]>;
   setEnabled: (enabled: boolean) => Promise<RemoteStatus>;
   setInternet: (enabled: boolean) => Promise<RemoteStatus>;
@@ -110,6 +112,16 @@ export const useDevices = create<DevicesState>((set, get) => ({
       void useNav.getState().load();
       void useDashboard.getState().load();
     }
+  },
+
+  refreshCapabilities: async (nodeId) => {
+    if (!isTauri()) return;
+    const connected = () => get().devices?.hosts.some((host) => host.nodeId === nodeId && host.connected) ?? false;
+    if (!connected()) return;
+    const caps = await remote.hostCapabilities(nodeId).catch(() => null);
+    // `null` also means "call failed": never downgrade a known host to "older build" here.
+    if (!caps || !connected()) return;
+    set((cur) => ({ capabilities: keepIfSame(cur.capabilities, { ...cur.capabilities, [nodeId]: caps }) }));
   },
 
   scanNearby: async () => {

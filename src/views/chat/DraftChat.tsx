@@ -18,6 +18,7 @@ import { readChatDefaults, saveChatDefaults } from "@/lib/chatDefaults";
 import { sanitizeEffort } from "@/lib/modelEffort";
 import type { ChatSettings } from "@/lib/models";
 import { useDashboard } from "@/stores/dashboard";
+import { useFreshCapabilities } from "@/hooks/useFreshCapabilities";
 import { useDevices } from "@/stores/devices";
 import { useLive } from "@/stores/live";
 import { findModel, useDeviceProviders, useModels } from "@/stores/models";
@@ -143,6 +144,7 @@ export function DraftChat({
     }
   }, [cwd]);
 
+  useFreshCapabilities(workspaceDevice === aiDevice ? null : workspaceDevice);
   const crossCheck = useMemo(
     () => validateCrossDevice(settings.agent, aiDevice, workspaceDevice, capabilities, (id) => deviceNameOf(id)),
     [settings.agent, aiDevice, workspaceDevice, capabilities, deviceNameOf],
