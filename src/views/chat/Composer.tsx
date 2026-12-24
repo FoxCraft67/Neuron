@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { useFitLevel } from "@/hooks/useFitLevel";
 import { useScrollerHeightVar } from "@/hooks/useScrollerHeightVar";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
@@ -807,12 +808,13 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const fitRef = useFitLevel();
   const leadingControls = (
     <>
       <InputGroupButton
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+        className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
         aria-label={t("chat.attachFiles")}
         title={t("chat.attachFilesHint")}
         onClick={() => void pickFiles()}
@@ -938,7 +940,13 @@ export const Composer = memo(function Composer({
               {IS_PHONE_APP ? (
                 leadingControls
               ) : (
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{leadingControls}</div>
+                // Always one line: the settings turn into icons when the row gets narrow.
+                <div
+                  ref={fitRef}
+                  className="flex min-w-0 flex-1 items-center gap-1 data-[fit~='6']:overflow-x-auto data-[fit~='6']:[scrollbar-width:none]"
+                >
+                  {leadingControls}
+                </div>
               )}
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {threadId && <ComposerContextMeter threadId={threadId} />}

@@ -72,12 +72,13 @@ export const ModelPicker = memo(function ModelPicker({
           variant="ghost"
           size="sm"
           disabled={disabled}
-          className="h-7 max-w-64 gap-1.5 px-2 text-xs font-normal text-muted-foreground transition-colors duration-150 hover:text-foreground [&>svg:last-child]:transition-transform [&>svg:last-child]:duration-150 data-[state=open]:[&>svg:last-child]:rotate-180"
+          className="h-7 max-w-64 min-w-0 gap-1.5 px-2 text-xs font-normal text-muted-foreground transition-colors duration-150 hover:text-foreground [&>svg:last-child]:transition-transform [&>svg:last-child]:duration-150 data-[state=open]:[&>svg:last-child]:rotate-180 in-[[data-fit~='5']]:shrink"
           aria-label={t("chat.model")}
+          title={label}
         >
           {current ? <VendorLogo vendor={current.vendor} size={14} /> : <AgentLogo agent={agent} size={14} />}
           <span className="truncate">{label}</span>
-          <ChevronDown className="size-3.5 opacity-60" />
+          <ChevronDown className="size-3.5 shrink-0 opacity-60 in-[[data-fit~='5']]:hidden" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 p-0">

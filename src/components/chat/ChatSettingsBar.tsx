@@ -142,12 +142,14 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
                   deferredInPlan && "opacity-60 hover:opacity-100",
                 )}
                 disabled={disabled}
-                title={deferredInPlan ? t("chat.planModeTriggerHint") : undefined}
+                title={
+                  deferredInPlan ? t("chat.planModeTriggerHint") : `${t("chat.permissions")} · ${permissionLabel(shownMode)}`
+                }
                 aria-label={t("chat.permissions")}
               >
                 <ShieldCheck className="size-3.5" />
-                {permissionLabel(shownMode)}
-                <ChevronDown className="size-3.5 opacity-60" />
+                <span className="in-[[data-fit~='4']]:hidden">{permissionLabel(shownMode)}</span>
+                <ChevronDown className="size-3.5 opacity-60 in-[[data-fit~='5']]:hidden" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-72 max-w-[calc(100vw-2rem)]">

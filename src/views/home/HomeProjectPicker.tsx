@@ -33,12 +33,13 @@ export function HomeProjectPicker({ projects, value, onChange, disabled }: HomeP
           variant="ghost"
           size="sm"
           disabled={disabled}
-          className="h-7 max-w-48 gap-1.5 px-2 text-xs font-normal text-muted-foreground transition-colors duration-150 hover:text-foreground [&>svg:last-child]:transition-transform [&>svg:last-child]:duration-150 data-[state=open]:[&>svg:last-child]:rotate-180"
+          className="h-7 max-w-48 min-w-0 gap-1.5 px-2 text-xs font-normal text-muted-foreground transition-colors duration-150 hover:text-foreground [&>svg:last-child]:transition-transform [&>svg:last-child]:duration-150 data-[state=open]:[&>svg:last-child]:rotate-180 in-[[data-fit~='5']]:shrink"
           aria-label={t("home.projectPickerAria")}
+          title={value?.name ?? t("chat.noProject")}
         >
           <FolderGit2 className="size-3.5 shrink-0" aria-hidden />
           <span className="truncate">{value?.name ?? t("chat.noProject")}</span>
-          <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
+          <ChevronDown className="size-3.5 shrink-0 opacity-60 in-[[data-fit~='5']]:hidden" aria-hidden />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 p-0">

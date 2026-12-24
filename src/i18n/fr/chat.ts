@@ -19,6 +19,7 @@ const chat = {
   draftPlaceholder: "Que doit faire l'agent ? (Entrée pour démarrer le chat)",
   draftPlaceholderMobile: "Que doit faire l'agent ?",
   folderButton: "Dossier…",
+  workFolderLabel: "Dossier de travail",
   pickWorkDir: "Choisir le dossier de travail",
   remoteDefaultFolder: "Dossier par défaut de {device}",
   folderUnavailable: "Dossier inaccessible",

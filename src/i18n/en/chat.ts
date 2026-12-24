@@ -19,6 +19,7 @@ const chat: Translation<typeof fr> = {
   draftPlaceholder: "What should the agent do? (Enter to start the chat)",
   draftPlaceholderMobile: "What should the agent do?",
   folderButton: "Folder…",
+  workFolderLabel: "Working folder",
   pickWorkDir: "Choose the working folder",
   remoteDefaultFolder: "Default folder on {device}",
   folderUnavailable: "Folder unavailable",
