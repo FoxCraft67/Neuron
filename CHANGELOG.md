@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 - Group chats: 2 to 4 AIs (Claude Code, Antigravity, Codex) in one conversation. They all get your message, answer each
   other, split the work with shared tasks and reserved files, and wait for you after a number of turns you choose.
@@ -18,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Put one AI of a group in charge of the others: it hands out the tasks, they carry them out, and it is called back to
   check the work and report to you.
 - The status dot of a group chat shows how many AIs are at work.
+
+### Changed
+- The prompt bar always fits on one line; the settings of a new chat moved into the page.
+- The project Context tab fits the window.
 
 ### Fixed
 - A new approval request no longer takes the keyboard focus from one already waiting for your answer.
