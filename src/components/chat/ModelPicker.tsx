@@ -32,6 +32,8 @@ interface ModelPickerProps {
   /** Controlled open state (e.g. opened by a keyboard shortcut). */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Only these providers (group chats: no generic CLI). */
+  agents?: readonly AgentKind[];
   /** Classes of the scrolling list (small windows need a shorter one). */
   listClassName?: string;
 }
@@ -46,6 +48,7 @@ export const ModelPicker = memo(function ModelPicker({
   disabled,
   open: openProp,
   onOpenChange,
+  agents,
   listClassName,
 }: ModelPickerProps) {
   const [openState, setOpenState] = useState(false);
@@ -54,7 +57,8 @@ export const ModelPicker = memo(function ModelPicker({
     if (openProp === undefined) setOpenState(next);
     onOpenChange?.(next);
   };
-  const providers = useDeviceProviders(device);
+  const allProviders = useDeviceProviders(device);
+  const providers = agents ? allProviders.filter((p) => agents.includes(p.agent)) : allProviders;
   const loading = useDeviceModelsLoading(device);
 
   const current = findModel(providers, agent, model);

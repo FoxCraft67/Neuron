@@ -172,7 +172,11 @@ export function reduceTimeline(
     case "TurnSummary":
     case "ThreadTitleChanged":
     case "SubagentUpdate":
+    case "GroupStateChanged":
       return { items, missedMessage: false };
+    case "GroupItem":
+      if (indexOf(event.item.id) >= 0) return { items, missedMessage: false };
+      return { items: [...items, event.item], missedMessage: false };
     case "PermissionRequest":
       if (indexOf(event.requestId) >= 0) return { items, missedMessage: false };
       return {

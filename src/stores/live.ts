@@ -8,6 +8,7 @@ import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { ipc } from "@/lib/ipc";
+import { rememberGroup } from "@/lib/groupMembers";
 import { keepIfSame } from "@/lib/sameValue";
 import { statusMeta } from "@/lib/status";
 import { useAgentGraph } from "@/stores/agentGraph";
@@ -77,6 +78,7 @@ function isLiveRelevant(event: AgentEventEnvelope["event"]): boolean {
     case "TaskNotification":
     case "SubagentUpdate":
     case "TurnSummary":
+    case "GroupItem":
       return false;
     default:
       return true;
@@ -141,6 +143,7 @@ export const useLive = create<LiveState>((set, get) => ({
       let dockDismissed: Record<string, number> | null = null;
       let attention = state.attention;
       for (const s of summaries) {
+        rememberGroup(s);
         const prev = state.threads[s.id];
         if (didSummaryAdvance(prev, s)) {
           advancedIds.push(s.id);
@@ -172,7 +175,10 @@ export const useLive = create<LiveState>((set, get) => ({
           threads ??= { ...state.threads };
           threads[s.id] = kept;
         }
-        attention = reconcileAttentionOnHydrate(attention, s.id, prev?.status, next.status, focusedThreadId);
+        // A participant never asks for attention itself: its group does.
+        if (s.groupId === null) {
+          attention = reconcileAttentionOnHydrate(attention, s.id, prev?.status, next.status, focusedThreadId);
+        }
         // A dismissed thread re-enters the dock when a new run starts after it was closed.
         const dismissedAt = state.dockDismissed[s.id];
         if (
@@ -245,6 +251,7 @@ export const useLive = create<LiveState>((set, get) => ({
             const currentFocused = useUi.getState().focusedThreadId;
             if (
               after &&
+              after.groupId === null &&
               latestQueuedAttention !== null &&
               attentionFor(after.status) === latestQueuedAttention &&
               threadId !== currentFocused &&
@@ -335,6 +342,10 @@ export const useLive = create<LiveState>((set, get) => ({
         case "BackgroundTasksChanged":
           next = { ...next, backgroundTasks: event.running };
           break;
+        case "GroupStateChanged":
+          next = { ...next, group: event.group };
+          rememberGroup(next);
+          break;
         case "TaskPlanUpdated":
           next = { ...next, taskPlan: event.tasks };
           break;
@@ -342,7 +353,20 @@ export const useLive = create<LiveState>((set, get) => ({
           attention = clearThreadAttention(attention, threadId);
           break;
       }
-      return { threads: { ...state.threads, [threadId]: next }, attention, dockDismissed };
+      const threads = { ...state.threads, [threadId]: next };
+      if (t.groupId !== null) {
+        attention = state.attention;
+        // The group's totals are the sum of its participants'.
+        const group = threads[t.groupId];
+        if (group && event.kind === "TokenUsageUpdate") {
+          threads[t.groupId] = {
+            ...group,
+            tokens: group.tokens + event.delta.input + event.delta.output,
+            costUsd: group.costUsd + event.delta.costUsd,
+          };
+        }
+      }
+      return { threads, attention, dockDismissed };
     });
   },
 
@@ -442,9 +466,9 @@ export const useLive = create<LiveState>((set, get) => ({
   },
 }));
 
-/** Ids shown in the dock: active threads first (newest run first), then recently finished. */
+/** Ids shown in the dock: active threads first (newest run first), then recently finished. Groups, not their members. */
 export function selectDockIds(state: LiveState, now: number): string[] {
-  const all = Object.values(state.threads).filter((t) => !(t.id in state.dockDismissed));
+  const all = Object.values(state.threads).filter((t) => t.groupId === null && !(t.id in state.dockDismissed));
   const active = all
     .filter((t) => statusMeta(t.status).active)
     .sort((a, b) => b.runStartedAt - a.runStartedAt);

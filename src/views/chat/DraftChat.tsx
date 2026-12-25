@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DraftContextPreview } from "@/components/context/DraftContextPreview";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { Attachment } from "@/bindings/Attachment";
+import type { GroupMemberInput } from "@/bindings/GroupMemberInput";
 import type { RemoteHost } from "@/bindings/RemoteHost";
 import { FolderGit2, MessageSquarePlus } from "lucide-react";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { ChatSettingsBar } from "@/components/chat/ChatSettingsBar";
 import { DeviceBadge } from "@/components/ui/DeviceBadge";
 import { startChatWithDevices, validateCrossDevice } from "@/lib/crossDevice";
+import { GROUP_AGENTS, groupHandles } from "@/lib/group";
 import { deviceOfProject } from "@/lib/deviceRouting";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
@@ -24,9 +26,11 @@ import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 import { Composer } from "./Composer";
 import { DraftLaunchOptions } from "./DraftLaunchOptions";
+import { DraftParticipants } from "./DraftParticipants";
 import { t } from "@/i18n";
 
 const EMPTY_HOSTS: readonly RemoteHost[] = [];
+const NO_GUESTS: GroupMemberInput[] = [];
 
 /** Empty chat: pick model / reasoning / permissions, type, and the chat is created on send. */
 export function DraftChat({
@@ -70,6 +74,16 @@ export function DraftChat({
     if (!agent || defaults.agent === agent) return defaults;
     return { ...defaults, agent, model: null, effort: null };
   });
+  // The other agents of a group chat (the first one is the draft's own agent). This computer only.
+  const [addedGuests, setGuests] = useState<GroupMemberInput[]>(NO_GUESTS);
+  const canGroup =
+    !IS_PHONE_APP && aiDevice === null && workspaceDevice === null && GROUP_AGENTS.includes(settings.agent);
+  const guests = canGroup ? addedGuests : NO_GUESTS;
+  const isGroup = guests.length > 0;
+  const members = useMemo<GroupMemberInput[]>(
+    () => [{ agent: settings.agent, model: settings.model, effort: settings.effort }, ...guests],
+    [guests, settings.agent, settings.effort, settings.model],
+  );
   const [cwd, setCwd] = useState<string>("");
   const manualCwdRef = useRef(false);
 
@@ -155,24 +169,34 @@ export function DraftChat({
       }
       try {
         const wantedPlanBypass = settings.permissionMode === "plan" && Boolean(settings.planAutoApprove);
-        const chat = await startChatWithDevices({
-          input: {
-            agent: settings.agent,
-            cwd: projectId || workspaceDevice ? null : cwd || null,
-            model: settings.model,
-            effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
-            permissionMode: settings.permissionMode,
-            planAutoApprove: wantedPlanBypass,
-            title: null,
-            projectId,
-            prompt: text,
-            attachments,
-          },
-          aiDevice,
-          workspaceDevice,
-          project: project ?? null,
-          workspaceCwd: cwd || null,
-        });
+        const chat = isGroup
+          ? await ipc.createGroupChat({
+              members: members.map((m) => ({ ...m, effort: sanitizeEffort(deviceProviders, m.agent, m.model, m.effort) })),
+              cwd: projectId ? null : cwd || null,
+              projectId,
+              permissionMode: settings.permissionMode,
+              planAutoApprove: wantedPlanBypass,
+              prompt: text,
+              attachments,
+            })
+          : await startChatWithDevices({
+              input: {
+                agent: settings.agent,
+                cwd: projectId || workspaceDevice ? null : cwd || null,
+                model: settings.model,
+                effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
+                permissionMode: settings.permissionMode,
+                planAutoApprove: wantedPlanBypass,
+                title: null,
+                projectId,
+                prompt: text,
+                attachments,
+              },
+              aiDevice,
+              workspaceDevice,
+              project: project ?? null,
+              workspaceCwd: cwd || null,
+            });
         useLive.getState().hydrate([chat]);
         if (wantedPlanBypass && chat.planAutoApprove !== true) {
           toast({
@@ -190,8 +214,21 @@ export function DraftChat({
         return false;
       }
     },
-    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, deviceProviders, project, projectId, settings, workspaceDevice],
+    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, deviceProviders, isGroup, members, project, projectId, settings, workspaceDevice],
   );
+
+  const onMembers = useCallback(
+    ([first, ...rest]: GroupMemberInput[]) => {
+      if (first) onSettings({ ...settings, agent: first.agent, model: first.model, effort: first.effort });
+      setGuests(rest);
+    },
+    [onSettings, settings],
+  );
+  const mentionable = useMemo(() => {
+    if (!isGroup) return undefined;
+    const handles = groupHandles(members.map((m) => m.agent));
+    return members.map((m, i) => ({ handle: handles[i] ?? "", agent: m.agent }));
+  }, [isGroup, members]);
 
   const toggleSplit = useCallback(() => {
     setSplitDevices((prev) => {
@@ -214,8 +251,8 @@ export function DraftChat({
   );
 
   const toolbar = useMemo(
-    () => <ChatSettingsBar value={settings} onChange={onSettings} device={aiDevice} />,
-    [aiDevice, onSettings, settings],
+    () => <ChatSettingsBar value={settings} onChange={onSettings} device={aiDevice} permissionsOnly={isGroup} />,
+    [aiDevice, isGroup, onSettings, settings],
   );
 
   return (
@@ -245,6 +282,7 @@ export function DraftChat({
           )}
         </p>
         {projectId && <DraftContextPreview projectId={projectId} />}
+        {canGroup && <DraftParticipants members={members} onChange={onMembers} />}
         <DraftLaunchOptions
           inProject={projectId !== null}
           aiDevice={aiDevice}
@@ -260,7 +298,8 @@ export function DraftChat({
           crossError={crossCheck.ok ? null : (crossCheck.reason ?? null)}
         />
       </div>
-      {aiDevice === null && <AgentAccessNotice agent={settings.agent} />}
+      {aiDevice === null &&
+        [...new Set(members.map((m) => m.agent))].map((a) => <AgentAccessNotice key={a} agent={a} />)}
       <Composer
         threadId={null}
         projectId={projectId}
@@ -269,7 +308,10 @@ export function DraftChat({
         slashDevice={aiDevice}
         submit={submit}
         toolbar={toolbar}
-        placeholder={t(IS_PHONE_APP ? "chat.draftPlaceholderMobile" : "chat.draftPlaceholder")}
+        participants={mentionable}
+        placeholder={t(
+          isGroup ? "chat.groupPlaceholder" : IS_PHONE_APP ? "chat.draftPlaceholderMobile" : "chat.draftPlaceholder",
+        )}
         active={false}
         onSent={noop}
         showPill={false}

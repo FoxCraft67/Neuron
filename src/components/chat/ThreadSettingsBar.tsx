@@ -19,6 +19,7 @@ export const ThreadSettingsBar = memo(function ThreadSettingsBar({ threadId }: {
   const permissionMode = useLive((s) => s.threads[threadId]?.permissionMode ?? "manual");
   const planAutoApprove = useLive((s) => s.threads[threadId]?.planAutoApprove ?? false);
   const known = useLive((s) => threadId in s.threads);
+  const isGroup = useLive((s) => (s.threads[threadId]?.group ?? null) !== null);
   const device = deviceOfThread(threadId);
   const reqSeqRef = useRef(0);
 
@@ -59,6 +60,7 @@ export const ThreadSettingsBar = memo(function ThreadSettingsBar({ threadId }: {
       onChange={onChange}
       device={device}
       lockAgent
+      permissionsOnly={isGroup}
       disabled={!known}
     />
   );

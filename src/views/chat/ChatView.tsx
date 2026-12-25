@@ -1,15 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
-import { XCircle } from "lucide-react";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { AgentLogo } from "@/components/ui/AgentLogo";
 import type { ChatItem } from "@/bindings/ChatItem";
 import { useScrollRoot } from "@/components/shell/ScrollRoot";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { useHotkey } from "@/hooks/useHotkey";
 import { deviceOfThread } from "@/lib/deviceRouting";
-import { DISMISSIBLE_OVERLAY_SELECTOR } from "@/lib/mobileBackStack";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { statusMeta } from "@/lib/status";
 import { EMPTY_GRAPH_NODES, useAgentGraph } from "@/stores/agentGraph";
@@ -23,6 +18,9 @@ import { shouldShowPlanFollowUp } from "./planFollowUpGuard";
 import { Timeline } from "./Timeline";
 import { TimelineSkeleton } from "./TimelineSkeleton";
 import { useStickToBottom } from "./useStickToBottom";
+import { useStopOnEscape } from "./useStopOnEscape";
+import { GroupChatView } from "./group/GroupChatView";
+import { HistoryError } from "./HistoryError";
 import { AgentCursor } from "./AgentCursor";
 import { selectAnyRevealing, useReveal } from "@/stores/reveal";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -30,20 +28,21 @@ import "./chat.css";
 import { t } from "@/i18n";
 
 const EMPTY_ITEMS: ChatItem[] = [];
-/** Window within which a second Escape press confirms stopping the running agent. */
-const STOP_CONFIRM_MS = 600;
 
-export function ChatView({
-  threadId,
-  onBack,
-  viewTab: controlledViewTab,
-  onViewTabChange,
-}: {
+interface ChatViewProps {
   threadId: string;
   onBack?: () => void;
   viewTab?: ChatViewTab;
   onViewTabChange?: (tab: ChatViewTab) => void;
-}) {
+}
+
+/** An existing chat: with one agent, or a group of them. */
+export function ChatView(props: ChatViewProps) {
+  const isGroup = useLive((s) => (s.threads[props.threadId]?.group ?? null) !== null);
+  return isGroup ? <GroupChatView threadId={props.threadId} onBack={props.onBack} /> : <AgentChatView {...props} />;
+}
+
+function AgentChatView({ threadId, onBack, viewTab: controlledViewTab, onViewTabChange }: ChatViewProps) {
   const thread = useChat((s) => s.threads[threadId]);
   const threadStatus = useLive((s) => s.threads[threadId]?.status ?? "idle");
   const active = statusMeta(threadStatus).active;
@@ -87,60 +86,7 @@ export function ChatView({
     if (subagentCount === 0 && viewTab === "agents") setViewTab("chat");
   }, [subagentCount, viewTab, setViewTab]);
 
-  const [confirmStop, setConfirmStop] = useState(false);
-  const stopTimerRef = useRef<number | null>(null);
-  const stopArmedUntilRef = useRef(0);
-
-  const clearStopConfirm = useCallback(() => {
-    stopArmedUntilRef.current = 0;
-    if (stopTimerRef.current !== null) {
-      window.clearTimeout(stopTimerRef.current);
-      stopTimerRef.current = null;
-    }
-    setConfirmStop(false);
-  }, []);
-
-  useEffect(() => {
-    if (!active) clearStopConfirm();
-  }, [active, clearStopConfirm]);
-
-  useEffect(() => clearStopConfirm, [clearStopConfirm]);
-
-  // Double-Échap stops the running agent — never while typing in a non-empty composer, in a single-line input
-  // (chat rename), or while a dialog/menu/popover is open (they own Échap).
-  useHotkey(
-    "escape",
-    (e) => {
-      if (e.repeat || e.isComposing) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.tagName === "INPUT") return;
-      if (
-        target instanceof HTMLTextAreaElement &&
-        target.hasAttribute("data-composer") &&
-        target.value.trim().length > 0
-      ) {
-        return;
-      }
-      if (document.querySelector(`${DISMISSIBLE_OVERLAY_SELECTOR}, #slash-menu-listbox`)) {
-        return;
-      }
-      const now = performance.now();
-      if (now <= stopArmedUntilRef.current) {
-        clearStopConfirm();
-        void useChat.getState().stop(threadId);
-        return;
-      }
-      stopArmedUntilRef.current = now + STOP_CONFIRM_MS;
-      setConfirmStop(true);
-      if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
-      stopTimerRef.current = window.setTimeout(() => {
-        stopTimerRef.current = null;
-        stopArmedUntilRef.current = 0;
-        setConfirmStop(false);
-      }, STOP_CONFIRM_MS);
-    },
-    { enabled: active, allowInInputs: true },
-  );
+  const confirmStop = useStopOnEscape(threadId, active);
 
   const loaded = thread?.loaded ?? false;
   const loading = thread?.loading ?? false;
@@ -200,23 +146,7 @@ export function ChatView({
         {!loaded && (loading || thread === undefined) ? (
           <TimelineSkeleton />
         ) : !loaded && error ? (
-          <Alert variant="destructive" className="p-4">
-            <XCircle />
-            <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
-            <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
-              {error}
-            </AlertDescription>
-            <div className="col-start-2 mt-3">
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-foreground"
-                onClick={() => void useChat.getState().load(threadId, true)}
-              >
-                {t("common.retry")}
-              </Button>
-            </div>
-          </Alert>
+          <HistoryError threadId={threadId} error={error} />
         ) : loaded && items.length === 0 ? (
           <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
             <AgentLogo agent={agent} size={32} className="text-muted-foreground" />

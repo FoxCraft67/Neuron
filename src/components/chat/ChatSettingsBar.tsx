@@ -31,6 +31,8 @@ interface ChatSettingsBarProps {
   /** Existing chat: provider locked. */
   lockAgent?: boolean;
   disabled?: boolean;
+  /** Group chat: each participant has its own model, only the permissions are shared. */
+  permissionsOnly?: boolean;
 }
 
 const TRIGGER =
@@ -45,6 +47,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
   device = null,
   lockAgent,
   disabled,
+  permissionsOnly = false,
 }: ChatSettingsBarProps) {
   const providers = useDeviceProviders(device);
   const note = providers.find((p) => p.agent === value.agent)?.note;
@@ -94,7 +97,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
 
   return (
     <>
-      {IS_PHONE_APP ? (
+      {permissionsOnly ? null : IS_PHONE_APP ? (
         <MobileModelEffortSheet
           agent={value.agent}
           model={value.model}
@@ -119,7 +122,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
       {/* Generic CLIs: no reasoning level nor permission prompts. */}
       {value.agent !== "generic" && (
         <>
-          {!IS_PHONE_APP && (
+          {!IS_PHONE_APP && !permissionsOnly && (
             <EffortPicker
               agent={value.agent}
               model={value.model}
@@ -190,7 +193,7 @@ export const ChatSettingsBar = memo(function ChatSettingsBar({
                   </p>
                 </>
               )}
-              {note && (
+              {note && !permissionsOnly && (
                 <>
                   <DropdownMenuSeparator />
                   <p className="px-2 py-1.5 text-xs text-muted-foreground">{note}</p>

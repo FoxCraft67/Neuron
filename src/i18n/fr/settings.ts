@@ -172,6 +172,13 @@ const settings = {
   interChatDevicesNote:
     "Les agents atteignent aussi les chats des appareils que cet ordinateur pilote (Appareils), selon le niveau d'accès que chacun t'a accordé : lecture pour lire et attendre, chat pour écrire.",
 
+  // GroupChatCard
+  groupChatTitle: "Chats de groupe",
+  groupChatDescription: "Plusieurs IA dans une même conversation : elles se répondent et se répartissent le travail.",
+  groupTurnsLabel: "Autonomie des IA",
+  groupTurnsDescription:
+    "Tours que chaque IA peut enchaîner après ton message avant de t'attendre. S'applique aux nouveaux groupes.",
+
   // AgyMemoryLine
   agyConnected: "Antigravity connecté à la mémoire",
   agyDisconnected: "Antigravity déconnecté de la mémoire",

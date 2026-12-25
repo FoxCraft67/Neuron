@@ -31,6 +31,8 @@ import {
 } from "./timelineWindow";
 import { TurnMarker } from "./TurnMarker";
 import { UserMessage } from "./UserMessage";
+import { GroupNotice } from "./group/GroupNotice";
+import { GroupPost } from "./group/GroupPost";
 import { useLive } from "@/stores/live";
 import { t } from "@/i18n";
 
@@ -136,6 +138,10 @@ const TimelineItem = memo(function TimelineItem({
       return <CommandOutput item={item} />;
     case "turn":
       return <TurnMarker item={item} agent={agent} />;
+    case "group_post":
+      return <GroupPost item={item} threadId={threadId} fresh={fresh} />;
+    case "group_notice":
+      return <GroupNotice item={item} threadId={threadId} />;
     case "task_notification":
       return <TaskNotificationLine item={item} />;
     case "task_plan":
@@ -163,6 +169,8 @@ const ENTER: Record<ChatItem["kind"], string> = {
   turn: "animate-in fade-in-0 duration-500",
   task_notification: "animate-in fade-in-0 duration-300",
   task_plan: "",
+  group_post: "animate-in fade-in-0 slide-in-from-bottom-2 duration-300",
+  group_notice: "animate-in fade-in-0 duration-300",
 };
 
 /**
@@ -190,6 +198,7 @@ export const Timeline = memo(function Timeline({
   agent,
   active,
   hidden = false,
+  embedded = false,
 }: {
   items: ChatItem[];
   threadId: string;
@@ -197,6 +206,8 @@ export const Timeline = memo(function Timeline({
   active: boolean;
   /** Another view covers the conversation (Agents tab). */
   hidden?: boolean;
+  /** Part of a participant's work, shown inside a group chat: no plan card, no loading while scrolling. */
+  embedded?: boolean;
 }) {
   // Items present at first render (history) don't animate; only what arrives afterwards does.
   const initial = useRef<Set<string> | null>(null);
@@ -226,7 +237,7 @@ export const Timeline = memo(function Timeline({
   const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
   const pendingJumpRef = useRef<string | null>(null);
 
-  const taskPlan = useLive((s) => s.threads[threadId]?.taskPlan ?? EMPTY_PLAN);
+  const taskPlan = useLive((s) => (embedded ? EMPTY_PLAN : (s.threads[threadId]?.taskPlan ?? EMPTY_PLAN)));
 
   // Single O(N) pass over `items` (memoized by array ref) instead of four separate scans per render.
   const meta = useMemo(() => {
@@ -302,7 +313,7 @@ export const Timeline = memo(function Timeline({
 
   // Auto-prepend earlier turns when the user scrolls upward near the top of the scroller.
   useEffect(() => {
-    if (!scrollRoot || hiddenCount === 0) return;
+    if (embedded || !scrollRoot || hiddenCount === 0) return;
     let lastTop = scrollRoot.scrollTop;
     let armed = lastTop > PREPEND_TRIGGER_PX;
     let pending = false;
@@ -318,7 +329,7 @@ export const Timeline = memo(function Timeline({
     };
     scrollRoot.addEventListener("scroll", onScroll, { passive: true });
     return () => scrollRoot.removeEventListener("scroll", onScroll);
-  }, [scrollRoot, hiddenCount, expandWindow]);
+  }, [embedded, scrollRoot, hiddenCount, expandWindow]);
 
   const foldPlanTools = meta.hasPlanItems || taskPlan.length > 0 || active;
   const hasUser = meta.lastUserId !== null;

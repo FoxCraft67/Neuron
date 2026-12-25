@@ -93,7 +93,7 @@ export function LiveDock() {
 
 function DockInner() {
   const ids = useDockIds();
-  const activeCount = useLive((s) => Object.values(s.threads).filter((t) => STATUS[t.status].active).length);
+  const activeCount = useLive((s) => Object.values(s.threads).filter((t) => t.groupId === null && STATUS[t.status].active).length);
   const finishedIds = useLive(
     useShallow((s) => ids.filter((id) => s.threads[id] && !STATUS[s.threads[id].status].active)),
   );
