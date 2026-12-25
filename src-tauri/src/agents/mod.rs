@@ -112,7 +112,7 @@ pub enum SessionCommand {
     SetMode(String),
     /// Switch the model and/or reasoning effort of a running session live (Antigravity ACP).
     SetConfig { model: Option<String>, effort: Option<String> },
-    /// `/btw`: a question answered from the conversation without touching the current turn (Claude Code).
+    /// `/btw`: a question answered from the conversation without touching the current turn (Claude Code, Antigravity).
     SideQuestion { request_id: String, question: String, history: Vec<SideExchange> },
     /// Close stdin and terminate the process.
     Shutdown,

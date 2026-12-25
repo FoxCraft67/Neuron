@@ -3,8 +3,8 @@
 //! - Claude Code: `initialize` control request → `commands` (built-ins, skills, plugins) with descriptions, merged
 //!   with Neuron's local commands (`/skills`, `/plugin`, `/doctor`, `/hooks`, `/agents`, `/status`, `/cost`, `/help`).
 //! - Antigravity: `agy acp` → `available_commands_update` (built-ins + skills), merged with Neuron's local commands
-//!   (`/quota`, `/usage`, `/credits`, `/skills`, `/plugin`, `/mcp`, `/agents`, `/models`, `/changelog`, `/status`,
-//!   `/cost`, `/help`).
+//!   (`/btw`, `/quota`, `/usage`, `/credits`, `/skills`, `/plugin`, `/mcp`, `/agents`, `/models`, `/changelog`,
+//!   `/status`, `/cost`, `/help`).
 //! - Codex: `codex exec` has no native slash commands. Neuron offers `/review` (→ `codex exec review`), local
 //!   management commands (`/skills`, `/plugin`, `/mcp`, `/doctor`, `/features`, `/usage`, `/status`, `/cost`, `/help`),
 //!   Codex skills (`~/.codex/skills`, `~/.agents/skills`, `<cwd>/.agents/skills`, `<cwd>/.codex/skills`), and custom

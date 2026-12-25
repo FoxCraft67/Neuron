@@ -221,12 +221,13 @@ pub fn match_command(agent: AgentKind, text: &str) -> Option<LocalCommand> {
     Some(LocalCommand { name, args, mutates, invalidates_slash })
 }
 
-/// `/btw <question>` (Claude Code): the question, possibly empty. Asked apart from the turn, see
+/// `/btw <question>` (Claude Code, Antigravity): the question, possibly empty. Asked apart from the turn, see
 /// `AgentRegistry::ask_side_question`.
 pub fn side_question(agent: AgentKind, text: &str) -> Option<String> {
     let rest = text.trim().strip_prefix('/')?;
     let (name, question) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    (agent == AgentKind::ClaudeCode && name.eq_ignore_ascii_case("btw")).then(|| question.trim().to_string())
+    (matches!(agent, AgentKind::ClaudeCode | AgentKind::Antigravity) && name.eq_ignore_ascii_case("btw"))
+        .then(|| question.trim().to_string())
 }
 
 /// Commands the CLI session answers itself, but only once the current turn is over: while the agent works, Neuron runs
@@ -315,16 +316,19 @@ pub fn menu_commands(agent: AgentKind) -> Vec<SlashCommand> {
         Vec::new(),
     ));
 
+    if matches!(agent, AgentKind::ClaudeCode | AgentKind::Antigravity) {
+        list.push(cmd(
+            "btw",
+            "Poser une question à part, sans interrompre le travail en cours",
+            "Ask a side question without interrupting the current work",
+            Some("<question>"),
+            Command,
+            Vec::new(),
+        ));
+    }
+
     match agent {
         AgentKind::ClaudeCode => {
-            list.push(cmd(
-                "btw",
-                "Poser une question à part, sans interrompre le travail en cours",
-                "Ask a side question without interrupting the current work",
-                Some("<question>"),
-                Command,
-                Vec::new(),
-            ));
             list.push(cmd(
                 "plugin",
                 "Gérer les plugins Claude Code (liste, activer, installer, marketplace…)",
@@ -1315,6 +1319,12 @@ mod tests {
         );
         assert_eq!(side_question(AgentKind::ClaudeCode, "/btw").as_deref(), Some(""));
         assert_eq!(side_question(AgentKind::ClaudeCode, "/btwx a"), None);
+        assert_eq!(
+            side_question(AgentKind::Antigravity, "/btw what's \"x\"?\nand y").as_deref(),
+            Some("what's \"x\"?\nand y")
+        );
+        assert_eq!(side_question(AgentKind::Antigravity, "/btw").as_deref(), Some(""));
+        assert_eq!(side_question(AgentKind::Antigravity, "/btwx a"), None);
         assert_eq!(side_question(AgentKind::Codex, "/btw a"), None);
 
         // Claude's /usage goes to its session, except while a turn is running.

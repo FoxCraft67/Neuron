@@ -17,7 +17,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::agents::events::AgentKind;
-use crate::agents::{AgentAdapter, SessionHandle, SessionSpec, UserTurn};
+use crate::agents::{AgentAdapter, SessionHandle, SessionSpec, SideExchange, UserTurn};
 use crate::error::AppResult;
 
 /// Reasoning levels accepted by Antigravity (`thought_level` / model suffixes).
@@ -184,6 +184,45 @@ pub fn build_prompt_blocks(turn: &UserTurn) -> Vec<Value> {
         }));
     }
     blocks
+}
+
+/// Checks whether the `initialize` result advertises ACP `session/fork`.
+pub fn supports_fork(init_result: &Value) -> bool {
+    init_result
+        .pointer("/agentCapabilities/sessionCapabilities/fork")
+        .or_else(|| init_result.pointer("/agentCapabilities/session_capabilities/fork"))
+        .is_some_and(|v| !v.is_null())
+}
+
+/// Builds `session/fork` params for a `/btw` side question (no MCP servers, optional per-turn `messageId` anchor).
+pub fn fork_params(session_id: &str, cwd: &Path, message_id: Option<&str>) -> Value {
+    let mut params = serde_json::Map::new();
+    params.insert("sessionId".into(), json!(session_id));
+    params.insert("cwd".into(), json!(cwd.display().to_string()));
+    params.insert("mcpServers".into(), json!([]));
+    if let Some(mid) = message_id.map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("_meta".into(), json!({ "jetbrains": { "air": { "fork": { "messageId": mid } } } }));
+    }
+    Value::Object(params)
+}
+
+/// Formats a `/btw` side question (and earlier `/btw` exchanges of the chat) for a forked ACP session.
+pub fn build_side_question_prompt(question: &str, history: &[SideExchange]) -> String {
+    let mut out = String::from(
+        "This is a `/btw` side question, separate from the main conversation.\n\
+         Answer concisely using the conversation context. Do not call any tools, do not edit files, \
+         and do not answer or continue any unfinished request from the main turn. \
+         Reply in the same language as the question.\n",
+    );
+    if !history.is_empty() {
+        out.push_str("\nPrevious `/btw` exchanges in this chat:\n");
+        for ex in history {
+            out.push_str(&format!("- Question: {}\n  Answer: {}\n", ex.question.trim(), ex.response.trim()));
+        }
+    }
+    out.push_str("\nSide question:\n");
+    out.push_str(question.trim());
+    out
 }
 
 fn is_path_inside_attachments(input: &Value, attachments_root: &Path) -> bool {
@@ -418,5 +457,38 @@ mod tests {
             auto_permission_decision(true, "bypassPermissions", None, "neuron_remote.remote_run", &json!({})),
             Some(true)
         );
+    }
+
+    #[test]
+    fn builds_fork_params_and_side_question_prompt() {
+        assert!(supports_fork(&json!({ "agentCapabilities": { "sessionCapabilities": { "fork": {} } } })));
+        assert!(supports_fork(&json!({ "agentCapabilities": { "session_capabilities": { "fork": {} } } })));
+        assert!(!supports_fork(&json!({ "agentCapabilities": { "sessionCapabilities": { "fork": null } } })));
+        assert!(!supports_fork(&json!({})));
+
+        let unpinned = fork_params("s-1", Path::new("/repo"), None);
+        assert_eq!(unpinned["sessionId"], "s-1");
+        assert_eq!(unpinned["cwd"], "/repo");
+        assert_eq!(unpinned["mcpServers"], json!([]));
+        assert!(unpinned.get("_meta").is_none());
+
+        let pinned = fork_params("s-1", Path::new("/repo"), Some("step-3"));
+        assert_eq!(pinned.pointer("/_meta/jetbrains/air/fork/messageId"), Some(&json!("step-3")));
+
+        let blank = fork_params("s-1", Path::new("/repo"), Some("  "));
+        assert!(blank.get("_meta").is_none());
+
+        let simple = build_side_question_prompt("What is x?", &[]);
+        assert!(simple.contains("`/btw` side question"));
+        assert!(simple.contains("What is x?"));
+        assert!(!simple.contains("Previous `/btw` exchanges"));
+
+        let with_hist = build_side_question_prompt(
+            "And then?",
+            &[SideExchange { question: "Why x?".into(), response: "Because.".into() }],
+        );
+        assert!(with_hist.contains("Previous `/btw` exchanges"));
+        assert!(with_hist.contains("- Question: Why x?\n  Answer: Because."));
+        assert!(with_hist.ends_with("Side question:\nAnd then?"));
     }
 }

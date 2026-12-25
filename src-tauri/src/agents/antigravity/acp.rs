@@ -4,7 +4,7 @@
 //! handshake, version check, live `session/set_mode` / `session/set_config_option`, interactive
 //! `session/request_permission` routing, `session/cancel` interrupts, and `session/close` shutdown.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -12,25 +12,28 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::agents::antigravity::parser::{
     AcpParser, concrete_model_from_config_options, format_rpc_error, normalize_mcp_tool,
 };
 use crate::agents::antigravity::{
     MIN_ACP_VERSION, acp_args, acp_mode, auto_permission_decision, build_mcp_servers, build_prompt_blocks,
-    build_system_prompt, check_acp_version, split_model_effort,
+    build_side_question_prompt, build_system_prompt, check_acp_version, fork_params, split_model_effort, supports_fork,
 };
 use crate::agents::events::TokenUsage;
 use crate::agents::process::{THREAD_ID_ENV, command, spawn_error, spawn_tail};
 use crate::agents::{
-    AdapterEvent, PermissionDecision, SessionCommand, SessionHandle, SessionSpec, UserTurn, kill_process_tree,
+    AdapterEvent, PermissionDecision, SessionCommand, SessionHandle, SessionSpec, SideExchange, UserTurn,
+    kill_process_tree,
 };
 use crate::error::{AppError, AppResult};
 
 const CLOSE_GRACE: Duration = Duration::from_millis(400);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+const SIDE_QUESTION_TIMEOUT: Duration = Duration::from_secs(170);
+const CLEAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 struct PendingPermission {
@@ -47,6 +50,12 @@ enum Phase {
 struct ActivePrompt {
     req_id: u64,
     started_at: Instant,
+}
+
+struct SideQuestionReq {
+    request_id: String,
+    question: String,
+    history: Vec<SideExchange>,
 }
 
 /// Spawn one `agy acp --stdio` process and return a [`SessionHandle`] wired to its JSON-RPC event loop.
@@ -82,9 +91,10 @@ pub fn start_session(binary: &str, spec: &SessionSpec) -> AppResult<SessionHandl
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<AdapterEvent>();
     let tail_rx = spawn_tail(stderr);
 
+    let binary = binary.to_string();
     let spec = spec.clone();
     tauri::async_runtime::spawn(async move {
-        run_loop(child, stdin, stdout, tail_rx, spec, cmd_rx, ev_tx).await;
+        run_loop(binary, child, stdin, stdout, tail_rx, spec, cmd_rx, ev_tx).await;
     });
 
     Ok(SessionHandle { commands: cmd_tx, events: ev_rx, pid, turn_pid: None })
@@ -166,7 +176,9 @@ fn attachments_root(dir: Option<&Path>) -> Option<PathBuf> {
     dir.map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop(
+    binary: String,
     mut child: Child,
     mut stdin: tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
@@ -191,9 +203,12 @@ async fn run_loop(
     let att_root = attachments_root(spec.attachments_dir.as_deref());
 
     let mut pending_prompts: VecDeque<UserTurn> = VecDeque::new();
+    let mut pending_side_questions: VecDeque<SideQuestionReq> = VecDeque::new();
     let mut active_prompt: Option<ActivePrompt> = None;
+    let mut last_completed_message_id: Option<String> = None;
     let mut pending_perms: HashMap<String, PendingPermission> = HashMap::new();
     let mut config_req_ids: Vec<u64> = Vec::new();
+    let (side_cancel_tx, side_cancel_rx) = watch::channel(false);
     let mut shutdown_requested = false;
     let mut startup_error_emitted = false;
 
@@ -520,6 +535,9 @@ async fn run_loop(
 
                         // Dispatch the first queued prompt immediately now that the session is ready.
                         if let Some(turn) = pending_prompts.pop_front() {
+                            if last_completed_message_id.is_none() {
+                                last_completed_message_id = parser.last_message_id().map(str::to_string);
+                            }
                             let pid_req = alloc_id();
                             let prompt_req = json!({
                                 "jsonrpc": "2.0",
@@ -535,6 +553,21 @@ async fn run_loop(
                             } else {
                                 break 'main;
                             }
+                        }
+
+                        while let Some(req) = pending_side_questions.pop_front() {
+                            let fork_after = active_prompt.is_some().then(|| last_completed_message_id.clone()).flatten();
+                            spawn_side_question(
+                                binary.clone(),
+                                spec.clone(),
+                                session_id.clone(),
+                                fork_after,
+                                desired_model.clone(),
+                                desired_effort.clone(),
+                                req,
+                                ev_tx.clone(),
+                                side_cancel_rx.clone(),
+                            );
                         }
                     }
                     Phase::Ready { session_id, .. } => {
@@ -558,6 +591,11 @@ async fn run_loop(
                                 if ev_tx.send(ev).is_err() {
                                     break 'main;
                                 }
+                            }
+                            if error.is_none()
+                                && let Some(mid) = parser.last_message_id()
+                            {
+                                last_completed_message_id = Some(mid.to_string());
                             }
                             if let Some(next_turn) = pending_prompts.pop_front() {
                                 let pid_req = alloc_id();
@@ -590,6 +628,9 @@ async fn run_loop(
                     SessionCommand::Prompt(turn) => {
                         match &phase {
                             Phase::Ready { session_id, .. } if active_prompt.is_none() => {
+                                if last_completed_message_id.is_none() {
+                                    last_completed_message_id = parser.last_message_id().map(str::to_string);
+                                }
                                 let pid_req = alloc_id();
                                 let prompt_req = json!({
                                     "jsonrpc": "2.0",
@@ -691,7 +732,26 @@ async fn run_loop(
                             break 'main;
                         }
                     }
-                    SessionCommand::SideQuestion { .. } => {}
+                    SessionCommand::SideQuestion { request_id, question, history } => {
+                        let req = SideQuestionReq { request_id, question, history };
+                        if let Phase::Ready { session_id, .. } = &phase {
+                            let fork_after =
+                                active_prompt.is_some().then(|| last_completed_message_id.clone()).flatten();
+                            spawn_side_question(
+                                binary.clone(),
+                                spec.clone(),
+                                session_id.clone(),
+                                fork_after,
+                                desired_model.clone(),
+                                desired_effort.clone(),
+                                req,
+                                ev_tx.clone(),
+                                side_cancel_rx.clone(),
+                            );
+                        } else {
+                            pending_side_questions.push_back(req);
+                        }
+                    }
                     SessionCommand::Shutdown => {
                         shutdown_requested = true;
                         if let Phase::Ready { session_id, .. } = &phase {
@@ -721,6 +781,7 @@ async fn run_loop(
         }
     }
 
+    let _ = side_cancel_tx.send(true);
     drop(stdin);
     let code = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
         Ok(res) => res.ok().and_then(|s| s.code()),
@@ -768,4 +829,417 @@ async fn run_loop(
     }
 
     let _ = ev_tx.send(AdapterEvent::Exited { code, stderr_tail });
+}
+
+fn initialize_request(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": { "readTextFile": false, "writeTextFile": false },
+                "terminal": false,
+            },
+            "clientInfo": {
+                "name": "Neuron",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    })
+}
+
+async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
+    if *cancel_rx.borrow() {
+        return;
+    }
+    while cancel_rx.changed().await.is_ok() {
+        if *cancel_rx.borrow() {
+            return;
+        }
+    }
+}
+
+async fn clean_fork_conversation(binary: &str, fork_id: &str, cwd: &Path) {
+    let args = ["conversations".to_string(), "clean".to_string(), "-y".to_string(), fork_id.to_string()];
+    let mut cmd = command(binary, &args, cwd);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let _ = tokio::time::timeout(CLEAN_TIMEOUT, child.wait()).await;
+        }
+        Err(err) => {
+            tracing::debug!(fork = %fork_id, %err, "failed to run agy conversations clean");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_side_question(
+    binary: String,
+    spec: SessionSpec,
+    parent_session_id: String,
+    fork_after: Option<String>,
+    desired_model: Option<String>,
+    desired_effort: Option<String>,
+    req: SideQuestionReq,
+    ev_tx: mpsc::UnboundedSender<AdapterEvent>,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let request_id = req.request_id.clone();
+        let answer = run_side_question(
+            &binary,
+            &spec,
+            &parent_session_id,
+            fork_after.as_deref(),
+            desired_model.as_deref(),
+            desired_effort.as_deref(),
+            &req.question,
+            &req.history,
+            &mut cancel_rx,
+        )
+        .await;
+        if !*cancel_rx.borrow() {
+            let _ = ev_tx.send(AdapterEvent::SideAnswer { request_id, answer });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_side_question(
+    binary: &str,
+    spec: &SessionSpec,
+    parent_session_id: &str,
+    fork_after: Option<&str>,
+    desired_model: Option<&str>,
+    desired_effort: Option<&str>,
+    question: &str,
+    history: &[SideExchange],
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<String, String> {
+    let args = acp_args(spec);
+    let mut cmd = command(binary, &args, &spec.cwd);
+    cmd.kill_on_drop(true);
+    let mut child: Child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| spawn_error(binary, err).to_string())?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(crate::tr!("pipes du processus indisponibles", "process pipes unavailable"));
+    };
+    let _tail_rx = spawn_tail(stderr);
+    let mut lines = BufReader::new(stdout).lines();
+    let mut next_id: u64 = 1;
+    let mut fork_sid: Option<String> = None;
+
+    let outcome = tokio::select! {
+        res = side_question_session(
+            &mut stdin,
+            &mut lines,
+            &mut next_id,
+            &spec.cwd,
+            parent_session_id,
+            fork_after,
+            desired_model,
+            desired_effort,
+            question,
+            history,
+            &mut fork_sid,
+        ) => res,
+        _ = wait_cancelled(cancel_rx) => Err(crate::tr!(
+            "la session de l'agent s'est arrêtée avant de répondre",
+            "the agent session stopped before answering"
+        )),
+        _ = tokio::time::sleep(SIDE_QUESTION_TIMEOUT) => Err(crate::tr!(
+            "pas de réponse à /btw",
+            "no answer to /btw"
+        )),
+    };
+
+    if let Some(ref fid) = fork_sid {
+        let close_id = next_id;
+        let close_req = json!({
+            "jsonrpc": "2.0",
+            "id": close_id,
+            "method": "session/close",
+            "params": { "sessionId": fid }
+        });
+        if write_json(&mut stdin, &close_req).await {
+            let _ = tokio::time::timeout(CLOSE_GRACE, async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(v) = serde_json::from_str::<Value>(line.trim())
+                        && v.get("id").and_then(Value::as_u64) == Some(close_id)
+                    {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
+    }
+    drop(stdin);
+    if tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_err() {
+        if let Some(pid) = child.id() {
+            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+        } else {
+            let _ = child.kill().await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    }
+    if let Some(fid) = fork_sid
+        && spec.remote_mcp.is_none()
+    {
+        clean_fork_conversation(binary, &fid, &spec.cwd).await;
+    }
+
+    outcome
+}
+
+enum SidePhase {
+    Initializing { init_req_id: u64 },
+    Forking { fork_req_id: u64, tried_unpinned: bool },
+    Configuring { pending_cfg: HashSet<u64>, session_id: String },
+    Prompting { prompt_req_id: u64, session_id: String, answer: String },
+}
+
+async fn send_side_prompt(
+    stdin: &mut tokio::process::ChildStdin,
+    next_id: &mut u64,
+    session_id: String,
+    question: &str,
+    history: &[SideExchange],
+) -> Result<SidePhase, String> {
+    let prompt_req_id = *next_id;
+    *next_id += 1;
+    let prompt_req = json!({
+        "jsonrpc": "2.0",
+        "id": prompt_req_id,
+        "method": "session/prompt",
+        "params": {
+            "sessionId": session_id,
+            "prompt": [{ "type": "text", "text": build_side_question_prompt(question, history) }],
+        }
+    });
+    if !write_json(stdin, &prompt_req).await {
+        return Err(crate::tr!(
+            "Antigravity (`agy acp`) s'est arrêté avant de répondre à /btw.",
+            "Antigravity (`agy acp`) stopped before answering /btw."
+        ));
+    }
+    Ok(SidePhase::Prompting { prompt_req_id, session_id, answer: String::new() })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn side_question_session(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    next_id: &mut u64,
+    cwd: &Path,
+    parent_session_id: &str,
+    fork_after: Option<&str>,
+    desired_model: Option<&str>,
+    desired_effort: Option<&str>,
+    question: &str,
+    history: &[SideExchange],
+    fork_sid: &mut Option<String>,
+) -> Result<String, String> {
+    let stopped = || {
+        crate::tr!(
+            "Antigravity (`agy acp`) s'est arrêté avant de répondre à /btw.",
+            "Antigravity (`agy acp`) stopped before answering /btw."
+        )
+    };
+    let init_req_id = *next_id;
+    *next_id += 1;
+    if !write_json(stdin, &initialize_request(init_req_id)).await {
+        return Err(stopped());
+    }
+    let mut phase = SidePhase::Initializing { init_req_id };
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        let has_method = msg.get("method").and_then(Value::as_str);
+        let has_id = msg.get("id").is_some();
+
+        if let (Some(method), true) = (has_method, has_id) {
+            let rpc_id = msg["id"].clone();
+            let reply = if method == "session/request_permission" {
+                let options = msg.pointer("/params/options").and_then(Value::as_array).cloned().unwrap_or_default();
+                permission_reply(rpc_id, &options, false)
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": { "code": -32601, "message": format!("Method not supported: {method}") }
+                })
+            };
+            let _ = write_json(stdin, &reply).await;
+            continue;
+        }
+
+        if let Some(method) = has_method {
+            if method == "session/update"
+                && let SidePhase::Prompting { session_id, answer, .. } = &mut phase
+                && msg.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id.as_str())
+                && msg.pointer("/params/update/sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk")
+                && let Some(text) = msg.pointer("/params/update/content/text").and_then(Value::as_str)
+            {
+                answer.push_str(text);
+            }
+            continue;
+        }
+
+        let Some(resp_id) = msg.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let result = msg.get("result");
+        let error = msg.get("error");
+        let mut next_phase: Option<SidePhase> = None;
+
+        match &mut phase {
+            SidePhase::Initializing { init_req_id } if resp_id == *init_req_id => {
+                if let Some(err) = error {
+                    return Err(format_rpc_error(err));
+                }
+                let version = result.and_then(|r| r.pointer("/agentInfo/version")).and_then(Value::as_str);
+                check_acp_version(version)?;
+                if !result.is_some_and(supports_fork) {
+                    return Err(crate::tr!(
+                        "Ta version d'Antigravity CLI ne supporte pas `session/fork` (requis pour /btw). Mets-le à jour avec `agy update`.",
+                        "Your Antigravity CLI version does not support `session/fork` (required for /btw). Update it with `agy update`."
+                    ));
+                }
+                let fork_req_id = *next_id;
+                *next_id += 1;
+                let fork_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": fork_req_id,
+                    "method": "session/fork",
+                    "params": fork_params(parent_session_id, cwd, fork_after),
+                });
+                if !write_json(stdin, &fork_req).await {
+                    return Err(stopped());
+                }
+                next_phase = Some(SidePhase::Forking { fork_req_id, tried_unpinned: fork_after.is_none() });
+            }
+            SidePhase::Forking { fork_req_id, tried_unpinned } if resp_id == *fork_req_id => {
+                if let Some(err) = error {
+                    if !*tried_unpinned && err.get("code").and_then(Value::as_i64) == Some(-32602) {
+                        let retry_id = *next_id;
+                        *next_id += 1;
+                        let fork_req = json!({
+                            "jsonrpc": "2.0",
+                            "id": retry_id,
+                            "method": "session/fork",
+                            "params": fork_params(parent_session_id, cwd, None),
+                        });
+                        if !write_json(stdin, &fork_req).await {
+                            return Err(stopped());
+                        }
+                        next_phase = Some(SidePhase::Forking { fork_req_id: retry_id, tried_unpinned: true });
+                    } else {
+                        return Err(format_rpc_error(err));
+                    }
+                } else {
+                    let Some(session_id) = result
+                        .and_then(|r| r.get("sessionId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                    else {
+                        return Err(crate::tr!(
+                            "Identifiant de session ACP manquant lors du fork.",
+                            "Missing ACP sessionId when forking session."
+                        ));
+                    };
+                    *fork_sid = Some(session_id.clone());
+
+                    let cfg_opts = result
+                        .and_then(|r| r.get("configOptions"))
+                        .and_then(Value::as_array)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let default_model = config_current_value(cfg_opts, "model");
+                    let default_thought = config_current_value(cfg_opts, "thought_level");
+                    let (target_model, target_thought) = split_model_effort(desired_model, desired_effort);
+                    let mut pending_cfg = HashSet::new();
+
+                    if let Some(m) = target_model.as_deref()
+                        && default_model.as_deref() != Some(m)
+                    {
+                        let cid = *next_id;
+                        *next_id += 1;
+                        pending_cfg.insert(cid);
+                        let req = json!({
+                            "jsonrpc": "2.0",
+                            "id": cid,
+                            "method": "session/set_config_option",
+                            "params": { "sessionId": session_id, "configId": "model", "value": m }
+                        });
+                        if !write_json(stdin, &req).await {
+                            return Err(stopped());
+                        }
+                    }
+                    if let Some(lvl) = target_thought.as_deref()
+                        && default_thought.as_deref() != Some(lvl)
+                    {
+                        let cid = *next_id;
+                        *next_id += 1;
+                        pending_cfg.insert(cid);
+                        let req = json!({
+                            "jsonrpc": "2.0",
+                            "id": cid,
+                            "method": "session/set_config_option",
+                            "params": { "sessionId": session_id, "configId": "thought_level", "value": lvl }
+                        });
+                        if !write_json(stdin, &req).await {
+                            return Err(stopped());
+                        }
+                    }
+
+                    next_phase = Some(if pending_cfg.is_empty() {
+                        send_side_prompt(stdin, next_id, session_id, question, history).await?
+                    } else {
+                        SidePhase::Configuring { pending_cfg, session_id }
+                    });
+                }
+            }
+            SidePhase::Configuring { pending_cfg, session_id } => {
+                if pending_cfg.remove(&resp_id) {
+                    if let Some(err) = error {
+                        tracing::debug!(%err, "agy acp /btw config reply error");
+                    }
+                    if pending_cfg.is_empty() {
+                        let sid = std::mem::take(session_id);
+                        next_phase = Some(send_side_prompt(stdin, next_id, sid, question, history).await?);
+                    }
+                }
+            }
+            SidePhase::Prompting { prompt_req_id, answer, .. } if resp_id == *prompt_req_id => {
+                if let Some(err) = error {
+                    return Err(format_rpc_error(err));
+                }
+                return Ok(answer.trim().to_string());
+            }
+            _ => {}
+        }
+
+        if let Some(p) = next_phase {
+            phase = p;
+        }
+    }
+
+    Err(stopped())
 }
