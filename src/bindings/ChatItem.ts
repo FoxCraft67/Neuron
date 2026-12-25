@@ -2,6 +2,9 @@
 import type { AccessIssue } from "./AccessIssue";
 import type { Attachment } from "./Attachment";
 import type { FileChange } from "./FileChange";
+import type { GroupAuthor } from "./GroupAuthor";
+import type { GroupNoticeLevel } from "./GroupNoticeLevel";
+import type { GroupWork } from "./GroupWork";
 import type { InterChatOrigin } from "./InterChatOrigin";
 import type { PermissionState } from "./PermissionState";
 import type { PlanTask } from "./PlanTask";
@@ -24,4 +27,12 @@ issue: AccessIssue | null, } | { "kind": "command", id: string, name: string, ou
 /**
  * Effective permission mode the turn ran under (`"plan"` only when the turn stayed in Plan mode).
  */
-permissionMode?: string, } | { "kind": "task_notification", id: string, status: ToolStatus, summary: string, ts: number, } | { "kind": "task_plan", id: string, tasks: Array<PlanTask>, };
+permissionMode?: string, } | { "kind": "task_notification", id: string, status: ToolStatus, summary: string, ts: number, } | { "kind": "task_plan", id: string, tasks: Array<PlanTask>, } | { "kind": "group_post", id: string, author: GroupAuthor, text: string, 
+/**
+ * What it did to get there (steps read on demand).
+ */
+work: GroupWork | null, ts: number, } | { "kind": "group_notice", id: string, level: GroupNoticeLevel, 
+/**
+ * Participant it is about.
+ */
+author: GroupAuthor | null, text: string, ts: number, };

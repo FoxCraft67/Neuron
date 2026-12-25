@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::commands::{dashboard, extensions, memory, projects, threads};
+use crate::commands::{dashboard, extensions, groups, memory, projects, threads};
 use crate::db::remote::AccessLevel;
 use crate::error::{AppError, AppResult};
 use crate::state::{AppState, Shared};
@@ -44,6 +44,7 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
         | "list_threads"
         | "get_thread"
         | "get_thread_history"
+        | "get_group_work"
         | "get_thread_subagents"
         | "running_threads"
         | "prompt_history"
@@ -137,6 +138,8 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
             }
         }
         "paste_attachment"
+        | "continue_group"
+        | "set_group_turns"
         | "stop_thread"
         | "rename_thread"
         | "restore_thread"
@@ -308,6 +311,13 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
             )
             .await?,
         ),
+        "continue_group" => json(groups::continue_group_inner(state, arg(a, "threadId")?, arg(a, "memberId")?).await?),
+        "set_group_turns" => {
+            json(groups::set_group_turns_inner(state, arg(a, "threadId")?, arg(a, "maxTurns")?).await?)
+        }
+        "get_group_work" => {
+            json(groups::get_group_work_inner(state, arg(a, "memberId")?, arg(a, "fromSeq")?, arg(a, "toSeq")?).await?)
+        }
         "stop_thread" => json(threads::stop_thread_inner(state, arg(a, "threadId")?).await?),
         "get_thread_history" => json(threads::get_thread_history_inner(state, arg(a, "threadId")?).await?),
         "get_thread_subagents" => json(threads::get_thread_subagents_inner(state, arg(a, "threadId")?).await?),

@@ -26,6 +26,7 @@ pub struct AppSettings {
     pub quick_launcher: QuickLauncherSettings,
     pub updates: UpdateSettings,
     pub inter_chat: InterChatSettings,
+    pub group_chat: GroupChatSettings,
     pub appearance: AppearanceSettings,
 }
 
@@ -41,6 +42,7 @@ impl Default for AppSettings {
             quick_launcher: QuickLauncherSettings::default(),
             updates: UpdateSettings::default(),
             inter_chat: InterChatSettings::default(),
+            group_chat: GroupChatSettings::default(),
             appearance: AppearanceSettings::default(),
         }
     }
@@ -236,6 +238,24 @@ impl Default for InterChatSettings {
     }
 }
 
+/// Group chats (several agents in one conversation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct GroupChatSettings {
+    /// Turns each agent may take after a message of the user before the group pauses.
+    pub max_turns: u32,
+}
+
+/// Bounds of [`GroupChatSettings::max_turns`].
+pub const GROUP_TURNS: std::ops::RangeInclusive<u32> = 1..=30;
+
+impl Default for GroupChatSettings {
+    fn default() -> Self {
+        Self { max_turns: 6 }
+    }
+}
+
 /// A command-line tool driven as an agent: one process per message, output streamed as text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -285,6 +305,7 @@ fn slug(s: &str) -> String {
 /// Validate + normalize, then store. Returns what was stored.
 pub fn save(conn: &Connection, mut next: AppSettings) -> AppResult<AppSettings> {
     next.idle_shutdown_minutes = next.idle_shutdown_minutes.min(24 * 60);
+    next.group_chat.max_turns = next.group_chat.max_turns.clamp(*GROUP_TURNS.start(), *GROUP_TURNS.end());
     let mut seen = std::collections::HashSet::new();
     for p in &mut next.generic_clis {
         p.name = p.name.trim().to_string();

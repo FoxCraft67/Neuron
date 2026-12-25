@@ -38,6 +38,8 @@ pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod env_path;
 #[cfg(feature = "desktop")]
+pub mod group;
+#[cfg(feature = "desktop")]
 pub mod interchat;
 #[cfg(feature = "desktop")]
 mod launch;

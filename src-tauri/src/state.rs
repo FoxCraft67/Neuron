@@ -74,6 +74,8 @@ pub struct AppState {
     pub remote: Arc<crate::remote::Remote>,
     /// Authentication tokens for the local control channel (admin CLI token + scoped in-memory MCP tokens).
     pub control_auth: Arc<crate::control::ControlAuth>,
+    /// Group chats: who speaks next (see `crate::group`).
+    pub groups: crate::group::Groups,
     /// Event destination (desktop WebView + remote hub, or remote hub only when headless).
     pub events: Arc<dyn EventSink>,
     pub paths: AppPaths,
@@ -121,6 +123,7 @@ impl AppState {
 
         // No agent process survives a restart: threads left active become idle.
         let reset = db.blocking(|c| threads::reset_stale_active(c, now_ms()))?;
+        db.blocking(|c| crate::db::groups::pause_interrupted(c))?;
         if reset > 0 {
             tracing::info!(reset, "stale active threads reset");
         }
@@ -146,11 +149,15 @@ impl AppState {
         let remote = Arc::new(crate::remote::Remote::new(paths.data_dir.clone()));
         let control_auth = Arc::new(crate::control::ControlAuth::new());
 
+        // Group chats follow what their participants do from the events they emit.
+        let (groups, events) = crate::group::Groups::new(events);
+
         Ok(Self {
             db,
             agents: Arc::new(AgentRegistry::new(mcp, Arc::clone(&control_auth))),
             remote,
             control_auth,
+            groups,
             events,
             paths,
             setup_ms: as_u64(started.elapsed().as_millis()),

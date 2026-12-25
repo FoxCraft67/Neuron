@@ -163,6 +163,26 @@ pub enum ChatItem {
         id: String,
         tasks: Vec<crate::agents::events::PlanTask>,
     },
+    /// Group chat: a participant's message.
+    GroupPost {
+        id: String,
+        author: crate::db::groups::GroupAuthor,
+        text: String,
+        /// What it did to get there (steps read on demand).
+        work: Option<crate::db::groups::GroupWork>,
+        #[ts(type = "number")]
+        ts: i64,
+    },
+    /// Group chat: a line written by Neuron (an agent failed, two agents on the same file…).
+    GroupNotice {
+        id: String,
+        level: crate::db::groups::GroupNoticeLevel,
+        /// Participant it is about.
+        author: Option<crate::db::groups::GroupAuthor>,
+        text: String,
+        #[ts(type = "number")]
+        ts: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -324,6 +344,11 @@ pub fn close_background_tool_ids(conn: &Connection, ids: &[String], ts: i64) -> 
 }
 
 pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
+    history_range(conn, thread_id, 0, i64::MAX)
+}
+
+/// Timeline items whose position is within `from..=to`.
+pub fn history_range(conn: &Connection, thread_id: &str, from: i64, to: i64) -> AppResult<Vec<ChatItem>> {
     let alive = conn
         .query_row("SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL", [thread_id], |_| Ok(()))
         .optional()?
@@ -333,13 +358,13 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
     }
     let mut stmt = conn.prepare_cached(
         "SELECT seq, 'm' AS src, id, role, content, meta_json, created_at, NULL, NULL, NULL, NULL
-           FROM messages WHERE thread_id = ?1
+           FROM messages WHERE thread_id = ?1 AND seq BETWEEN ?2 AND ?3
          UNION ALL
          SELECT seq, 't', id, name, input_json, NULL, started_at, status, output, ended_at, changes_json
-           FROM tool_calls WHERE thread_id = ?1
+           FROM tool_calls WHERE thread_id = ?1 AND COALESCE(seq, 0) BETWEEN ?2 AND ?3
          ORDER BY 1",
     )?;
-    let rows = stmt.query_map([thread_id], |r| {
+    let rows = stmt.query_map(params![thread_id, from, to], |r| {
         let src: String = r.get(1)?;
         let id: String = r.get(2)?;
         if src == "t" {
@@ -432,7 +457,30 @@ pub fn history(conn: &Connection, thread_id: &str) -> AppResult<Vec<ChatItem>> {
                     .unwrap_or_default();
                 ChatItem::TaskPlan { id, tasks }
             }
-            _ => ChatItem::Text { id, text: content, streaming: false },
+            "group_notice" => {
+                let field = |key: &str| meta.as_ref().and_then(|m| m.pointer(key)).cloned().unwrap_or(Value::Null);
+                ChatItem::GroupNotice {
+                    id,
+                    level: serde_json::from_value(field("/notice/level"))
+                        .unwrap_or(crate::db::groups::GroupNoticeLevel::Info),
+                    author: serde_json::from_value(field("/notice/author")).ok(),
+                    text: content,
+                    ts,
+                }
+            }
+            _ => {
+                let group = |key: &str| meta.as_ref().and_then(|m| m.pointer(key)).cloned();
+                match group("/group/author").and_then(|a| serde_json::from_value(a).ok()) {
+                    Some(author) => ChatItem::GroupPost {
+                        id,
+                        author,
+                        text: content,
+                        work: group("/group/work").and_then(|w| serde_json::from_value(w).ok()),
+                        ts,
+                    },
+                    None => ChatItem::Text { id, text: content, streaming: false },
+                }
+            }
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -604,7 +652,7 @@ pub fn search_messages_scoped(
                  JOIN threads t ON t.id = m.thread_id
                  WHERE messages_fts MATCH ?1
                    AND m.role IN ('user', 'assistant')
-                   AND t.deleted_at IS NULL
+                   AND t.deleted_at IS NULL AND t.group_id IS NULL
                  ORDER BY bm25(messages_fts), m.created_at DESC
                  LIMIT ?2",
             )?;
@@ -621,7 +669,7 @@ pub fn search_messages_scoped(
                  JOIN threads t ON t.id = m.thread_id
                  WHERE messages_fts MATCH ?1
                    AND m.role IN ('user', 'assistant')
-                   AND t.deleted_at IS NULL
+                   AND t.deleted_at IS NULL AND t.group_id IS NULL
                    AND t.project_id = ?2
                  ORDER BY bm25(messages_fts), m.created_at DESC
                  LIMIT ?3",
@@ -639,7 +687,7 @@ pub fn search_messages_scoped(
                  JOIN threads t ON t.id = m.thread_id
                  WHERE messages_fts MATCH ?1
                    AND m.role IN ('user', 'assistant')
-                   AND t.deleted_at IS NULL
+                   AND t.deleted_at IS NULL AND t.group_id IS NULL
                    AND t.project_id IS NULL
                  ORDER BY bm25(messages_fts), m.created_at DESC
                  LIMIT ?2",

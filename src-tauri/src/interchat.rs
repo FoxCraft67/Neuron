@@ -282,6 +282,20 @@ fn ensure_project_scope(
     Ok(())
 }
 
+/// The chats of a group's participants belong to it, and a participant already is in its group.
+fn refuse_group_member(caller: Option<&CallerInfo>, target: &ThreadSummary) -> AppResult<()> {
+    if target.group_id.is_some() {
+        return Err(AppError::NotFound(crate::tr!("chat introuvable : {}", "chat not found: {}", target.id)));
+    }
+    if caller.is_some_and(|c| c.thread.group_id.as_ref() == Some(&target.id)) {
+        return Err(AppError::Invalid(crate::tr!(
+            "c'est ton propre chat de groupe : utilise neuron_group",
+            "this is your own group chat: use neuron_group"
+        )));
+    }
+    Ok(())
+}
+
 struct CallerInfo {
     thread: ThreadSummary,
     turn_message_id: String,
@@ -319,7 +333,8 @@ fn load_caller(conn: &rusqlite::Connection, caller_thread_id: Option<&str>) -> A
 fn build_origin(caller: Option<&CallerInfo>, caller_agent: Option<AgentKind>) -> InterChatOrigin {
     match caller {
         Some(info) => InterChatOrigin {
-            from_thread_id: info.thread.id.clone(),
+            // A group's participant writes for its group: that is the chat the user can open.
+            from_thread_id: info.thread.group_id.clone().unwrap_or_else(|| info.thread.id.clone()),
             from_title: display_title(&info.thread.title),
             from_agent: info.thread.agent,
             depth: info.depth,
@@ -376,6 +391,7 @@ pub async fn chats_send(state: &Shared, input: ChatsSendInput) -> AppResult<Chat
                 let target = threads::get(c, &tid)?.ok_or_else(|| {
                     AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
                 })?;
+                refuse_group_member(caller.as_ref(), &target)?;
                 if target.archived_at.is_some() {
                     return Err(AppError::Invalid(crate::tr!(
                         "impossible d'écrire dans un chat archivé",
@@ -395,7 +411,7 @@ pub async fn chats_send(state: &Shared, input: ChatsSendInput) -> AppResult<Chat
     }
 
     let origin = build_origin(caller.as_ref(), input.caller_agent);
-    state.agents.send_prompt(state, &thread_id, &text, Vec::new(), Some(origin)).await?;
+    crate::group::route_prompt(state, &thread_id, &text, Vec::new(), Some(origin)).await?;
 
     let title =
         if target.title.trim().is_empty() { crate::agents::registry::title_from_prompt(&text) } else { target.title };
@@ -528,6 +544,7 @@ pub async fn chats_stop(state: &Shared, input: ChatsStopInput) -> AppResult<Chat
                 let target = threads::get(c, &tid)?.ok_or_else(|| {
                     AppError::NotFound(crate::tr!("chat introuvable : {tid}", "chat not found: {tid}"))
                 })?;
+                refuse_group_member(caller.as_ref(), &target)?;
                 if target.archived_at.is_some() {
                     return Err(AppError::Invalid(crate::tr!(
                         "impossible d'arrêter un chat archivé",
@@ -542,7 +559,7 @@ pub async fn chats_stop(state: &Shared, input: ChatsStopInput) -> AppResult<Chat
 
     let was_running = target.status.is_active() || state.agents.is_running(&thread_id);
     if was_running {
-        state.agents.stop(&state.events, &state.db, &thread_id)?;
+        crate::commands::threads::stop_thread_inner(state, thread_id.clone()).await?;
     }
     Ok(ChatsStopReply { thread_id, title: display_title(&target.title), was_running })
 }
@@ -1177,7 +1194,7 @@ pub async fn serve_remote(
                 }
                 let was_running = target.status.is_active() || state.agents.is_running(&target.id);
                 if was_running {
-                    state.agents.stop(&state.events, &state.db, &target.id)?;
+                    crate::commands::threads::stop_thread_inner(state, target.id.clone()).await?;
                 }
                 return Ok(serde_json::to_value(ChatsStopReply {
                     thread_id: target.id,
@@ -1206,7 +1223,7 @@ pub async fn serve_remote(
                         "cannot send a message to an archived chat"
                     )));
                 }
-                state.agents.send_prompt(state, &target.id, &text, Vec::new(), Some(origin)).await?;
+                crate::group::route_prompt(state, &target.id, &text, Vec::new(), Some(origin)).await?;
                 let title = if target.title.trim().is_empty() {
                     crate::agents::registry::title_from_prompt(&text)
                 } else {

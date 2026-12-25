@@ -409,13 +409,26 @@ impl AgentRegistry {
         let inter_chat = db.call(|c| crate::app_settings::load(c)).await.map(|s| s.inter_chat).unwrap_or_default();
         let allows_send = crate::memory::mcp::allows_chats_send(&inter_chat, runtime.agent.as_str());
         let memory_file = self.mcp.as_ref().map(|(_, paths)| paths.file_path.as_path());
-        Some(crate::context::neuron_intro(
+        let mut intro = crate::context::neuron_intro(
             memory_file,
             project_root(runtime),
             runtime.workspace.as_ref().map(|w| &w.target),
             inter_chat.mode,
             allows_send,
-        ))
+        );
+        let id = runtime.id.clone();
+        let group = db
+            .call(move |c| {
+                let Some(group) = crate::db::groups::group_of(c, &id)? else { return Ok(None) };
+                let handles: Vec<String> =
+                    crate::db::groups::member_rows(c, &group)?.into_iter().map(|m| m.handle).collect();
+                Ok(Some((crate::db::groups::author(c, &id)?.handle, handles)))
+            })
+            .await;
+        if let Ok(Some((handle, handles))) = group {
+            intro.push_str(&crate::group::intro(&handle, &handles));
+        }
+        Some(intro)
     }
 
     pub fn new(
@@ -435,6 +448,13 @@ impl AgentRegistry {
             mcp,
             control_auth,
         }
+    }
+
+    /// Replaces the CLIs with scripted agents.
+    #[cfg(test)]
+    pub fn with_adapters(control_auth: Arc<crate::control::ControlAuth>, adapters: Vec<Arc<dyn AgentAdapter>>) -> Self {
+        let adapters = adapters.into_iter().map(|a| (a.kind(), a)).collect();
+        Self { adapters, ..Self::new(None, control_auth) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, ActiveSession>> {

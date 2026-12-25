@@ -240,6 +240,10 @@ pub enum AgentEvent {
     },
     /// The chat's task plan / step list changed (full current list for `plan_id`; timestamps set on transitions).
     TaskPlanUpdated { plan_id: String, tasks: Vec<PlanTask> },
+    /// Group chat: a participant's message or a notice was added.
+    GroupItem { item: crate::db::chat::ChatItem },
+    /// Group chat: participants, tasks or phase changed (full current state).
+    GroupStateChanged { group: crate::db::groups::GroupState },
     /// A sub-agent started, progressed or ended: a Claude Code `Agent`/`Task` (its own tool calls carry
     /// `toolCallId` as `parentToolCallId`), or another agent CLI the agent started (`agents::subagents`): then
     /// `toolCallId` is the shell call that launched it, or `proc:<pid>` when only the process tree showed it.
