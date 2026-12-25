@@ -31,6 +31,8 @@ export const PermissionCard = memo(function PermissionCard({
     if ((focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) && focused.value.trim() !== "") {
       return;
     }
+    // Group chat: nor from another agent's request, about to be answered.
+    if (focused?.closest("[data-permission-card]")) return;
     allowRef.current?.focus({ preventScroll: true });
   }, [isPending]);
 
@@ -96,6 +98,7 @@ export const PermissionCard = memo(function PermissionCard({
   return (
     <Alert
       tabIndex={-1}
+      data-permission-card
       onKeyDown={onKeyDown}
       className="border-warn/50 px-4 py-3 outline-none"
     >

@@ -330,7 +330,9 @@ impl Rooms {
             Cmd::DeliveryFailed { member, error } => {
                 let Some(group) = self.group(&member).await? else { return Ok(()) };
                 if self.room(&group).await?.schedule.member(&member).is_some_and(|m| m.running) {
-                    self.room(&group).await?.schedule.ended(&member, TurnEnd::Failed);
+                    let schedule = &mut self.room(&group).await?.schedule;
+                    schedule.unread(&member);
+                    schedule.ended(&member, TurnEnd::Failed);
                     self.notice(&group, GroupNoticeLevel::Error, Some(&member), &error).await?;
                     self.advance(&group).await?;
                 }
@@ -428,6 +430,7 @@ impl Rooms {
         let text = summary::strip_marker(&output.text).trim().to_string();
         let work = output.work.filter(|w| w.tools > 0);
         let files = work.as_ref().map_or(0, |w| w.files);
+        let untouched = end == TurnEnd::Failed && text.is_empty() && work.is_none();
         // « Nothing to add » leaves no trace, unless files changed on the way.
         if (!text.is_empty() && !pass) || files > 0 || (end != TurnEnd::Answered && work.is_some()) {
             let text = if pass { String::new() } else { text };
@@ -441,7 +444,11 @@ impl Rooms {
             }
         }
         // After its message is in the conversation: the others may be woken by this end.
-        self.room(group).await?.schedule.ended(member, end);
+        let schedule = &mut self.room(group).await?.schedule;
+        if untouched {
+            schedule.unread(member);
+        }
+        schedule.ended(member, end);
         if end == TurnEnd::Failed {
             let error = output.error.unwrap_or_else(|| {
                 crate::tr!("L'agent s'est arrêté sur une erreur.", "The agent stopped on an error.")
@@ -605,7 +612,9 @@ impl Rooms {
         if let Step::Start(list) = step {
             for (member, wake) in list {
                 if let Err(err) = self.deliver(group, &member, wake).await {
-                    self.room(group).await?.schedule.ended(&member, TurnEnd::Failed);
+                    let schedule = &mut self.room(group).await?.schedule;
+                    schedule.unread(&member);
+                    schedule.ended(&member, TurnEnd::Failed);
                     self.notice(group, GroupNoticeLevel::Error, Some(&member), &err.to_string()).await?;
                 }
             }
@@ -820,12 +829,21 @@ fn message_for(
     if !open.is_empty() {
         out.push_str(&crate::tr!("Tâches ouvertes :\n{}\n\n", "Unfinished tasks:\n{}\n\n", open.join("\n")));
     }
-    out.push_str(&crate::tr!(
-        "(Chat de groupe — tu es {handle}, tour {turn}/{max}. Rien d'utile à ajouter : réponds seulement \
-         `<!-- neuron: pass -->`.)",
-        "(Group chat — you are {handle}, turn {turn}/{max}. Nothing useful to add: only answer \
-         `<!-- neuron: pass -->`.)"
-    ));
+    // First turn after a message of the user: they expect an answer, « nothing to add » is only between agents.
+    let asked = turn <= 1 && messages.iter().any(|m| m.author.is_none() && !m.notice);
+    out.push_str(&if asked {
+        crate::tr!(
+            "(Chat de groupe — tu es {handle}, tour {turn}/{max}. L'utilisateur attend ta réponse.)",
+            "(Group chat — you are {handle}, turn {turn}/{max}. The user expects your answer.)"
+        )
+    } else {
+        crate::tr!(
+            "(Chat de groupe — tu es {handle}, tour {turn}/{max}. Rien d'utile à ajouter : réponds seulement \
+             `<!-- neuron: pass -->`.)",
+            "(Group chat — you are {handle}, turn {turn}/{max}. Nothing useful to add: only answer \
+             `<!-- neuron: pass -->`.)"
+        )
+    });
     out
 }
 
@@ -855,7 +873,8 @@ pub fn intro(handle: &str, members: &[String]) -> String {
          {role}\n\
          - Le dernier texte de ton tour est publié dans le chat, sous ton nom : fais court, sans répéter les autres.\n\
          - Un collègue ne te relit tout de suite que si tu le mentionnes (`@Nom`, `@tous`) ; ne le fais que s'il doit \
-         agir ou répondre. Rien d'utile à ajouter : réponds seulement `<!-- neuron: pass -->`.\n\
+         agir ou répondre. Rien d'utile à ajouter à ce que disent les autres agents : réponds seulement \
+         `<!-- neuron: pass -->` ; jamais face à un message de l'utilisateur, il attend une réponse.\n\
          - Outil MCP `neuron_group` : `tasks`, `add_task`, `claim`, `complete`, `release`, `post` (message immédiat \
          sans finir ton tour), `read` (relire la conversation).\n\
          - **Avant de modifier un fichier**, prends la tâche avec `claim` et ses `files` ; ne touche pas aux fichiers \
@@ -869,7 +888,8 @@ pub fn intro(handle: &str, members: &[String]) -> String {
          {role}\n\
          - The last text of your turn is posted in the chat under your name: keep it short, don't repeat others.\n\
          - A colleague only reads you right away if you mention them (`@Name`, `@all`); do it only when they must act \
-         or answer. Nothing useful to add: only answer `<!-- neuron: pass -->`.\n\
+         or answer. Nothing useful to add to what the other agents say: only answer `<!-- neuron: pass -->`; never to a \
+         message of the user, who expects an answer.\n\
          - MCP tool `neuron_group`: `tasks`, `add_task`, `claim`, `complete`, `release`, `post` (message right now \
          without ending your turn), `read` (the conversation again).\n\
          - **Before changing a file**, take the task with `claim` and its `files`; leave files reserved by someone \

@@ -42,6 +42,8 @@ pub struct Member {
     pub handle: String,
     /// Last group message handed to it.
     pub seen: i64,
+    /// The same before its current turn.
+    seen_before: Option<i64>,
     /// Last group message written by someone else.
     pub last_other: i64,
     pub turns: u32,
@@ -61,6 +63,7 @@ impl Member {
             id,
             handle,
             seen: 0,
+            seen_before: None,
             last_other: 0,
             turns: 0,
             wake: None,
@@ -162,7 +165,16 @@ impl Schedule {
             m.running = true;
             m.turns += 1;
             m.wake = None;
-            m.seen = latest;
+            m.seen_before = Some(std::mem::replace(&mut m.seen, latest));
+        }
+    }
+
+    /// Its turn failed before the agent did anything: what it was handed is handed again when it resumes.
+    pub fn unread(&mut self, id: &str) {
+        if let Some(m) = self.member_mut(id)
+            && let Some(before) = m.seen_before.take()
+        {
+            m.seen = before;
         }
     }
 

@@ -298,7 +298,7 @@ async fn stopping_stops_everyone_and_nobody_starts_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_failing_agent_does_not_block_the_others() {
     let b = bench(|kind, _, before| match kind {
-        AgentKind::Codex => Act::Fail("quota épuisé"),
+        AgentKind::Codex if before == 0 => Act::Fail("quota épuisé"),
         _ if before == 0 => Act::Say(format!("avis de {}", name(kind))),
         _ => Act::Say(PASS.into()),
     });
@@ -319,6 +319,18 @@ async fn one_failing_agent_does_not_block_the_others() {
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].starts_with("Codex: ") && notices[0].contains("quota épuisé"), "{notices:?}");
     assert_eq!(b.received(AgentKind::Codex).len(), 1, "a failed agent is left alone");
+
+    // It never read the question: it gets it (again) when the user retries.
+    let codex = b.group(&id).await.members.iter().find(|m| m.agent == AgentKind::Codex).unwrap().thread_id.clone();
+    b.state.groups.resume(&id, Some(codex)).await.unwrap();
+    for _ in 0..200 {
+        if b.received(AgentKind::Codex).len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let again = &b.received(AgentKind::Codex)[1];
+    assert!(again.contains("\nGo\n") && again.contains("avis de"), "{again}");
 }
 
 fn act(action: &str) -> GroupToolInput {
@@ -455,4 +467,20 @@ fn passes_and_forged_messages() {
         handles(&[AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::ClaudeCode]),
         ["Claude", "Codex", "Claude-2"]
     );
+}
+
+#[test]
+fn the_user_always_gets_an_answer_but_agents_may_pass_between_them() {
+    let message = |notice| groups::GroupMessage {
+        seq: 1,
+        author: None,
+        notice,
+        text: "ok ?".into(),
+        attachments: Vec::new(),
+        depth: 0,
+    };
+    let asked = message_for("Claude", &[message(false)], &[], Wake::News, 1, 6);
+    assert!(!asked.contains("neuron: pass"), "{asked}");
+    assert!(message_for("Claude", &[message(false)], &[], Wake::News, 2, 6).contains("neuron: pass"));
+    assert!(message_for("Claude", &[message(true)], &[], Wake::News, 1, 6).contains("neuron: pass"));
 }
