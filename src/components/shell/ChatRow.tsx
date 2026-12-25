@@ -10,7 +10,8 @@ import {
 import { cn } from "cn";
 import { ArrowRightLeft, MoreHorizontal, Pin } from "lucide-react";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
-import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatLogo } from "@/components/ui/ChatLogo";
+import { runningAgents } from "@/lib/group";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
@@ -57,6 +58,8 @@ export const ChatRow = memo(function ChatRow({
 }: ChatRowProps) {
   const title = useLive((s) => s.threads[chat.id]?.title ?? chat.title);
   const status = useLive((s) => s.threads[chat.id]?.status ?? chat.status);
+  /** Group chat: how many agents are at work. */
+  const agents = useLive((s) => runningAgents(s.threads[chat.id]?.group ?? chat.group));
   const pinned = useLive((s) => {
     const live = s.threads[chat.id];
     return (live ? live.pinnedAt : chat.pinnedAt) !== null;
@@ -255,6 +258,7 @@ export const ChatRow = memo(function ChatRow({
               {working && (
                 <StatusDot
                   status={status}
+                  count={agents}
                   className="shrink-0 animate-in fade-in-0 zoom-in-50 duration-200 group-focus-within/menu-sub-item:hidden group-hover/menu-sub-item:hidden"
                 />
               )}
@@ -273,7 +277,7 @@ export const ChatRow = memo(function ChatRow({
             compact ? "h-7" : "h-8",
           )}
         >
-          <AgentLogo agent={chat.agent} />
+          <ChatLogo agent={chat.agent} group={chat.group} />
           <input
             ref={inputRef}
             type="text"
@@ -301,7 +305,7 @@ export const ChatRow = memo(function ChatRow({
               muted && !active && "text-muted-foreground",
             )}
           >
-            <AgentLogo agent={chat.agent} />
+            <ChatLogo agent={chat.agent} group={chat.group} />
             <span className="min-w-0 flex-1 truncate">{label}</span>
             {workspace && <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" aria-hidden />}
             {showPin && <span className="sr-only">{t("chat.pinned")}</span>}
@@ -309,7 +313,7 @@ export const ChatRow = memo(function ChatRow({
           {(showPin || working) && (
             <SidebarMenuBadge className="gap-1.5 transition-opacity duration-150 group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0">
               {showPin && <Pin className="size-3 text-muted-foreground" aria-hidden />}
-              {working && <StatusDot status={status} className="animate-in fade-in-0 zoom-in-50 duration-200" />}
+              {working && <StatusDot status={status} count={agents} className="animate-in fade-in-0 zoom-in-50 duration-200" />}
             </SidebarMenuBadge>
           )}
           {dropdownMenu}

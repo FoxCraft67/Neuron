@@ -67,6 +67,36 @@ async fn claude_two_turns() {
     assert!(texts.iter().any(|t| t.contains("ONE")) && texts.iter().any(|t| t.contains("TWO")));
 }
 
+/// `/btw` while Claude writes: answered from the conversation before the end of the turn.
+#[tokio::test]
+#[ignore]
+async fn claude_side_question_during_a_turn() {
+    let mut handle = ClaudeCodeAdapter::default().start(&spec("claude-haiku-5-5", Some("low"))).expect("start");
+    let prompt = "The secret word is RAVEN. Write a 60-line poem about the sea, without tools.";
+    handle.commands.send(SessionCommand::Prompt(prompt.into())).unwrap();
+    let (mut asked, mut answer) = (false, None);
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(50), handle.events.recv()).await {
+        match ev {
+            AdapterEvent::TextDelta { .. } if !asked => {
+                asked = true;
+                let question = "What is the secret word? One word.".to_string();
+                let side = SessionCommand::SideQuestion { request_id: "s1".into(), question, history: Vec::new() };
+                handle.commands.send(side).unwrap();
+            }
+            AdapterEvent::SideAnswer { request_id, answer: a } if request_id == "s1" => answer = Some(a),
+            AdapterEvent::TurnComplete { error, .. } => {
+                assert!(error.is_none(), "turn error: {error:?}");
+                assert!(answer.is_some(), "answered during the turn");
+                handle.commands.send(SessionCommand::Shutdown).unwrap();
+            }
+            AdapterEvent::Exited { .. } => break,
+            _ => {}
+        }
+    }
+    println!("side answer: {answer:?}");
+    assert!(answer.unwrap().unwrap().to_uppercase().contains("RAVEN"));
+}
+
 #[tokio::test]
 #[ignore]
 async fn antigravity_two_turns() {

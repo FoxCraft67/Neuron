@@ -64,8 +64,31 @@ fn unit_path() -> Option<PathBuf> {
 
 /// Runs `systemctl --user …` in this terminal; its exit code (`None` if it could not start).
 fn systemctl(args: &[&str]) -> Option<i32> {
-    let status = Command::new("systemctl").arg("--user").args(args).status().ok()?;
+    let mut cmd = Command::new("systemctl");
+    cmd.arg("--user").args(args);
+    #[cfg(target_os = "linux")]
+    cmd.envs(missing_bus_env());
+    let status = cmd.status().ok()?;
     Some(status.code().unwrap_or(1))
+}
+
+/// Variables `systemctl --user` needs, when the shell does not have them (`su`, `sudo -u`, some consoles).
+/// Same logic as `systemctl_user` in `install.sh`.
+#[cfg(target_os = "linux")]
+pub(crate) fn missing_bus_env() -> Vec<(&'static str, String)> {
+    use std::os::unix::fs::MetadataExt;
+
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| !d.is_empty()) {
+        return Vec::new();
+    }
+    // `/proc/self` belongs to the user running this process.
+    let Ok(uid) = std::fs::metadata("/proc/self").map(|m| m.uid()) else { return Vec::new() };
+    let runtime = format!("/run/user/{uid}");
+    if !std::path::Path::new(&runtime).is_dir() {
+        return Vec::new();
+    }
+    let bus = format!("unix:path={runtime}/bus");
+    vec![("XDG_RUNTIME_DIR", runtime), ("DBUS_SESSION_BUS_ADDRESS", bus)]
 }
 
 fn install() -> i32 {

@@ -39,8 +39,8 @@ export function RecentFilesCard({ files, loading, error }: RecentFilesCardProps)
   const visible = files.slice(0, MAX_FILES);
 
   return (
-    <Card size="sm" className="min-w-0 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
-      <CardHeader>
+    <Card size="sm" className="min-h-0 min-w-0 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+      <CardHeader className="shrink-0">
         <CardTitle className="flex items-center gap-2">
           <History className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span>{t("project.recentFilesTitle")}</span>
@@ -55,7 +55,7 @@ export function RecentFilesCard({ files, loading, error }: RecentFilesCardProps)
         )}
       </CardHeader>
 
-      <CardContent className="min-w-0">
+      <CardContent className="min-h-0 min-w-0 overflow-y-auto">
         {loading && visible.length === 0 ? (
           <div className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((i) => (

@@ -19,6 +19,7 @@ const chat = {
   draftPlaceholder: "Que doit faire l'agent ? (Entrée pour démarrer le chat)",
   draftPlaceholderMobile: "Que doit faire l'agent ?",
   folderButton: "Dossier…",
+  workFolderLabel: "Dossier de travail",
   pickWorkDir: "Choisir le dossier de travail",
   remoteDefaultFolder: "Dossier par défaut de {device}",
   folderUnavailable: "Dossier inaccessible",
@@ -112,9 +113,13 @@ const chat = {
 
   // Subscription quotas
   quota5h: "Quota 5 h",
+  quota5hShort: "5 h",
+  quotaWeeklyShort: "7 j",
+  quota30dShort: "30 j",
+  quotaNone: "Quota inconnu",
+  quotaUnknown: "Pas encore communiqué par ce fournisseur.",
   quotaWeekly: "Quota hebdomadaire",
   quota30d: "Quota 30 jours",
-  subscriptionQuotas: "Quotas de l'abonnement",
 
   // ErrorItem
   agentReady: "{agent} est prêt : renvoie ton message.",
@@ -226,6 +231,7 @@ const chat = {
   copyFailed: "Copie impossible",
   // CommandOutput
   commandResult: "résultat de la commande",
+  sideAnswer: "réponse à part, l'agent n'en garde pas trace",
   percent: "{n} %",
   // UserMessage (« Commande /usage utilisée », « Envoyé par … »)
   commandUsedPrefix: "Commande",
@@ -328,6 +334,39 @@ const chat = {
   agentsSourceCommand: "CLI lancé",
   agentsSourceProcess: "Processus",
   agentsTotalSubagents: (v) => (Number(v.n) <= 1 ? `${v.n} sous-agent` : `${v.n} sous-agents`),
+
+  // Group chats
+  groupRunning: (v) => `${v.n} IA en cours`,
+  groupWorking: (v) => (Number(v.n) <= 1 ? "1 IA au travail" : `${v.n} IA au travail`),
+  groupAgents: "{n} IA",
+  groupAddAgent: "Ajouter une IA",
+  groupRemoveAgent: "Retirer {name}",
+  groupOldHost: "Mets à jour Neuron sur {device} pour y lancer un chat de groupe",
+  groupLead: "Coordonne le groupe",
+  groupPlaceholder: "Écris au groupe… (@ pour t’adresser à une IA)",
+  groupEmptyHint: "Écris un message : toutes les IA du groupe le reçoivent.",
+  groupActions: (v) => (Number(v.n) <= 1 ? `${v.n} action` : `${v.n} actions`),
+  groupFiles: (v) => (Number(v.n) <= 1 ? `${v.n} fichier modifié` : `${v.n} fichiers modifiés`),
+  groupShowSteps: "Voir ce que fait {name}",
+  groupHideSteps: "Replier le travail de {name}",
+  groupStopOne: "Arrêter {name}",
+  groupRestartOne: "Relancer {name}",
+  groupRetry: "Relancer",
+  groupResumeFailed: "Reprise impossible",
+  groupTasks: "Tâches du groupe",
+  groupNoTasks: "Aucune tâche pour le moment.",
+  groupTaskOpen: "À faire",
+  groupTaskDoing: "En cours",
+  groupTaskDone: "Terminée",
+  groupTaskNobody: "Personne",
+  groupTurn: "Tour",
+  groupTurnsHint: "Tours par IA avant de t’attendre",
+  groupTurnsOption: (v) => (Number(v.n) === 0 ? "Sans limite" : `${v.n} tours`),
+  groupContinue: "Continuer",
+  groupPausedHint: "Le groupe t’attend : il a atteint sa limite de tours ou a été interrompu",
+  groupStoppedHint: "Le groupe est arrêté",
+  mentionTitle: "À qui s’adresse le message",
+  mentionEveryone: "Tous",
 } satisfies Record<string, Message>;
 
 export default chat;

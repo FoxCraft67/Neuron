@@ -19,6 +19,26 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* ---- Status animations ("an agent is working") --------------------------------------------------------------------
+   They run for whole turns. A smooth endless animation, however small, makes the webview draw every frame of the
+   screen (145 per second on a 145 Hz one: most of a CPU core). Hence 100 ms steps, on opacity / transform only, all on
+   the same clock (lib/animationClock.ts): 10 frames per second in all. Durations stay multiples of 100 ms. */
+@theme {
+  --animate-ping: status-ping 1s steps(10) infinite;
+  --animate-pulse: status-pulse 2s steps(10) infinite;
+  @keyframes status-ping {
+    to {
+      transform: scale(2);
+      opacity: 0;
+    }
+  }
+  @keyframes status-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+}
+
 @theme inline {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "Cascadia Code", Consolas, monospace;
@@ -688,6 +708,7 @@ html.platform-linux .view-fade {
    (end of a turn, finished tool) its last frame could stay on screen: a frozen agent logo, a white caret bar. On
    Linux they become paint-only animations (visibility, colors) or stay still. */
 html.platform-linux .chat-working-logo,
+html.platform-linux .chat-working-logo::after,
 html.platform-linux .chat-pulse,
 html.platform-linux .animate-pulse {
   animation: none !important;
@@ -697,7 +718,12 @@ html.platform-linux .animate-ping {
 }
 html.platform-linux .chat-caret,
 html.platform-linux .chat-streaming > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
-html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child::after {
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child:not(:has(> :is(p, ul, ol, .md-code, .md-table, blockquote):last-child))::after,
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(p, ul, ol, .md-code, .md-table, blockquote):last-child))::after,
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(p, ul, ol, .md-code, .md-table, blockquote):last-child))::after,
+html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > p:last-child::after {
   animation-name: chat-blink-paint;
 }
 @keyframes chat-blink-paint {
@@ -709,25 +735,44 @@ html.platform-linux .chat-streaming > :is(ul, ol):last-child > li:last-child::af
   }
 }
 html.platform-linux .chat-working-text {
-  background: none;
   color: var(--muted-foreground);
-  animation: chat-text-paint 1.8s ease-in-out infinite;
+  animation: chat-text-paint 2s steps(5) infinite;
 }
 @keyframes chat-text-paint {
   50% {
     color: var(--foreground);
   }
 }
+/* Colors are repainted by the processor there: 5 changes per second, on the shared clock. */
 html.platform-linux .chat-working-dot {
-  animation-name: chat-dot-paint;
+  animation: chat-dot-paint 1.2s steps(2) infinite;
 }
 @keyframes chat-dot-paint {
   0%,
-  80%,
+  66.667%,
   100% {
     background-color: var(--muted);
   }
-  40% {
+  33.333% {
     background-color: var(--foreground);
+  }
+}
+
+/* Hidden in the tray or minimized (hooks/usePauseWhenHidden.ts): nothing moves. */
+html[data-hidden] *,
+html[data-hidden] *::before,
+html[data-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.animate-pulse, .chat-pulse, .chat-working-text, .chat-working-dot, .chat-working-logo) {
+    animation: none !important;
+  }
+  .chat-working-logo::after {
+    animation: none !important;
+  }
+  .animate-ping {
+    display: none;
   }
 }

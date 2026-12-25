@@ -1,4 +1,4 @@
-import { type ComponentProps, type CSSProperties, memo, type ReactNode, useMemo } from "react";
+import { type ComponentProps, type CSSProperties, memo, type ReactNode, use, useMemo } from "react";
 import { cn } from "cn";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -6,7 +6,8 @@ import remarkGfm from "remark-gfm";
 import { CodeBlock } from "./CodeBlock";
 import { chatUrlTransform } from "./links";
 import { MarkdownLink } from "./MarkdownLink";
-import { remarkBreaks, remarkLooseStrong } from "./remarkChat";
+import { MentionContext } from "./mentions";
+import { remarkBreaks, remarkLooseStrong, remarkMentions } from "./remarkChat";
 import { settleStreamingTail, splitBlocks } from "./splitBlocks";
 import "./markdown.css";
 import { t } from "@/i18n";
@@ -76,9 +77,14 @@ interface BlockProps {
 
 /** One parsed piece of Markdown (a whole text, or one top-level block of a streaming answer). */
 const MarkdownBlock = memo(function MarkdownBlock({ text, highlight, breaks }: BlockProps) {
+  const targets = use(MentionContext);
+  const remark = useMemo(() => {
+    const base = breaks ? REMARK_BREAKS : REMARK;
+    return targets && targets.length > 0 ? [...(base ?? []), () => remarkMentions(targets)] : base;
+  }, [breaks, targets]);
   return (
     <ReactMarkdown
-      remarkPlugins={breaks ? REMARK_BREAKS : REMARK}
+      remarkPlugins={remark}
       rehypePlugins={highlight ? REHYPE : NO_REHYPE}
       components={COMPONENTS}
       urlTransform={chatUrlTransform}

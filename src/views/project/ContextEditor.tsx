@@ -184,20 +184,20 @@ export function ContextEditor({
 
   if (loading && !file) {
     return (
-      <div className="flex min-w-0 flex-col gap-4">
-        <div className="@container overflow-hidden rounded-xl border bg-card">
-          <div className="flex h-11 items-center justify-between gap-2 border-b px-3">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4">
+        <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card">
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
             <Skeleton className="h-4 w-56 max-w-full" />
             <div className="flex items-center gap-2">
               <Skeleton className="h-7 w-32" />
               <Skeleton className="h-7 w-24" />
             </div>
           </div>
-          <div className="grid @3xl:grid-cols-2">
-            <div className="h-[clamp(22rem,62vh,44rem)] p-4">
+          <div className="grid min-h-0 flex-1 grid-rows-2 @xl:grid-cols-2 @xl:grid-rows-1">
+            <div className="min-h-0 p-4">
               <Skeleton className="h-full w-full rounded-lg" />
             </div>
-            <div className="h-[clamp(22rem,62vh,44rem)] border-t p-4 @3xl:border-t-0 @3xl:border-l">
+            <div className="min-h-0 border-t p-4 @xl:border-t-0 @xl:border-l">
               <Skeleton className="h-full w-full rounded-lg" />
             </div>
           </div>
@@ -237,10 +237,10 @@ export function ContextEditor({
   return (
     <div
       onKeyDown={handleKeyDown}
-      className="flex min-w-0 flex-col gap-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200"
+      className="flex min-h-0 min-w-0 flex-col gap-4 [@media(max-height:800px)]:gap-3 animate-in fade-in-0 slide-in-from-bottom-1 duration-200"
     >
       {file.created && (
-        <Alert className="animate-in fade-in-0 duration-150">
+        <Alert className="shrink-0 animate-in fade-in-0 duration-150">
           <Info aria-hidden />
           <AlertTitle>{t("project.createdFromTemplate")}</AlertTitle>
           <AlertDescription>
@@ -249,9 +249,9 @@ export function ContextEditor({
         </Alert>
       )}
 
-      <div className="@container overflow-hidden rounded-xl border bg-card">
-        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
-          <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
+      <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+          <div className="flex min-w-0 flex-1 basis-24 items-center gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               <Tooltip>
@@ -307,15 +307,15 @@ export function ContextEditor({
             >
               <ToggleGroupItem value="edit" aria-label={t("project.modeEdit")}>
                 <PencilLine aria-hidden />
-                <span className="hidden @md:inline">{t("project.modeEdit")}</span>
+                <span className="hidden @2xl:inline">{t("project.modeEdit")}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="split" aria-label={t("project.modeSplit")}>
                 <Columns2 aria-hidden />
-                <span className="hidden @md:inline">{t("project.modeSplit")}</span>
+                <span className="hidden @2xl:inline">{t("project.modeSplit")}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="preview" aria-label={t("project.modePreview")}>
                 <Eye aria-hidden />
-                <span className="hidden @md:inline">{t("project.modePreview")}</span>
+                <span className="hidden @2xl:inline">{t("project.modePreview")}</span>
               </ToggleGroupItem>
             </ToggleGroup>
 
@@ -327,23 +327,28 @@ export function ContextEditor({
               onClick={() => updateDraft(savedContent)}
             >
               <Undo2 aria-hidden />
-              <span>{t("common.cancel")}</span>
+              <span className="hidden @2xl:inline">{t("common.cancel")}</span>
             </Button>
 
             <Button size="sm" disabled={!dirty || saving} onClick={() => void save()}>
               <Save aria-hidden />
               <span>{t("common.save")}</span>
-              <Kbd className="ml-1 border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground">
+              <Kbd className="ml-1 hidden @2xl:inline-flex border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground">
                 {MOD_LABEL} S
               </Kbd>
             </Button>
           </div>
         </div>
 
-        <div className={cn("grid", viewMode === "split" && "@3xl:grid-cols-2")}>
+        <div
+          className={cn(
+            "grid min-h-0 flex-1",
+            viewMode === "split" ? "grid-rows-2 @xl:grid-cols-2 @xl:grid-rows-1" : "grid-rows-1",
+          )}
+        >
           {showEditor && (
-            <div className="flex min-w-0 flex-col">
-              <div className="flex h-9 items-center justify-between gap-2 border-b px-3">
+            <div className="flex min-h-0 min-w-0 flex-col">
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-3">
                 <span className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
                   Markdown
                 </span>
@@ -351,7 +356,7 @@ export function ContextEditor({
                   {t("project.editorStats", { lines: lineCount, chars: charCount })}
                 </span>
               </div>
-              <div className="h-[clamp(22rem,62vh,44rem)] focus-within:ring-2 focus-within:ring-ring/50 focus-within:ring-inset">
+              <div className="min-h-0 flex-1 focus-within:ring-2 focus-within:ring-ring/50 focus-within:ring-inset">
                 <textarea
                   value={draft}
                   onChange={handleDraftChange}
@@ -372,11 +377,11 @@ export function ContextEditor({
           {showPreview && (
             <div
               className={cn(
-                "flex min-w-0 flex-col",
-                viewMode === "split" && "border-t @3xl:border-t-0 @3xl:border-l",
+                "flex min-h-0 min-w-0 flex-col",
+                viewMode === "split" && "border-t @xl:border-t-0 @xl:border-l",
               )}
             >
-              <div className="flex h-9 items-center justify-between gap-2 border-b px-3">
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-3">
                 <span className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
                   {t("project.modePreview")}
                 </span>
@@ -384,7 +389,7 @@ export function ContextEditor({
                   {t("project.liveRender")}
                 </span>
               </div>
-              <div ref={previewRef} className="h-[clamp(22rem,62vh,44rem)] overflow-y-auto p-4">
+              <div ref={previewRef} className="min-h-0 flex-1 overflow-y-auto p-4">
                 {deferredDraft.trim().length > 0 ? (
                   renderedPreview
                 ) : (
@@ -396,11 +401,12 @@ export function ContextEditor({
         </div>
       </div>
 
-      <Collapsible className="rounded-xl border bg-card">
+      {/* Open: half of the height at most, scrolls inside. */}
+      <Collapsible className="flex max-h-1/2 shrink-0 flex-col overflow-hidden rounded-xl border bg-card">
         <CollapsibleTrigger asChild>
           <Button
             variant="ghost"
-            className="group flex h-auto w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left data-[state=open]:rounded-b-none"
+            className="group flex h-auto w-full shrink-0 items-center justify-between gap-3 rounded-xl px-4 py-3 [@media(max-height:800px)]:py-2 text-left data-[state=open]:rounded-b-none"
           >
             <span className="flex min-w-0 items-center gap-2.5">
               <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -408,7 +414,7 @@ export function ContextEditor({
                 <span className="truncate text-sm font-medium text-foreground">
                   {t("project.newChatReceives")}
                 </span>
-                <span className="truncate text-xs font-normal text-muted-foreground">
+                <span className="truncate text-xs font-normal text-muted-foreground [@media(max-height:800px)]:hidden">
                   {t("project.newChatReceivesHint")}
                 </span>
               </span>
@@ -427,7 +433,7 @@ export function ContextEditor({
           </Button>
         </CollapsibleTrigger>
 
-        <CollapsibleContent className="border-t p-4 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-150">
+        <CollapsibleContent className="min-h-0 overflow-y-auto border-t p-4 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-150">
           {previewLoading && !preview ? (
             <div className="flex flex-col gap-2">
               <Skeleton className="h-5 w-48" />
@@ -436,7 +442,7 @@ export function ContextEditor({
           ) : !preview ? (
             <p className="text-xs text-muted-foreground">{t("project.previewUnavailable")}</p>
           ) : (
-            <ContextBundleView bundle={preview} size="sm" className="max-h-[480px]" />
+            <ContextBundleView bundle={preview} size="sm" className="max-h-none" />
           )}
         </CollapsibleContent>
       </Collapsible>

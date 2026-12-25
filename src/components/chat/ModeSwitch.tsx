@@ -23,7 +23,7 @@ export const ModeSwitch = memo(function ModeSwitch({ plan, onChange, disabled }:
     <div
       role="radiogroup"
       aria-label={t("chat.agentMode")}
-      className={cn("inline-flex h-7 items-center rounded-md bg-muted p-0.5", disabled && "opacity-50")}
+      className={cn("inline-flex h-7 shrink-0 items-center rounded-md bg-muted p-0.5", disabled && "opacity-50")}
     >
       {OPTIONS.map((o) => {
         const active = o.plan === plan;
@@ -35,6 +35,7 @@ export const ModeSwitch = memo(function ModeSwitch({ plan, onChange, disabled }:
             role="radio"
             aria-checked={active}
             disabled={disabled}
+            aria-label={t(o.label)}
             title={t("chat.modeSwitchTitle", { hint: t(o.hint) })}
             onClick={() => !active && onChange(o.plan)}
             className={cn(
@@ -43,7 +44,8 @@ export const ModeSwitch = memo(function ModeSwitch({ plan, onChange, disabled }:
             )}
           >
             <Icon className="size-3.5" />
-            {t(o.label)}
+            {/* Row too narrow (useFitLevel): the other mode's name goes first. */}
+            <span className={active ? "in-[[data-fit~='2']]:hidden" : "in-[[data-fit~='1']]:hidden"}>{t(o.label)}</span>
           </button>
         );
       })}

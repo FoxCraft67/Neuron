@@ -102,6 +102,10 @@ struct PendingPermission {
     seq: u64,
 }
 
+/// Earlier `/btw` exchanges sent with a new one.
+const SIDE_HISTORY: u32 = 10;
+const SIDE_TIMEOUT: Duration = Duration::from_secs(180);
+
 struct ActiveSession {
     commands: mpsc::UnboundedSender<SessionCommand>,
     pid: Option<u32>,
@@ -139,6 +143,8 @@ struct ActiveSession {
     plan_auto_approve: bool,
     /// Unified diffs returned by remote `Write`/`Edit` tool calls, drained when `ToolCallResult` arrives.
     remote_changes: Vec<crate::agents::file_changes::FileChange>,
+    /// Side questions (`/btw`) waiting for their answer, by request id. Dropped with the session.
+    side_questions: HashMap<String, tokio::sync::oneshot::Sender<Result<String, String>>>,
     /// Live task plan / steps reported by the agent for this chat.
     task_plan: TaskPlanTracker,
     /// Scoped MCP session token issued for this active session (revoked on shutdown/exit).
@@ -187,17 +193,29 @@ async fn run_local_command(
     cmd: crate::agents::local_commands::LocalCommand,
     track_status: bool,
 ) {
-    let id = rt.id.clone();
-    let name = cmd.name.clone();
     let outcome = crate::agents::local_commands::run(&db, &events, &rt, &cmd).await.map_err(|e| e.to_string());
+    let meta = json!({ "name": &cmd.name });
+    finish_local_command(events, db, rt.id, cmd.name, meta, outcome, track_status).await;
+}
+
+/// Saves and shows the outcome of a command run outside the turn (`meta`: stored with the output, has its `name`).
+async fn finish_local_command(
+    events: Arc<dyn EventSink>,
+    db: Db,
+    id: String,
+    name: String,
+    meta: Value,
+    outcome: Result<String, String>,
+    track_status: bool,
+) {
     let status = if outcome.is_ok() { ThreadStatus::Done } else { ThreadStatus::Error };
     let item_id = uuid::Uuid::new_v4().to_string();
     let saved = {
-        let (tid, mid, n, outcome) = (id.clone(), item_id.clone(), name.clone(), outcome.clone());
+        let (tid, mid, outcome) = (id.clone(), item_id.clone(), outcome.clone());
         db.call(move |c| {
             let now = now_ms();
             match &outcome {
-                Ok(text) => chat::insert_message(c, &mid, &tid, "command", text, Some(&json!({ "name": n })), now)?,
+                Ok(text) => chat::insert_message(c, &mid, &tid, "command", text, Some(&meta), now)?,
                 Err(message) => {
                     let meta = access::error_meta(access::classify_error(message));
                     chat::insert_message(c, &mid, &tid, "error", message, meta.as_ref(), now)?
@@ -391,13 +409,26 @@ impl AgentRegistry {
         let inter_chat = db.call(|c| crate::app_settings::load(c)).await.map(|s| s.inter_chat).unwrap_or_default();
         let allows_send = crate::memory::mcp::allows_chats_send(&inter_chat, runtime.agent.as_str());
         let memory_file = self.mcp.as_ref().map(|(_, paths)| paths.file_path.as_path());
-        Some(crate::context::neuron_intro(
+        let mut intro = crate::context::neuron_intro(
             memory_file,
             project_root(runtime),
             runtime.workspace.as_ref().map(|w| &w.target),
             inter_chat.mode,
             allows_send,
-        ))
+        );
+        let id = runtime.id.clone();
+        let group = db
+            .call(move |c| {
+                let Some(group) = crate::db::groups::group_of(c, &id)? else { return Ok(None) };
+                let handles: Vec<String> =
+                    crate::db::groups::member_rows(c, &group)?.into_iter().map(|m| m.handle).collect();
+                Ok(Some((crate::db::groups::author(c, &id)?.handle, handles)))
+            })
+            .await;
+        if let Ok(Some((handle, handles))) = group {
+            intro.push_str(&crate::group::intro(&handle, &handles));
+        }
+        Some(intro)
     }
 
     pub fn new(
@@ -417,6 +448,13 @@ impl AgentRegistry {
             mcp,
             control_auth,
         }
+    }
+
+    /// Replaces the CLIs with scripted agents.
+    #[cfg(test)]
+    pub fn with_adapters(control_auth: Arc<crate::control::ControlAuth>, adapters: Vec<Arc<dyn AgentAdapter>>) -> Self {
+        let adapters = adapters.into_iter().map(|a| (a.kind(), a)).collect();
+        Self { adapters, ..Self::new(None, control_auth) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, ActiveSession>> {
@@ -497,17 +535,33 @@ impl AgentRegistry {
             )));
         }
 
+        let side_question = crate::agents::local_commands::side_question(runtime.agent, &text);
+        if side_question.as_deref() == Some("") {
+            return Err(AppError::Invalid(crate::tr!("écris ta question après /btw", "type your question after /btw")));
+        }
+        if side_question.is_some() && !attachments.is_empty() {
+            return Err(AppError::Invalid(crate::tr!(
+                "/btw n'accepte pas de pièce jointe",
+                "/btw does not accept attachments"
+            )));
+        }
+
         // Local slash commands handled by Neuron itself (/skills, /plugin, /doctor, /hooks, /quota, /status…).
+        let busy = self.lock().get(thread_id).is_some_and(|s| s.busy);
         let local = attachments
             .is_empty()
-            .then(|| crate::agents::local_commands::match_command(runtime.agent, &text))
+            .then(|| {
+                crate::agents::local_commands::match_command(runtime.agent, &text).or_else(|| {
+                    busy.then(|| crate::agents::local_commands::match_while_busy(runtime.agent, &text)).flatten()
+                })
+            })
             .flatten();
         if local.is_none() && crate::agents::local_commands::native_command_invalidates_slash(&text) {
             crate::agents::slash::invalidate(Some(runtime.agent), None);
         }
         // A command typed while the agent works must not touch the turn's status.
-        let busy = self.lock().get(thread_id).is_some_and(|s| s.busy);
-        let track_status = local.is_none() || !busy;
+        // A side question never does: a turn may start or end before its answer.
+        let track_status = side_question.is_none() && (local.is_none() || !busy);
 
         // Persist the user message first so it is never lost, even if the spawn fails.
         let message_id = uuid::Uuid::new_v4().to_string();
@@ -552,6 +606,16 @@ impl AgentRegistry {
             thread_id,
             AgentEvent::UserMessage { message_id, text: text.clone(), attachments: attachments.clone(), from: origin },
         );
+        if let Some(question) = side_question {
+            let (registry, state) = (Arc::clone(self), Arc::clone(state));
+            tauri::async_runtime::spawn(async move {
+                let meta = json!({ "name": "btw", "question": &question });
+                let outcome = registry.ask_side_question(&state, &runtime, question).await.map_err(|e| e.to_string());
+                let (events, db) = (Arc::clone(&state.events), state.db.clone());
+                finish_local_command(events, db, runtime.id, "btw".into(), meta, outcome, false).await;
+            });
+            return Ok(());
+        }
         if let Some(cmd) = local {
             if track_status {
                 emit(sink, thread_id, AgentEvent::ThreadStatusChanged { status: ThreadStatus::Starting, detail: None });
@@ -660,6 +724,50 @@ impl AgentRegistry {
             "la session de l'agent s'est arrêtée immédiatement",
             "the agent session stopped right away"
         )))
+    }
+
+    /// `/btw`: asks the chat's session a question apart from its turn, which goes on. The CLI answers from the
+    /// conversation, without tools, and keeps no trace of it.
+    async fn ask_side_question(
+        self: &Arc<Self>,
+        state: &Shared,
+        runtime: &ThreadRuntime,
+        question: String,
+    ) -> AppResult<String> {
+        let tid = runtime.id.clone();
+        let history = state.db.call(move |c| chat::side_exchanges(c, &tid, SIDE_HISTORY)).await?;
+        // `ensure_session` restarts a session whose settings changed: never while it works.
+        let working = self.lock().get(&runtime.id).is_some_and(|s| s.busy && !s.shutdown_requested);
+        if !working {
+            self.ensure_session(state, runtime).await?;
+        }
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let stopped = || {
+            AppError::Other(crate::tr!(
+                "la session de l'agent s'est arrêtée avant de répondre",
+                "the agent session stopped before answering"
+            ))
+        };
+        {
+            let mut sessions = self.lock();
+            let session = sessions.get_mut(&runtime.id).ok_or_else(stopped)?;
+            let command = SessionCommand::SideQuestion { request_id: request_id.clone(), question, history };
+            session.commands.send(command).map_err(|_| stopped())?;
+            session.side_questions.insert(request_id.clone(), tx);
+        }
+        match tokio::time::timeout(SIDE_TIMEOUT, rx).await {
+            Ok(Ok(Ok(answer))) if !answer.trim().is_empty() => Ok(answer),
+            Ok(Ok(Ok(_))) => Err(AppError::Other(crate::tr!("réponse vide", "empty answer"))),
+            Ok(Ok(Err(message))) => Err(AppError::Other(format!("/btw: {message}"))),
+            Ok(Err(_)) => Err(stopped()),
+            Err(_) => {
+                if let Some(s) = self.lock().get_mut(&runtime.id) {
+                    s.side_questions.remove(&request_id);
+                }
+                Err(AppError::Other(crate::tr!("pas de réponse à /btw", "no answer to /btw")))
+            }
+        }
     }
 
     async fn ensure_session(
@@ -818,6 +926,7 @@ impl AgentRegistry {
                 permission_mode: runtime.permission_mode.clone(),
                 plan_auto_approve: runtime.permission_mode == "plan" && runtime.plan_auto_approve,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: match initial_plan {
                     Some((plan_id, tasks, new_turn)) => TaskPlanTracker::from_persisted(plan_id, tasks, new_turn),
                     None => TaskPlanTracker::default(),
@@ -1269,7 +1378,11 @@ impl AgentRegistry {
             .lock()
             .iter()
             .filter(|(_, s)| {
-                !s.busy && s.pending.is_empty() && s.bg_tasks.is_empty() && s.idle_since.elapsed() >= max_idle
+                !s.busy
+                    && s.pending.is_empty()
+                    && s.bg_tasks.is_empty()
+                    && s.side_questions.is_empty()
+                    && s.idle_since.elapsed() >= max_idle
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -2306,6 +2419,12 @@ impl AgentRegistry {
                         },
                     );
                 }
+                AdapterEvent::SideAnswer { request_id, answer } => {
+                    let waiting = self.lock().get_mut(&id).and_then(|s| s.side_questions.remove(&request_id));
+                    if let Some(tx) = waiting {
+                        let _ = tx.send(answer);
+                    }
+                }
                 AdapterEvent::Warning(w) => tracing::debug!(thread = %id, "{w}"),
                 AdapterEvent::Exited { code, stderr_tail } => {
                     let (stopped, shutdown, was_busy, dangling_subs, running_now) = {
@@ -2550,6 +2669,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -2621,6 +2741,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn side_question_is_answered_during_a_turn() {
+        use crate::events::EventSink;
+        use crate::state::{AppPaths, AppState};
+
+        struct Collector(Mutex<Vec<Value>>);
+        impl EventSink for Collector {
+            fn emit_value(&self, channel: &str, payload: Value) {
+                if channel == AGENT_EVENT_CHANNEL {
+                    self.0.lock().unwrap().push(payload);
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("neuron-bg-pump-{}", uuid::Uuid::new_v4().simple()));
+        let paths = AppPaths {
+            data_dir: dir.clone(),
+            db_path: dir.join("neuron.db"),
+            neuron_home: dir.join(".neuron"),
+            memory_file: dir.join(".neuron").join("memory.md"),
+        };
+        let collector = Arc::new(Collector(Mutex::new(Vec::new())));
+        let sink: Arc<dyn EventSink> = collector.clone();
+        let state = Arc::new(AppState::open(paths, sink, Instant::now()).unwrap());
+        state
+            .db
+            .call(|c| {
+                c.execute(
+                    "INSERT INTO threads (id, agent, title, status, created_at, updated_at, cwd)
+                     VALUES ('t1', 'claude_code', 'BG', 'running', 1, 1, '.')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let registry = Arc::new(AgentRegistry::default());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (inj_tx, inj_rx) = mpsc::unbounded_channel();
+        registry.lock().insert(
+            "t1".into(),
+            ActiveSession {
+                commands: cmd_tx,
+                pid: None,
+                turn_pid: None,
+                subagents: SubagentTracker::default(),
+                bg_tasks: HashMap::new(),
+                generation: 1,
+                pending: HashMap::new(),
+                pending_seq: 0,
+                inject: inj_tx,
+                stop_requested: false,
+                shutdown_requested: false,
+                stale: false,
+                busy: true,
+                turn_started: None,
+                turn_permission_mode: None,
+                idle_since: Instant::now() - Duration::from_secs(600),
+                workspace: None,
+                permission_mode: "manual".into(),
+                plan_auto_approve: false,
+                remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
+                task_plan: TaskPlanTracker::default(),
+                mcp_token: None,
+            },
+        );
+        let rt = ThreadRuntime {
+            id: "t1".into(),
+            agent: AgentKind::ClaudeCode,
+            project_id: None,
+            model: None,
+            cwd: Some(".".into()),
+            permission_mode: "manual".into(),
+            plan_auto_approve: false,
+            effort: None,
+            session_ref: None,
+            context: None,
+            title: "BG".into(),
+            workspace: None,
+            context_tokens: None,
+            context_window: None,
+            context_compacted_at: None,
+        };
+
+        let pump_handle = {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                reg.pump(st, rt, ev_rx, inj_rx, 1, None).await;
+            })
+        };
+
+        registry.send_prompt(&state, "t1", "/btw why \"x\"?", Vec::new(), None).await.unwrap();
+        let sent = cmd_rx.recv().await;
+        let Some(SessionCommand::SideQuestion { request_id, question, history }) = sent else { panic!("{sent:?}") };
+        assert_eq!((question.as_str(), history.len()), ("why \"x\"?", 0));
+        // An answer nobody waits for is ignored.
+        ev_tx.send(AdapterEvent::SideAnswer { request_id: "other".into(), answer: Err("no".into()) }).unwrap();
+        ev_tx.send(AdapterEvent::SideAnswer { request_id, answer: Ok("because".into()) }).unwrap();
+        let shown = |kind: &'static str| {
+            let collector = Arc::clone(&collector);
+            async move {
+                for _ in 0..200 {
+                    let found = collector.0.lock().unwrap().iter().find(|e| e["event"]["kind"] == kind).cloned();
+                    if found.is_some() {
+                        return found;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                None
+            }
+        };
+        let output = shown("CommandOutput").await.unwrap();
+        assert_eq!((&output["event"]["name"], &output["event"]["text"]), (&json!("btw"), &json!("because")));
+
+        // The next one carries the first; the process dies before answering: an error, not a lost question.
+        registry.send_prompt(&state, "t1", "/btw and then?", Vec::new(), None).await.unwrap();
+        let sent = cmd_rx.recv().await;
+        let Some(SessionCommand::SideQuestion { history, .. }) = sent else { panic!("{sent:?}") };
+        let first = crate::agents::SideExchange { question: "why \"x\"?".into(), response: "because".into() };
+        assert_eq!(history, [first]);
+        // Neither of them touched the turn.
+        assert!(registry.lock().get("t1").unwrap().busy);
+        assert!(!collector.0.lock().unwrap().iter().any(|e| e["event"]["kind"] == "ThreadStatusChanged"));
+        ev_tx.send(AdapterEvent::Exited { code: Some(0), stderr_tail: String::new() }).unwrap();
+        drop(ev_tx);
+        pump_handle.await.unwrap();
+        assert!(shown("ThreadError").await.is_some());
+    }
+
+    #[tokio::test]
     async fn pump_tracks_background_tasks_across_turn_end_finish_and_exit() {
         use crate::agents::BackgroundTaskStatus;
         use crate::events::EventSink;
@@ -2685,6 +2938,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3060,6 +3314,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3226,6 +3481,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3399,6 +3655,7 @@ mod tests {
                 permission_mode: "manual".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: crate::agents::task_plan::TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3589,6 +3846,7 @@ mod tests {
                 permission_mode: "plan".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3693,6 +3951,7 @@ mod tests {
                 permission_mode: "plan".into(),
                 plan_auto_approve: true,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3839,6 +4098,7 @@ mod tests {
                 permission_mode: "plan".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3910,6 +4170,7 @@ mod tests {
                 permission_mode: "acceptEdits".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },
@@ -3988,6 +4249,7 @@ mod tests {
                 permission_mode: "plan".into(),
                 plan_auto_approve: false,
                 remote_changes: Vec::new(),
+                side_questions: HashMap::new(),
                 task_plan: TaskPlanTracker::default(),
                 mcp_token: None,
             },

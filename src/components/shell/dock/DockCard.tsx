@@ -1,7 +1,7 @@
 import { memo, useMemo } from "react";
 import { cn } from "cn";
 import { ArrowUpRight, ChevronDown, GitFork, Square, X } from "lucide-react";
-import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatLogo } from "@/components/ui/ChatLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DeviceBadge } from "@/components/ui/DeviceBadge";
@@ -10,6 +10,7 @@ import { StatusDot } from "@/components/ui/StatusDot";
 import { useNow } from "@/hooks/useNow";
 import { type MessageKey, t } from "@/i18n";
 import { agentMeta } from "@/lib/agents";
+import { runningAgents } from "@/lib/group";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { formatRelative, formatTokens } from "@/lib/format";
 import { statusMeta, TONE_TEXT } from "@/lib/status";
@@ -17,6 +18,7 @@ import { EMPTY_SUBAGENTS, useActivity } from "@/stores/activity";
 import { useChat } from "@/stores/chat";
 import { type Attention, attentionFor, useLive } from "@/stores/live";
 import { useUi } from "@/stores/ui";
+import { DockGroupMembers } from "./DockGroupMembers";
 import { DockTerminal } from "./DockTerminal";
 import { orderedSubagents } from "./subagentMeta";
 import { SubagentTerminal } from "./SubagentTerminal";
@@ -44,7 +46,9 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
   const statusLabel = showBgTasks ? t("chat.backgroundTaskCount", { n: thread.backgroundTasks }) : meta.label;
   const attn = attention && attentionFor(thread.status) === attention ? (ATTENTION_LABEL[attention] ?? null) : null;
   const title = thread.title || t("common.untitledChat");
-  const agentLabel = agentMeta(thread.agent).label;
+  const agentLabel = thread.group
+    ? thread.group.members.map((m) => m.handle).join(", ")
+    : agentMeta(thread.agent).label;
   const device = deviceOfThread(id);
 
   const openChat = () => {
@@ -77,7 +81,7 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="inline-flex shrink-0 items-center" title={agentLabel}>
-          <AgentLogo agent={thread.agent} size={14} className="shrink-0" />
+          <ChatLogo agent={thread.agent} group={thread.group} size={14} className="shrink-0" />
           <span className="sr-only">{agentLabel}</span>
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={title}>
@@ -183,7 +187,7 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
             </>
           ) : (
             <>
-              <StatusDot status={thread.status} />
+              <StatusDot status={thread.status} count={runningAgents(thread.group)} />
               <span className={cn("shrink-0", TONE_TEXT[meta.tone])}>{meta.label}</span>
             </>
           )}
@@ -208,13 +212,17 @@ export const DockCard = memo(function DockCard({ id }: { id: string }) {
         </span>
       </div>
 
-      <DockTerminal
-        id={id}
-        title={title}
-        active={meta.active}
-        status={thread.status}
-        detail={thread.status === "error" && thread.errorMessage ? thread.errorMessage : thread.detail}
-      />
+      {thread.group ? (
+        <DockGroupMembers members={thread.group.members} />
+      ) : (
+        <DockTerminal
+          id={id}
+          title={title}
+          active={meta.active}
+          status={thread.status}
+          detail={thread.status === "error" && thread.errorMessage ? thread.errorMessage : thread.detail}
+        />
+      )}
 
       {expanded && subList.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1.5 animate-in fade-in-0 slide-in-from-top-1 duration-150">

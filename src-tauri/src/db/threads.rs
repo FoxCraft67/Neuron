@@ -86,6 +86,12 @@ pub struct ThreadSummary {
     /// Latest live task plan / steps reported by the agent for this chat.
     #[serde(default)]
     pub task_plan: Vec<PlanTask>,
+    /// Set on a participant of a group chat (hidden from every list): the group's id.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// Set on a group chat: several agents in one conversation.
+    #[serde(default)]
+    pub group: Option<crate::db::groups::GroupState>,
 }
 
 const SELECT: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t.title, t.status,
@@ -93,7 +99,7 @@ const SELECT: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t.tit
             COALESCE(u.tokens, 0), COALESCE(u.cost, 0.0), t.cwd, t.permission_mode, t.effort, t.context IS NOT NULL,
             t.workspace_device, t.workspace_device_name, t.workspace_cwd, t.workspace_project_id,
             t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at,
-            t.task_plan_json, t.plan_auto_approve
+            t.task_plan_json, t.plan_auto_approve, t.group_id
      FROM threads t
      LEFT JOIN projects p ON p.id = t.project_id
      LEFT JOIN (SELECT thread_id, SUM(input_tokens + output_tokens) AS tokens, SUM(cost_usd) AS cost
@@ -143,6 +149,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         context_compact_percent: None,
         context_compacted_at: row.get(26)?,
         task_plan,
+        group_id: row.get(29)?,
+        group: None,
     })
 }
 
@@ -152,6 +160,9 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
 fn attach_context_meta(conn: &Connection, threads: &mut [ThreadSummary]) {
     if threads.is_empty() {
         return;
+    }
+    if let Err(err) = crate::db::groups::attach(conn, threads) {
+        tracing::warn!(%err, "group chats not read");
     }
     let compact_map = crate::db::settings::auto_compact_percents(conn).unwrap_or_default();
     for t in threads {
@@ -204,6 +215,8 @@ pub struct NewThread<'a> {
     pub effort: Option<&'a str>,
     pub context: Option<&'a crate::context::ContextBundle>,
     pub workspace: Option<&'a WorkspaceRuntime>,
+    /// Group chat this thread is a (hidden) participant of.
+    pub group_id: Option<&'a str>,
     pub now: i64,
 }
 
@@ -214,8 +227,8 @@ pub fn create(conn: &Connection, t: &NewThread<'_>) -> AppResult<()> {
         "INSERT INTO threads (id, project_id, agent, model, title, title_source, status, created_at, updated_at, cwd,
                               permission_mode, plan_auto_approve, effort, context, context_sources, workspace_device,
                               workspace_device_name, workspace_cwd, workspace_project_id, workspace_project_name,
-                              workspace_grant_id, workspace_os)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'idle', ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                              workspace_grant_id, workspace_os, group_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'idle', ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         rusqlite::params![
             t.id,
             t.project_id,
@@ -237,6 +250,7 @@ pub fn create(conn: &Connection, t: &NewThread<'_>) -> AppResult<()> {
             ws.and_then(|w| w.target.project_name.as_deref()),
             ws.and_then(|w| w.grant_id.as_deref()),
             ws.and_then(|w| w.target.os.as_deref()),
+            t.group_id,
         ],
     )?;
     Ok(())
@@ -521,8 +535,9 @@ pub fn reset_stale_active(conn: &Connection, now: i64) -> AppResult<usize> {
 }
 
 pub fn list_recent(conn: &Connection, limit: u32) -> AppResult<Vec<ThreadSummary>> {
-    let mut stmt =
-        conn.prepare_cached(&format!("{SELECT} WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC LIMIT ?1"))?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT} WHERE t.deleted_at IS NULL AND t.group_id IS NULL ORDER BY t.updated_at DESC LIMIT ?1"
+    ))?;
     let rows = stmt.query_map([limit], from_row)?;
     let mut threads: Vec<ThreadSummary> = rows.collect::<Result<_, _>>()?;
     attach_context_meta(conn, &mut threads);
@@ -531,7 +546,7 @@ pub fn list_recent(conn: &Connection, limit: u32) -> AppResult<Vec<ThreadSummary
 
 pub fn list_active(conn: &Connection) -> AppResult<Vec<ThreadSummary>> {
     let sql = format!(
-        "{SELECT} WHERE t.deleted_at IS NULL AND t.status IN ({}) ORDER BY t.updated_at DESC",
+        "{SELECT} WHERE t.deleted_at IS NULL AND t.group_id IS NULL AND t.status IN ({}) ORDER BY t.updated_at DESC",
         ThreadStatus::active_sql_list()
     );
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -548,7 +563,7 @@ const SELECT_ONE: &str = "SELECT t.id, t.project_id, p.name, t.agent, t.model, t
             t.cwd, t.permission_mode, t.effort, t.context IS NOT NULL,
             t.workspace_device, t.workspace_device_name, t.workspace_cwd, t.workspace_project_id,
             t.workspace_project_name, t.workspace_os, t.context_tokens, t.context_window, t.context_compacted_at,
-            t.task_plan_json, t.plan_auto_approve
+            t.task_plan_json, t.plan_auto_approve, t.group_id
      FROM threads t
      LEFT JOIN projects p ON p.id = t.project_id";
 
@@ -593,7 +608,7 @@ pub fn list_filtered(conn: &Connection, filter: &ThreadFilter) -> AppResult<Vec<
         return Ok(Vec::new());
     }
     let cap = filter.limit.min(50);
-    let mut sql = format!("{SELECT} WHERE t.deleted_at IS NULL");
+    let mut sql = format!("{SELECT} WHERE t.deleted_at IS NULL AND t.group_id IS NULL");
     let mut params: Vec<rusqlite::types::Value> = Vec::new();
     if !filter.include_archived {
         sql.push_str(" AND t.archived_at IS NULL");
@@ -866,6 +881,7 @@ mod tests {
                     effort: None,
                     context: None,
                     workspace: None,
+                    group_id: None,
                     now: 1,
                 },
             )?;
@@ -892,6 +908,7 @@ mod tests {
                     effort: None,
                     context: None,
                     workspace: None,
+                    group_id: None,
                     now: 2,
                 },
             )?;
@@ -915,6 +932,7 @@ mod tests {
                     effort: None,
                     context: None,
                     workspace: None,
+                    group_id: None,
                     now: 3,
                 },
             )?;

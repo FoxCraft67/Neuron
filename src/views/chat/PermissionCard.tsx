@@ -31,6 +31,8 @@ export const PermissionCard = memo(function PermissionCard({
     if ((focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) && focused.value.trim() !== "") {
       return;
     }
+    // Group chat: nor from another agent's request, about to be answered.
+    if (focused?.closest("[data-permission-card]")) return;
     allowRef.current?.focus({ preventScroll: true });
   }, [isPending]);
 
@@ -70,7 +72,7 @@ export const PermissionCard = memo(function PermissionCard({
   if (!isPending) {
     const allowed = item.state === "allowed";
     return (
-      <div className="flex items-center gap-3 rounded-lg border px-3 py-2 text-sm animate-in fade-in-0 duration-200">
+      <div className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2 text-sm animate-in fade-in-0 duration-200">
         <ShieldAlert className="size-4 shrink-0 text-muted-foreground" />
         <span className="max-w-[50%] shrink-0 truncate font-medium text-foreground" title={item.toolName}>
           {item.toolName}
@@ -96,6 +98,7 @@ export const PermissionCard = memo(function PermissionCard({
   return (
     <Alert
       tabIndex={-1}
+      data-permission-card
       onKeyDown={onKeyDown}
       className="border-warn/50 px-4 py-3 outline-none"
     >

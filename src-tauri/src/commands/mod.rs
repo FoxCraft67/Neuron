@@ -3,6 +3,7 @@
 pub mod access;
 pub mod dashboard;
 pub mod extensions;
+pub mod groups;
 pub mod memory;
 pub mod pricing;
 pub mod projects;

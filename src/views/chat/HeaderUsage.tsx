@@ -1,13 +1,15 @@
 import { cn } from "cn";
 import { Gauge } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { AgentKind } from "@/bindings/AgentKind";
+import type { GroupMember } from "@/bindings/GroupMember";
 import { Button } from "@/components/ui/button";
 import { CostLabel } from "@/components/ui/CostLabel";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useDeviceQuotasSync } from "@/hooks/useDeviceQuotasSync";
 import { t } from "@/i18n";
 import { formatPercent } from "@/lib/format";
-import { useChatQuotas } from "./chatQuotas";
+import { useSubscriptions } from "./chatQuotas";
 import { UsageDetails } from "./UsageDetails";
 
 /** From this utilization on, the most used quota shows on the button itself. */
@@ -16,8 +18,12 @@ const HOT = 0.7;
 interface HeaderUsageProps {
   agent: AgentKind;
   model: string | null;
+  /** Group chat: its participants, whose subscriptions all count. */
+  members?: readonly GroupMember[];
   tokens: number;
   costUsd: number;
+  /** Paired computer the chat runs on (null: this device). */
+  device: string | null;
   /** Icon-only trigger for narrow phone headers (full details still open in the popover). */
   compact?: boolean;
 }
@@ -26,10 +32,14 @@ interface HeaderUsageProps {
  * One compact button for the chat's consumption: its cost (plus the most used quota when it runs high); tokens,
  * cost and the subscription quotas in a popover.
  */
-export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, costUsd, compact }: HeaderUsageProps) {
+export const HeaderUsage = memo(function HeaderUsage({ agent, model, members, tokens, costUsd, device, compact }: HeaderUsageProps) {
   const [open, setOpen] = useState(false);
-  const { windows, reportedAt } = useChatQuotas(agent, model);
-  const hottest = windows.reduce<number | null>((max, w) => (max === null || w.utilization > max ? w.utilization : max), null);
+  const own = useMemo(() => [{ agent, model }], [agent, model]);
+  const all = useSubscriptions(members ?? own, device);
+  const subscriptions = useMemo(() => all.filter((s) => s.windows.length > 0), [all]);
+  useDeviceQuotasSync(device, open);
+  const used = subscriptions.flatMap((s) => s.windows.map((w) => w.utilization));
+  const hottest = used.length > 0 ? Math.max(...used) : null;
   const hot = hottest !== null && hottest >= HOT;
 
   return (
@@ -72,7 +82,7 @@ export const HeaderUsage = memo(function HeaderUsage({ agent, model, tokens, cos
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
         {open && (
-          <UsageDetails agent={agent} tokens={tokens} costUsd={costUsd} windows={windows} reportedAt={reportedAt} />
+          <UsageDetails agent={agent} tokens={tokens} costUsd={costUsd} subscriptions={subscriptions} />
         )}
       </PopoverContent>
     </Popover>

@@ -5,6 +5,8 @@
 #[cfg(feature = "desktop")]
 pub mod chat;
 #[cfg(feature = "desktop")]
+pub mod groups;
+#[cfg(feature = "desktop")]
 pub mod memories;
 pub mod migrations;
 #[cfg(feature = "desktop")]

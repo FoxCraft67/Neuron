@@ -4,6 +4,47 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-25
+
+### Added
+- Group chats: 2 to 4 AIs (Claude Code, Antigravity, Codex) in one conversation. They all get your message, answer each
+  other, split the work with shared tasks and reserved files, and wait for you after a number of turns you choose.
+  `@Name` addresses one of them.
+- Group chats name each AI after its model (`Opus-5.6`, `GPT-6-Luna`) and highlight `@mentions`; `@opus`, `@claude` or
+  `@claude-2` work too. A renamed participant (model changed) is announced to the others.
+- Group chats show the quota of every subscription they use, above the message box and in the consumption details.
+- Turn limit of a group: up to 50 turns, or no limit.
+- Start a group chat on a paired computer, with its own AIs and subscriptions, from another computer or the phone.
+- Put one AI of a group in charge of the others: it hands out the tasks, they carry them out, and it is called back to
+  check the work and report to you.
+- The status dot of a group chat shows how many AIs are at work.
+
+### Changed
+- The prompt bar always fits on one line; the settings of a new chat moved into the page.
+- The project Context tab fits the window.
+
+### Fixed
+- A new approval request no longer takes the keyboard focus from one already waiting for your answer.
+
+## [0.2.35] - 2026-12-22
+
+### Added
+- `/btw <question>` in Claude Code chats: ask a side question while the agent works, without interrupting it.
+- Chats of a paired computer show that computer's subscription quotas (phone and desktop).
+- The Threads live panel can be resized by dragging its edge.
+
+### Changed
+- Much lighter status animations while an agent works; paused when the window is hidden.
+- Tidier chat spacing; the agent's logo follows the conversation more closely.
+
+### Fixed
+- `/usage` answers at once while Claude is working instead of waiting for the end of the turn.
+- The chat no longer bounces when coming back from the Agents tab, and keeps its reading position.
+- CLI probes no longer show up as sub-agents in the graph.
+- Linux: large diffs no longer block the interface; `neuron service` works from shells without session variables.
+
 ## [0.2.34] - 2026-12-22
 
 ### Added

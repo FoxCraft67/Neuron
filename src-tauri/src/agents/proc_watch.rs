@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::agents::subagents::{ProcAgent, is_utility_call, program_key};
+use crate::agents::subagents::{ProcAgent, is_protocol_driven, is_utility_call, program_key};
 use crate::state::Shared;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -42,8 +42,8 @@ fn runtime(name: &str) -> bool {
 /// serves `app-server`, `exec-server`, `mcp-server`.
 const HELPER_ARGS: &[&str] = &["sandbox", "app-server", "exec-server", "mcp-server"];
 
-/// Agent key of a process: its program, or the script a runtime runs.
-fn agent_key(p: &ProcInfo) -> Option<&'static str> {
+/// Agent key of a process (its program, or the script a runtime runs), and whether it is [`is_protocol_driven`].
+fn agent_key(p: &ProcInfo) -> Option<(&'static str, bool)> {
     // A script's shebang (`#!/usr/bin/env node`) may still show as `env node script …`: skip `env` and its options.
     let mut cmd = p.cmd.as_slice();
     if cmd.first().is_some_and(|a| a.rsplit('/').next() == Some("env")) {
@@ -66,7 +66,7 @@ fn agent_key(p: &ProcInfo) -> Option<&'static str> {
     if args.iter().any(|a| HELPER_ARGS.contains(&a.as_str())) || is_utility_call(args) {
         return None;
     }
-    Some(key)
+    Some((key, is_protocol_driven(args)))
 }
 
 /// Agent processes under `roots` (not the roots themselves), the highest of each chain only: the processes an
@@ -81,7 +81,7 @@ pub fn agents_under(procs: &[ProcInfo], roots: &[u32]) -> Vec<ProcAgent> {
     // The chat's own agent: `node …/codex exec` starts the native `codex` binary, which is still that agent.
     let root_keys: HashMap<u32, &str> = roots
         .iter()
-        .filter_map(|root| procs.iter().find(|p| p.pid == *root).and_then(agent_key).map(|key| (*root, key)))
+        .filter_map(|root| procs.iter().find(|p| p.pid == *root).and_then(agent_key).map(|(key, _)| (*root, key)))
         .collect();
     let mut found = Vec::new();
     let mut stack: Vec<u32> = roots.to_vec();
@@ -92,8 +92,8 @@ pub fn agents_under(procs: &[ProcInfo], roots: &[u32]) -> Vec<ProcAgent> {
         }
         for child in children.get(&pid).map(Vec::as_slice).unwrap_or_default() {
             match agent_key(child) {
-                Some(key) if root_keys.get(&pid) != Some(&key) => {
-                    found.push(ProcAgent { pid: child.pid, key, command: child.cmd.join(" ") })
+                Some((key, driven)) if root_keys.get(&pid) != Some(&key) => {
+                    found.push(ProcAgent { pid: child.pid, key, command: child.cmd.join(" "), driven })
                 }
                 _ if is_neuron(child) => {}
                 _ => stack.push(child.pid),
@@ -108,7 +108,8 @@ fn snapshot(system: &mut System) -> Vec<ProcInfo> {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+        // Linux: without the threads of every process of the system (thousands of /proc folders, every 2 s).
+        ProcessRefreshKind::nothing().without_tasks().with_cmd(UpdateKind::OnlyIfNotSet),
     );
     system
         .processes()

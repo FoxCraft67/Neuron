@@ -431,19 +431,33 @@ pub fn parse_codex_models(raw: &str) -> Vec<ModelInfo> {
         .unwrap_or_default()
 }
 
+/// Top-level `model = "…"` of Codex's `config.toml`.
+fn codex_config_model(toml: &str) -> Option<String> {
+    toml.lines().map(str::trim).take_while(|l| !l.starts_with('[')).find_map(|l| {
+        let value = l.strip_prefix("model")?.trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        value[1..].split(quote).next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+    })
+}
+
 async fn codex() -> ProviderCatalog {
     let bin = crate::agents::access::binary_for(AgentKind::Codex).unwrap_or_else(|| "codex".into());
     let models = match run_cli(&bin, &["debug", "models"]).await {
         Some(raw) => parse_codex_models(&raw),
         None => Vec::new(),
     };
+    let default_model = match crate::agents::codex::limits::codex_home() {
+        Some(home) => tokio::fs::read_to_string(home.join("config.toml")).await.ok(),
+        None => None,
+    }
+    .and_then(|toml| codex_config_model(&toml));
     let available = !models.is_empty() || run_cli(&bin, &["--version"]).await.is_some();
     ProviderCatalog {
         agent: AgentKind::Codex,
         label: "Codex".into(),
         available,
         models,
-        default_model: None,
+        default_model,
         note: Some(crate::tr!(
             "Pas d'approbation interactive : la sandbox de Codex décide (lecture seule en mode Plan).",
             "No interactive approval: Codex's sandbox decides (read-only in Plan mode)."
@@ -574,6 +588,18 @@ pub fn generic_provider(profiles: &[crate::app_settings::GenericCliProfile]) -> 
     }
 }
 
+/// The last catalog read, however old (naming a model doesn't need a fresh one).
+pub async fn known() -> Vec<ProviderCatalog> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let last = CACHE.lock().ok().and_then(|guard| guard.as_ref().map(|(_, list)| list.clone()));
+    match last {
+        Some(list) => list,
+        None => catalog(false).await,
+    }
+}
+
 pub async fn catalog(refresh: bool) -> Vec<ProviderCatalog> {
     if !refresh {
         if let Ok(guard) = CACHE.lock() {
@@ -597,6 +623,13 @@ pub async fn catalog(refresh: bool) -> Vec<ProviderCatalog> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_default_codex_model() {
+        let toml = "model_provider = \"x\"\nmodel = \"gpt-6-luna\" # mine\n[profiles.a]\nmodel = \"other\"\n";
+        assert_eq!(codex_config_model(toml).as_deref(), Some("gpt-6-luna"));
+        assert_eq!(codex_config_model("[profiles.a]\nmodel = \"other\""), None);
+    }
 
     #[test]
     fn parses_cli_listings() {

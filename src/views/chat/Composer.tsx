@@ -14,15 +14,18 @@ import {
   useState,
 } from "react";
 import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { useFitLevel } from "@/hooks/useFitLevel";
 import { useScrollerHeightVar } from "@/hooks/useScrollerHeightVar";
 import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { Attachment } from "@/bindings/Attachment";
 import type { SlashCommand } from "@/bindings/SlashCommand";
 import { TOGGLE_PLAN_EVENT } from "@/components/chat/ModeSwitch";
+import { MentionMenu, type MentionOption } from "@/components/chat/MentionMenu";
 import { SlashMenu } from "@/components/chat/SlashMenu";
 import { AGENTS } from "@/lib/agents";
 import { deviceOfThread } from "@/lib/deviceRouting";
+import { mentionAt } from "@/lib/group";
 import { fuzzyScore, normalize } from "@/lib/fuzzy";
 import { caretInOpenFence, continueBlock, type TextEdit, toggleWrap } from "@/lib/markdownInput";
 import { draftKey, onComposerFill, useDrafts } from "@/stores/drafts";
@@ -116,7 +119,13 @@ interface ComposerProps {
   timelineGutter?: boolean;
   /** First Escape pressed while the agent runs: prompt a second press to stop. */
   stopConfirm?: boolean;
+  /** Strip between the conversation and the message box (participants of a group). */
+  above?: ReactNode;
+  /** Draft group chat: who can be mentioned (an existing group is read from the live store). */
+  participants?: readonly MentionOption[];
 }
+
+const NO_PARTICIPANTS: readonly MentionOption[] = [];
 
 /** Ctrl+<key> (⌘ on macOS) → Markdown marker wrapped around the selection. */
 const MARKDOWN_KEYS: Partial<Record<string, string>> = { b: "**", i: "*", e: "`" };
@@ -158,6 +167,8 @@ export const Composer = memo(function Composer({
   slashDevice,
   timelineGutter = false,
   stopConfirm = false,
+  above,
+  participants,
 }: ComposerProps) {
   const draftId = draftKey(threadId, projectId);
   const [value, setValue] = useState(() => useDrafts.getState().drafts[draftId]?.text ?? "");
@@ -198,6 +209,32 @@ export const Composer = memo(function Composer({
   const liveAgent = useLive((st) => (threadId ? st.threads[threadId]?.agent : undefined));
   const liveCwd = useLive((st) => (threadId ? (st.threads[threadId]?.cwd ?? null) : null));
   const agent = slashAgent ?? liveAgent;
+  // Group chat: « @ » picks who the message is for. No « / »: the commands belong to one CLI.
+  const liveMembers = useLive((st) => (threadId ? st.threads[threadId]?.group?.members : undefined));
+  const mentionable: readonly MentionOption[] = participants ?? liveMembers ?? NO_PARTICIPANTS;
+  const isGroup = mentionable.length > 0;
+  const [caret, setCaret] = useState(0);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mention = isGroup && mentionDismissedAt !== value ? mentionAt(value, caret) : null;
+  const mentionQuery = mention?.query ?? null;
+  const mentionOptions = useMemo(() => {
+    if (mentionQuery === null) return NO_PARTICIPANTS;
+    const q = normalize(mentionQuery);
+    const everyone: MentionOption = { handle: t("chat.mentionEveryone"), agent: null };
+    return [...mentionable, everyone].filter(
+      (o) => normalize(o.handle).includes(q) || (o.agent !== null && normalize(AGENTS[o.agent].label).startsWith(q)),
+    );
+  }, [mentionQuery, mentionable]);
+  const mentionOpen = mentionOptions.length > 0;
+  useEffect(() => setMentionIndex(0), [mentionQuery]);
+  const pickMention = (option: MentionOption) => {
+    const el = textareaRef.current;
+    if (!el || !mention) return;
+    const end = mention.start + option.handle.length + 2;
+    applyEdit(el, { start: mention.start, end: caret, text: `@${option.handle} `, selStart: end, selEnd: end });
+    setCaret(end);
+  };
   const cwd = slashCwd !== undefined ? slashCwd : liveCwd;
   const slashEntry = useSlash((st) => (agent ? st.entries[slashKey(agent, cwd, device)] : undefined));
   const slashCommands = slashEntry?.commands ?? EMPTY_COMMANDS;
@@ -214,7 +251,7 @@ export const Composer = memo(function Composer({
   const slashQuery = topSlashMatch ? topSlashMatch[1] : slashParent && subSlashMatch ? subSlashMatch[2] : null;
   const [slashDismissedAt, setSlashDismissedAt] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
-  const slashOpen = slashQuery !== null && agent !== undefined && slashDismissedAt !== value;
+  const slashOpen = slashQuery !== null && agent !== undefined && !isGroup && slashDismissedAt !== value;
   const slashSource = useMemo<SlashCommand[]>(() => {
     if (!slashParent) return slashCommands;
     return slashParent.subcommands.map((s) => ({
@@ -229,7 +266,7 @@ export const Composer = memo(function Composer({
     () => (slashOpen ? rankCommands(slashSource, slashQuery ?? "") : EMPTY_COMMANDS),
     [slashOpen, slashSource, slashQuery],
   );
-  const slashActivePrefix = topSlashMatch !== null || subSlashMatch !== null;
+  const slashActivePrefix = !isGroup && (topSlashMatch !== null || subSlashMatch !== null);
   useEffect(() => {
     if (slashActivePrefix && agent) useSlash.getState().load(agent, cwd, device);
   }, [slashActivePrefix, agent, cwd, device]);
@@ -713,6 +750,7 @@ export const Composer = memo(function Composer({
   const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     historyIndexRef.current = -1;
     setValue(e.target.value);
+    setCaret(e.target.selectionStart);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -734,6 +772,27 @@ export const Composer = memo(function Composer({
       if (key === "enter" && !e.shiftKey) {
         e.preventDefault();
         if (canSend) void sendCurrent();
+        return;
+      }
+    }
+
+    if (mentionOpen) {
+      const option = mentionOptions[mentionIndex];
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionDismissedAt(value);
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const n = mentionOptions.length;
+        setMentionIndex((i) => (e.key === "ArrowDown" ? (i + 1) % n : (i - 1 + n) % n));
+        return;
+      }
+      if (option && ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey))) {
+        e.preventDefault();
+        pickMention(option);
         return;
       }
     }
@@ -807,12 +866,13 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const fitRef = useFitLevel();
   const leadingControls = (
     <>
       <InputGroupButton
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+        className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
         aria-label={t("chat.attachFiles")}
         title={t("chat.attachFilesHint")}
         onClick={() => void pickFiles()}
@@ -854,6 +914,16 @@ export const Composer = memo(function Composer({
               />
             </div>
           )}
+          {mentionOpen && (
+            <div className="absolute inset-x-0 bottom-full z-20 mb-2">
+              <MentionMenu
+                options={mentionOptions}
+                activeIndex={mentionIndex}
+                onPick={pickMention}
+                onHover={setMentionIndex}
+              />
+            </div>
+          )}
           {showPill && (
             <div className="absolute -top-10 left-1/2 -translate-x-1/2">
               <NewMessagesPill onClick={onPillClick} />
@@ -871,6 +941,7 @@ export const Composer = memo(function Composer({
             </div>
           )}
           <TaskPlanBar threadId={threadId} active={active} />
+          {above}
           {/* `has-disabled` reset: the only control ever disabled in here is the send button (empty prompt), which
               must not dim the whole card nor make it see-through (the chat then read through it). */}
           <InputGroup
@@ -921,10 +992,17 @@ export const Composer = memo(function Composer({
               value={value}
               onChange={onChange}
               onKeyDown={onKeyDown}
+              onSelect={isGroup ? (e) => setCaret(e.currentTarget.selectionStart) : undefined}
               onPaste={onPaste}
-              aria-expanded={slashOpen}
-              aria-controls={slashOpen ? "slash-menu-listbox" : undefined}
-              aria-activedescendant={slashOpen && slashFiltered.length > 0 ? `slash-option-${slashIndex}` : undefined}
+              aria-expanded={slashOpen || mentionOpen}
+              aria-controls={slashOpen ? "slash-menu-listbox" : mentionOpen ? "mention-menu-listbox" : undefined}
+              aria-activedescendant={
+                slashOpen && slashFiltered.length > 0
+                  ? `slash-option-${slashIndex}`
+                  : mentionOpen
+                    ? `mention-option-${mentionIndex}`
+                    : undefined
+              }
               aria-label={t("chat.messageAria")}
               placeholder={
                 placeholder ?? t(IS_PHONE_APP ? "chat.composerPlaceholderMobile" : "chat.composerPlaceholder")
@@ -938,7 +1016,13 @@ export const Composer = memo(function Composer({
               {IS_PHONE_APP ? (
                 leadingControls
               ) : (
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{leadingControls}</div>
+                // Always one line: the settings turn into icons when the row gets narrow.
+                <div
+                  ref={fitRef}
+                  className="flex min-w-0 flex-1 items-center gap-1 data-[fit~='6']:overflow-x-auto data-[fit~='6']:[scrollbar-width:none]"
+                >
+                  {leadingControls}
+                </div>
               )}
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {threadId && <ComposerContextMeter threadId={threadId} />}

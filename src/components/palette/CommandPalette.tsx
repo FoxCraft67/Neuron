@@ -24,8 +24,9 @@ import {
 import type { MessageHit } from "@/bindings/MessageHit";
 import type { ProjectSummary } from "@/bindings/ProjectSummary";
 import { TOGGLE_PLAN_EVENT } from "@/components/chat/ModeSwitch";
-import { AgentBadge } from "@/components/ui/AgentBadge";
 import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatAgents, ChatLogo } from "@/components/ui/ChatLogo";
+import { runningAgents } from "@/lib/group";
 import {
   Command as CommandRoot,
   CommandDialog,
@@ -368,12 +369,12 @@ function useCommands(): Command[] {
         keywords: `${th.agent} ${th.model ?? ""}`,
         icon: active ? (
           <span className="inline-flex size-4 shrink-0 items-center justify-center">
-            <StatusDot status={th.status} />
+            <StatusDot status={th.status} count={runningAgents(th.group)} />
           </span>
         ) : (
-          <AgentLogo agent={th.agent} size={15} />
+          <ChatLogo agent={th.agent} group={th.group} size={15} />
         ),
-        hint: <AgentBadge agent={th.agent} variant="short" className="text-xs" />,
+        hint: <ChatAgents agent={th.agent} group={th.group} className="text-xs" />,
         run: () => openThread(th.id),
       });
     }

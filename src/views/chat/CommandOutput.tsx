@@ -42,7 +42,9 @@ const Meter = memo(function Meter({ block }: { block: Extract<OutputBlock, { kin
 /** Output of a command the CLI ran itself (/usage, /context…): a dedicated card, not an assistant message. */
 export const CommandOutput = memo(function CommandOutput({ item }: { item: CommandItem }) {
   const [open, setOpen] = useState(true);
-  const markdown = useMemo(() => looksLikeMarkdown(item.output), [item.output]);
+  // « /btw »: the agent's own answer to a side question.
+  const side = item.name === "btw";
+  const markdown = useMemo(() => side || looksLikeMarkdown(item.output), [side, item.output]);
   const blocks = useMemo(() => (markdown ? [] : splitOutput(item.output)), [markdown, item.output]);
 
   if (!item.output.trim()) return null;
@@ -53,19 +55,19 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: Comma
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <SquareTerminal className="size-3.5 shrink-0" />
         <span className="font-mono text-foreground">/{item.name}</span>
-        <span>· {t("chat.commandResult")}</span>
+        <span>· {t(side ? "chat.sideAnswer" : "chat.commandResult")}</span>
         <ChevronDown
           className={cn("ml-auto size-3.5 shrink-0 opacity-60 transition-transform duration-150", !open && "-rotate-90")}
         />
       </button>
       {open && (
-        <div className="max-h-112 overflow-y-auto border-t px-3.5 py-3">
+        <div className="max-h-112 overflow-y-auto border-t px-3 py-3">
           {markdown ? (
-            <Markdown size="xs">{item.output}</Markdown>
+            <Markdown size={side ? undefined : "xs"}>{item.output}</Markdown>
           ) : (
             <div className="flex flex-col gap-3">
               {blocks.map((block, i) =>

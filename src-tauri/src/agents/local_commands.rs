@@ -221,6 +221,26 @@ pub fn match_command(agent: AgentKind, text: &str) -> Option<LocalCommand> {
     Some(LocalCommand { name, args, mutates, invalidates_slash })
 }
 
+/// `/btw <question>` (Claude Code): the question, possibly empty. Asked apart from the turn, see
+/// `AgentRegistry::ask_side_question`.
+pub fn side_question(agent: AgentKind, text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, question) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (agent == AgentKind::ClaudeCode && name.eq_ignore_ascii_case("btw")).then(|| question.trim().to_string())
+}
+
+/// Commands the CLI session answers itself, but only once the current turn is over: while the agent works, Neuron runs
+/// them in a separate process so that the answer comes at once.
+pub fn match_while_busy(agent: AgentKind, text: &str) -> Option<LocalCommand> {
+    let (name, args) = parse_slash_head(text)?;
+    (agent == AgentKind::ClaudeCode && name == "usage" && args.is_empty()).then_some(LocalCommand {
+        name,
+        args,
+        mutates: false,
+        invalidates_slash: false,
+    })
+}
+
 /// True when a native CLI slash command (sent to the agent) can alter the available slash commands.
 pub fn native_command_invalidates_slash(text: &str) -> bool {
     parse_slash_head(text).is_some_and(|(name, _)| matches!(name.as_str(), "reload-plugins" | "reload-skills"))
@@ -297,6 +317,14 @@ pub fn menu_commands(agent: AgentKind) -> Vec<SlashCommand> {
 
     match agent {
         AgentKind::ClaudeCode => {
+            list.push(cmd(
+                "btw",
+                "Poser une question à part, sans interrompre le travail en cours",
+                "Ask a side question without interrupting the current work",
+                Some("<question>"),
+                Command,
+                Vec::new(),
+            ));
             list.push(cmd(
                 "plugin",
                 "Gérer les plugins Claude Code (liste, activer, installer, marketplace…)",
@@ -555,6 +583,7 @@ pub async fn run(db: &Db, events: &Arc<dyn EventSink>, rt: &ThreadRuntime, cmd: 
             }
             run_cli(&codex_bin(), &cli_args, &cwd).await
         }
+        (AgentKind::ClaudeCode, "usage") => crate::agents::claude::quota::run_for_chat(db, events.as_ref()).await,
         (AgentKind::ClaudeCode, "hooks") => Ok(render_claude_hooks(&cwd)),
         (AgentKind::ClaudeCode, "agents") => render_claude_agents(&cwd).await,
         (AgentKind::Antigravity, "agents") => run_cli(&agy_bin(), &["agents".into()], &cwd).await,
@@ -1278,6 +1307,22 @@ mod tests {
         assert!(match_command(AgentKind::ClaudeCode, "/mcp list").is_none());
         assert!(match_command(AgentKind::Antigravity, "/mcp list").is_some());
         assert!(match_command(AgentKind::Codex, "/mcp list").is_some());
+
+        // The question is kept as typed (quotes, line breaks).
+        assert_eq!(
+            side_question(AgentKind::ClaudeCode, "/btw what's \"x\"?\nand y").as_deref(),
+            Some("what's \"x\"?\nand y")
+        );
+        assert_eq!(side_question(AgentKind::ClaudeCode, "/btw").as_deref(), Some(""));
+        assert_eq!(side_question(AgentKind::ClaudeCode, "/btwx a"), None);
+        assert_eq!(side_question(AgentKind::Codex, "/btw a"), None);
+
+        // Claude's /usage goes to its session, except while a turn is running.
+        assert!(match_command(AgentKind::ClaudeCode, "/usage").is_none());
+        assert_eq!(match_while_busy(AgentKind::ClaudeCode, " /usage ").unwrap().name, "usage");
+        assert!(match_while_busy(AgentKind::ClaudeCode, "/usage now").is_none());
+        assert!(match_while_busy(AgentKind::ClaudeCode, "/context").is_none());
+        assert!(match_while_busy(AgentKind::Codex, "/usage").is_none());
 
         // /quota with arguments is not intercepted for Antigravity.
         assert!(match_command(AgentKind::Antigravity, "/quota").is_some());

@@ -19,6 +19,7 @@ const chat: Translation<typeof fr> = {
   draftPlaceholder: "What should the agent do? (Enter to start the chat)",
   draftPlaceholderMobile: "What should the agent do?",
   folderButton: "Folder…",
+  workFolderLabel: "Working folder",
   pickWorkDir: "Choose the working folder",
   remoteDefaultFolder: "Default folder on {device}",
   folderUnavailable: "Folder unavailable",
@@ -111,9 +112,13 @@ const chat: Translation<typeof fr> = {
 
   // Subscription quotas
   quota5h: "5-hour quota",
+  quota5hShort: "5h",
+  quotaWeeklyShort: "7d",
+  quota30dShort: "30d",
+  quotaNone: "Quota unknown",
+  quotaUnknown: "Not reported by this provider yet.",
   quotaWeekly: "Weekly quota",
   quota30d: "30-day quota",
-  subscriptionQuotas: "Subscription quotas",
 
   // ErrorItem
   agentReady: "{agent} is ready: send your message again.",
@@ -222,6 +227,7 @@ const chat: Translation<typeof fr> = {
   copyFailed: "Couldn't copy",
   // CommandOutput
   commandResult: "command output",
+  sideAnswer: "side answer, not kept by the agent",
   percent: "{n}%",
   // UserMessage (« Used the /usage command », « Sent by … »)
   commandUsedPrefix: "Used the",
@@ -323,6 +329,39 @@ const chat: Translation<typeof fr> = {
   agentsSourceCommand: "Launched CLI",
   agentsSourceProcess: "Process",
   agentsTotalSubagents: (v) => (Number(v.n) === 1 ? `${v.n} sub-agent` : `${v.n} sub-agents`),
+
+  // Group chats
+  groupRunning: (v) => (Number(v.n) === 1 ? "1 AI running" : `${v.n} AIs running`),
+  groupWorking: (v) => (Number(v.n) === 1 ? "1 AI at work" : `${v.n} AIs at work`),
+  groupAgents: "{n} AIs",
+  groupAddAgent: "Add an AI",
+  groupRemoveAgent: "Remove {name}",
+  groupOldHost: "Update Neuron on {device} to start a group chat there",
+  groupLead: "Coordinates the group",
+  groupPlaceholder: "Write to the group… (@ to address one AI)",
+  groupEmptyHint: "Write a message: every AI of the group gets it.",
+  groupActions: (v) => (Number(v.n) === 1 ? `${v.n} action` : `${v.n} actions`),
+  groupFiles: (v) => (Number(v.n) === 1 ? `${v.n} file changed` : `${v.n} files changed`),
+  groupShowSteps: "See what {name} is doing",
+  groupHideSteps: "Fold {name}’s work",
+  groupStopOne: "Stop {name}",
+  groupRestartOne: "Restart {name}",
+  groupRetry: "Retry",
+  groupResumeFailed: "Couldn’t resume",
+  groupTasks: "Group tasks",
+  groupNoTasks: "No task yet.",
+  groupTaskOpen: "To do",
+  groupTaskDoing: "In progress",
+  groupTaskDone: "Done",
+  groupTaskNobody: "Nobody",
+  groupTurn: "Turn",
+  groupTurnsHint: "Turns per AI before waiting for you",
+  groupTurnsOption: (v) => (Number(v.n) === 0 ? "No limit" : `${v.n} turns`),
+  groupContinue: "Continue",
+  groupPausedHint: "The group is waiting for you: it reached its turn limit or was interrupted",
+  groupStoppedHint: "The group is stopped",
+  mentionTitle: "Who the message is for",
+  mentionEveryone: "All",
 };
 
 export default chat;

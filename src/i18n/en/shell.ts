@@ -80,6 +80,10 @@ const shell: Translation<typeof fr> = {
   dockProjectFilter: "Project:",
   dockProjectSelected: "selected",
   dockClearFilter: "Clear project filter",
+  // DockResizer
+  resizeDock: "Resize the live threads panel",
+  resizeDockHint: "Drag to resize · double-click for the default size",
+
   // SidebarResizer
   resizeSidebar: "Resize the sidebar",
   resizeSidebarHint: "Drag to resize · click to collapse",

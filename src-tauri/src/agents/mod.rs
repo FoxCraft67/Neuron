@@ -92,6 +92,13 @@ impl UserTurn {
     }
 }
 
+/// An earlier `/btw` of the chat: the CLI keeps no trace of them, so each new one carries the previous ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideExchange {
+    pub question: String,
+    pub response: String,
+}
+
 /// Commands sent to a running session.
 #[derive(Debug, Clone)]
 pub enum SessionCommand {
@@ -105,6 +112,8 @@ pub enum SessionCommand {
     SetMode(String),
     /// Switch the model and/or reasoning effort of a running session live (Antigravity ACP).
     SetConfig { model: Option<String>, effort: Option<String> },
+    /// `/btw`: a question answered from the conversation without touching the current turn (Claude Code).
+    SideQuestion { request_id: String, question: String, history: Vec<SideExchange> },
     /// Close stdin and terminate the process.
     Shutdown,
 }
@@ -202,6 +211,11 @@ pub enum AdapterEvent {
         item_id: String,
         name: String,
         text: String,
+    },
+    /// Answer to a [`SessionCommand::SideQuestion`] (`Err`: the CLI's error message).
+    SideAnswer {
+        request_id: String,
+        answer: Result<String, String>,
     },
     /// `parent_id`: set for calls made by a sub-agent (id of the call that launched it).
     ToolCallStart {

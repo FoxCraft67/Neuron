@@ -226,3 +226,18 @@ test("reduceTimelineBatch coalesces consecutive MessageDeltas and preserves even
   assert.deepEqual(res.items[1], { kind: "thinking", id: "m1", text: "ab", streaming: false });
   assert.deepEqual(res.items[2], { kind: "text", id: "m2", text: "Hello world", streaming: true });
 });
+
+test("group posts are appended once and state changes leave the timeline alone", () => {
+  const item: ChatItem = {
+    kind: "group_post",
+    id: "p1",
+    author: { threadId: "m1", handle: "Codex", agent: "codex" },
+    text: "hello",
+    work: null,
+    ts: 1,
+  };
+  const event: AgentEventEnvelope = { threadId: "g", ts: 1, event: { kind: "GroupItem", item } };
+  const once = reduceTimeline([], event, (p) => `${p}-1`).items;
+  assert.deepEqual(once, [item]);
+  assert.equal(reduceTimeline(once, event, (p) => `${p}-1`).items, once);
+});

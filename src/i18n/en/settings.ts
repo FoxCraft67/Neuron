@@ -171,6 +171,12 @@ const settings: Translation<typeof fr> = {
   interChatDevicesNote:
     "Agents also reach the chats of the devices this computer controls (Devices), within the access level each one granted you: read to read and wait, chat to write.",
 
+  // GroupChatCard
+  groupChatTitle: "Group chats",
+  groupChatDescription: "Several AIs in one conversation: they answer each other and split the work.",
+  groupTurnsLabel: "AI autonomy",
+  groupTurnsDescription: "Turns each AI can take after your message before waiting for you. No limit: they work until they are done or you stop them. Applies to new groups.",
+
   // AgyMemoryLine
   agyConnected: "Antigravity connected to memory",
   agyDisconnected: "Antigravity disconnected from memory",

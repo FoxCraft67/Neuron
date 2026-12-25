@@ -287,7 +287,7 @@ async fn session_loop(
                         }
                         break;
                     }
-                    Some(SessionCommand::Permission(_) | SessionCommand::SetMode(_) | SessionCommand::SetConfig { .. }) => {}
+                    Some(SessionCommand::Permission(_) | SessionCommand::SetMode(_) | SessionCommand::SetConfig { .. } | SessionCommand::SideQuestion { .. }) => {}
                 },
             }
         }

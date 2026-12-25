@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles/index.css";
 import { LocalizedApp } from "./LocalizedApp";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
+import { syncStatusAnimations } from "@/lib/animationClock";
 import { disableBrowserShortcuts } from "@/lib/browserKeys";
 import { installPasteGuard } from "@/lib/pasteGuard";
 import { getLang, setLang } from "@/i18n";
@@ -15,6 +16,8 @@ if (IS_LINUX) document.documentElement.classList.add("platform-linux");
 // Themes dress the main window only (the quick prompt keeps its own floating card).
 const themed = windowLabel() === "main";
 if (themed) applyCachedLook();
+
+syncStatusAnimations();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root element missing");

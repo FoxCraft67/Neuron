@@ -10,6 +10,7 @@ use ts_rs::TS;
 
 use crate::agents::events::AgentKind;
 use crate::db::chat::{self, ChatItem, MessageHit};
+use crate::db::groups;
 use crate::db::threads::{self, NewThread, ThreadSummary};
 use crate::db::{projects, settings};
 use crate::error::{AppError, AppResult};
@@ -62,6 +63,22 @@ pub struct NewThreadInput {
 }
 
 pub(crate) async fn create_thread_inner(state: &Shared, input: NewThreadInput) -> AppResult<ThreadSummary> {
+    let (prompt, files) = (input.prompt.clone().unwrap_or_default(), input.attachments.clone());
+    let summary = insert_thread(state, input, None).await?;
+    if !prompt.trim().is_empty() || !files.is_empty() {
+        let root = crate::attachments::root(&state.paths.data_dir);
+        let attachments = crate::attachments::validate(&root, &files)?;
+        state.agents.send_prompt(state, &summary.id, &prompt, attachments, None).await?;
+    }
+    Ok(summary)
+}
+
+/// Creates the chat without sending anything. `group_id`: a hidden participant of that group chat.
+pub(crate) async fn insert_thread(
+    state: &Shared,
+    input: NewThreadInput,
+    group_id: Option<String>,
+) -> AppResult<ThreadSummary> {
     if !state.agents.supports(input.agent) {
         return Err(AppError::Invalid(crate::tr!(
             "cet agent arrive dans une prochaine phase",
@@ -171,46 +188,37 @@ pub(crate) async fn create_thread_inner(state: &Shared, input: NewThreadInput) -
     let memory_section = crate::memory::context_section(&memory_items).filter(|_| ctx_opts.inject_memory);
     let context = crate::context::with_memory(project_context, memory_section);
 
-    let summary = {
-        let (id, input, cwd, mode, ws) = (id.clone(), input.clone(), cwd.clone(), mode.clone(), workspace_runtime);
-        state
-            .db
-            .call(move |c| {
-                let model = input.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
-                threads::create(
-                    c,
-                    &NewThread {
-                        id: &id,
-                        agent: input.agent,
-                        project_id: project_id_for_db.as_deref(),
-                        model,
-                        title: input.title.as_deref().map(str::trim).unwrap_or(""),
-                        cwd: &cwd,
-                        permission_mode: &mode,
-                        plan_auto_approve,
-                        effort: input.effort.as_deref().filter(|e| !e.is_empty()),
-                        context: context.as_ref(),
-                        workspace: ws.as_ref(),
-                        now: now_ms(),
-                    },
-                )?;
-                if let Some(project) = project_id_for_db.as_deref() {
-                    projects::touch(c, project, now_ms())?;
-                } else if ws.is_none() {
-                    settings::set(c, settings::LAST_CWD, &Value::String(cwd.clone()))?;
-                }
-                threads::get(c, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))
-            })
-            .await?
-    };
-
-    let prompt = input.prompt.unwrap_or_default();
-    if !prompt.trim().is_empty() || !input.attachments.is_empty() {
-        let root = crate::attachments::root(&state.paths.data_dir);
-        let attachments = crate::attachments::validate(&root, &input.attachments)?;
-        state.agents.send_prompt(state, &id, &prompt, attachments, None).await?;
-    }
-    Ok(summary)
+    state
+        .db
+        .call(move |c| {
+            let ws = workspace_runtime;
+            let model = input.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+            threads::create(
+                c,
+                &NewThread {
+                    id: &id,
+                    agent: input.agent,
+                    project_id: project_id_for_db.as_deref(),
+                    model,
+                    title: input.title.as_deref().map(str::trim).unwrap_or(""),
+                    cwd: &cwd,
+                    permission_mode: &mode,
+                    plan_auto_approve,
+                    effort: input.effort.as_deref().filter(|e| !e.is_empty()),
+                    context: context.as_ref(),
+                    workspace: ws.as_ref(),
+                    group_id: group_id.as_deref(),
+                    now: now_ms(),
+                },
+            )?;
+            if let Some(project) = project_id_for_db.as_deref() {
+                projects::touch(c, project, now_ms())?;
+            } else if ws.is_none() {
+                settings::set(c, settings::LAST_CWD, &Value::String(cwd.clone()))?;
+            }
+            threads::get(c, &id)?.ok_or_else(|| AppError::NotFound(id.clone()))
+        })
+        .await
 }
 
 #[tauri::command]
@@ -226,7 +234,7 @@ pub(crate) async fn send_message_inner(
 ) -> AppResult<()> {
     let root = crate::attachments::root(&state.paths.data_dir);
     let attachments = crate::attachments::validate(&root, &attachments.unwrap_or_default())?;
-    state.agents.send_prompt(state, &thread_id, &text, attachments, None).await
+    crate::group::route_prompt(state, &thread_id, &text, attachments, None).await
 }
 
 #[tauri::command]
@@ -331,6 +339,10 @@ pub async fn respond_permission(
 }
 
 pub(crate) async fn stop_thread_inner(state: &AppState, thread_id: String) -> AppResult<()> {
+    let id = thread_id.clone();
+    if state.db.call(move |c| groups::is_group(c, &id)).await? {
+        return state.groups.stop(&thread_id).await;
+    }
     state.agents.stop(&state.events, &state.db, &thread_id)
 }
 
@@ -386,16 +398,33 @@ pub async fn rename_thread(state: State<'_, Shared>, thread_id: String, title: S
     rename_thread_inner(&state, thread_id, title).await
 }
 
+/// Hidden chats of a group's participants (empty for an ordinary chat).
+async fn member_ids(state: &AppState, thread_id: &str) -> AppResult<Vec<String>> {
+    let id = thread_id.to_string();
+    state.db.call(move |c| groups::member_ids(c, &id)).await
+}
+
 pub(crate) async fn delete_thread_inner(state: &AppState, thread_id: String) -> AppResult<()> {
-    state.agents.shutdown(&thread_id);
+    let members = member_ids(state, &thread_id).await?;
+    for id in members.iter().chain([&thread_id]) {
+        state.agents.shutdown(id);
+    }
+    let group = (!members.is_empty()).then(|| thread_id.clone());
     state
         .db
         .call(move |c| {
             let now = now_ms();
-            let _ = crate::db::remote::revoke_grants_for_thread(c, &thread_id, now);
-            threads::soft_delete(c, &thread_id, now)
+            for id in members.iter().chain([&thread_id]) {
+                let _ = crate::db::remote::revoke_grants_for_thread(c, id, now);
+                threads::soft_delete(c, id, now)?;
+            }
+            groups::pause(c, &thread_id)
         })
-        .await
+        .await?;
+    if let Some(group) = group {
+        state.groups.forget(&group);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -404,10 +433,17 @@ pub async fn delete_thread(state: State<'_, Shared>, thread_id: String) -> AppRe
 }
 
 pub(crate) async fn restore_thread_inner(state: &AppState, thread_id: String) -> AppResult<ThreadSummary> {
+    // Forgotten again: something may have asked about its participants while it was deleted.
+    if !member_ids(state, &thread_id).await?.is_empty() {
+        state.groups.forgotten(&thread_id).await?;
+    }
     state
         .db
         .call(move |c| {
             threads::restore(c, &thread_id)?;
+            for id in groups::member_ids(c, &thread_id)? {
+                threads::restore(c, &id)?;
+            }
             threads::get(c, &thread_id)?.ok_or_else(|| AppError::NotFound(format!("chat {thread_id}")))
         })
         .await
@@ -469,6 +505,9 @@ pub(crate) async fn move_thread_inner(
         .db
         .call(move |c| {
             threads::move_to_project(c, &thread_id, project_id.as_deref())?;
+            for id in groups::member_ids(c, &thread_id)? {
+                threads::move_to_project(c, &id, project_id.as_deref())?;
+            }
             threads::get(c, &thread_id)?.ok_or_else(|| AppError::NotFound(format!("chat {thread_id}")))
         })
         .await
@@ -613,7 +652,33 @@ pub struct ThreadSettingsInput {
     pub plan_auto_approve: bool,
 }
 
+/// On a group chat, only the permissions apply (to every participant, each keeping its model and effort).
 pub(crate) async fn update_thread_settings_inner(
+    state: &AppState,
+    thread_id: String,
+    mut settings: ThreadSettingsInput,
+) -> AppResult<ThreadSummary> {
+    let id = thread_id.clone();
+    let (group, members) = state
+        .db
+        .call(move |c| Ok((groups::group_of(c, &id)?, groups::state(c, &id)?.map(|g| g.members).unwrap_or_default())))
+        .await?;
+    if !members.is_empty() {
+        (settings.model, settings.effort) = (None, None);
+        for m in &members {
+            let own = ThreadSettingsInput { model: m.model.clone(), effort: m.effort.clone(), ..settings.clone() };
+            apply_settings(state, m.thread_id.clone(), own).await?;
+        }
+    }
+    let summary = apply_settings(state, thread_id, settings).await?;
+    if let Some(group) = group {
+        crate::group::model_changed(state, &group, &summary.id, summary.agent, summary.model.as_deref()).await;
+        state.groups.refresh(&group, None);
+    }
+    Ok(summary)
+}
+
+async fn apply_settings(
     state: &AppState,
     thread_id: String,
     settings: ThreadSettingsInput,

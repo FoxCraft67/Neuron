@@ -4,6 +4,7 @@ import type { AgentEventEnvelope } from "@/bindings/AgentEventEnvelope";
 import type { NotificationSettings } from "@/bindings/NotificationSettings";
 import type { TurnOutcome } from "@/bindings/TurnOutcome";
 import { type MessageKey, t } from "@/i18n";
+import { groupOfMember } from "@/lib/groupMembers";
 import { deviceOfThread } from "@/lib/deviceRouting";
 import { CLI_UPDATE_NOTIFICATION_TARGET, events, notify, UPDATE_NOTIFICATION_TARGET } from "@/lib/ipc";
 import { IS_PHONE_APP } from "@/lib/platform";
@@ -185,7 +186,9 @@ export function useAgentEventBridge(): void {
 
     events
       .onAgentEvent((envelope) => {
-        if (envelope.event.kind === "TurnSummary") summaries.set(envelope.threadId, envelope.event);
+        // A participant of a group: its events feed its own card; the group itself raises toasts and notifications.
+        const isMember = groupOfMember(envelope.threadId) !== undefined;
+        if (envelope.event.kind === "TurnSummary" && !isMember) summaries.set(envelope.threadId, envelope.event);
         if (envelope.event.kind === "ThreadTitleChanged") {
           useNav.getState().setChatTitle(envelope.threadId, envelope.event.title);
         }
@@ -202,6 +205,10 @@ export function useAgentEventBridge(): void {
         const before = live.attention[envelope.threadId];
         const statusBefore = live.threads[envelope.threadId]?.status;
         live.applyEvent(envelope, useUi.getState().focusedThreadId);
+        if (isMember) {
+          if (envelope.event.kind === "TokenUsageUpdate" && !IS_PHONE_APP) useDashboard.getState().scheduleRefresh();
+          return;
+        }
         const statusAfter = useLive.getState().threads[envelope.threadId]?.status;
 
         const after = useLive.getState().attention[envelope.threadId];

@@ -20,6 +20,7 @@ import { ipcErrorMessage } from "@/lib/ipc";
 import { sanitizeEffort } from "@/lib/modelEffort";
 import type { ChatSettings } from "@/lib/models";
 import { useDashboard } from "@/stores/dashboard";
+import { useFitLevel } from "@/hooks/useFitLevel";
 import { useFreshCapabilities } from "@/hooks/useFreshCapabilities";
 import { useDevices } from "@/stores/devices";
 import { draftKey, fillComposer } from "@/stores/drafts";
@@ -52,6 +53,7 @@ export function StartChatCard() {
   const chats = navChats.length > 0 ? navChats : (dashboardRecent ?? EMPTY_CHATS);
 
   const [text, setText] = useState("");
+  const fitRef = useFitLevel();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [pickedDevice, setPickedDevice] = useState<string | null>(null);
   const [pickedAiDevice, setPickedAiDevice] = useState<string | null | undefined>(undefined);
@@ -239,7 +241,11 @@ export function StartChatCard() {
             className="min-h-14 w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
           />
 
-          <div className="flex flex-wrap items-center gap-1 border-t border-border/60 px-2 py-1.5">
+          <div className="flex items-center gap-2 border-t border-border/60 px-2 py-1.5">
+            <div
+              ref={fitRef}
+              className="flex min-w-0 flex-1 items-center gap-1 data-[fit~='6']:overflow-x-auto data-[fit~='6']:[scrollbar-width:none]"
+            >
             <HomeProjectPicker
               projects={projects}
               value={project}
@@ -257,7 +263,8 @@ export function StartChatCard() {
             ) : (
               <DevicePicker value={pickedDevice} onChange={setPickedDevice} disabled={sending} />
             )}
-            <div className="ml-auto flex items-center">
+            </div>
+            <div className="flex shrink-0 items-center">
               <Button
                 type="button"
                 size="sm"

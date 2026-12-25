@@ -34,12 +34,14 @@ pub const SERVER_NAME: &str = "neuron";
 /// Every pre-approved tool for the agents Neuron launches. Grouped tools with an `action` rather than one per
 /// operation: their definitions sit in every request of every chat. `CHATS_SEND_TOOL` is deliberately excluded
 /// so Claude Code asks the user for approval before sending messages to another chat.
-pub const TOOL_NAMES: [&str; 4] = [MEMORY_TOOL, CONTEXT_TOOL, CHATS_TOOL, WORKSPACE_TOOL];
+pub const TOOL_NAMES: [&str; 5] = [MEMORY_TOOL, CONTEXT_TOOL, CHATS_TOOL, WORKSPACE_TOOL, GROUP_TOOL];
 pub const MEMORY_TOOL: &str = "neuron_memory";
 pub const CONTEXT_TOOL: &str = "neuron_project_context";
 pub const CHATS_TOOL: &str = "neuron_chats";
 pub const CHATS_SEND_TOOL: &str = "neuron_chats_send";
 pub const WORKSPACE_TOOL: &str = "neuron_workspace";
+/// Conversation and shared tasks of a group chat; only offered to its participants.
+pub const GROUP_TOOL: &str = "neuron_group";
 const FLAG: &str = "--mcp-memory";
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 /// Short ids shown to agents (UUID prefix, resolved back when unique).
@@ -265,7 +267,13 @@ pub fn handle(db: &Db, server: &Server, message: &Value) -> Option<Value> {
             let inter_chat = db.blocking(|c| crate::app_settings::load(c)).map(|s| s.inter_chat).unwrap_or_default();
             let with_chats = inter_chat.mode != InterChatMode::Off;
             let with_chats_send = allows_chats_send(&inter_chat, &server.agent);
-            Ok(json!({ "tools": tool_definitions(server.project.is_some(), with_chats, with_chats_send) }))
+            let thread = server.thread.clone().unwrap_or_default();
+            let in_group = db.blocking(|c| crate::db::groups::group_of(c, &thread)).ok().flatten().is_some();
+            let mut tools = tool_definitions(server.project.is_some(), with_chats, with_chats_send);
+            if let Some(list) = tools.as_array_mut().filter(|_| in_group) {
+                list.push(group_tool_definition());
+            }
+            Ok(json!({ "tools": tools }))
         }
         "tools/call" => Ok(call_tool(db, server, &params)),
         _ => Err((-32601, crate::tr!("méthode inconnue : {method}", "unknown method: {method}"))),
@@ -422,6 +430,45 @@ pub fn tool_definitions(with_project: bool, with_chats: bool, with_chats_send: b
     Value::Array(tools)
 }
 
+fn group_tool_definition() -> Value {
+    json!({
+        "name": GROUP_TOOL,
+        "description": crate::i18n::pick(
+            "Ton chat de groupe et ses tâches partagées. action : tasks, add_task (title, assignee?, files?), claim \
+             (id, ou title pour une nouvelle tâche ; files = fichiers ou dossiers réservés), complete (id), release \
+             (id), post (text : message immédiat), read (limit?).",
+            "Your group chat and its shared tasks. action: tasks, add_task (title, assignee?, files?), claim (id, or \
+             title for a new task; files = reserved files or folders), complete (id), release (id), post (text: \
+             message right now), read (limit?).",
+        ),
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["tasks", "add_task", "claim", "complete", "release", "post", "read"] },
+                "id": { "type": "integer" },
+                "title": { "type": "string" },
+                "assignee": { "type": "string" },
+                "files": { "type": "array", "items": { "type": "string" } },
+                "text": { "type": "string" },
+                "limit": { "type": "integer" },
+            },
+            "required": ["action"],
+        },
+    })
+}
+
+/// Runs in the app, which knows the caller from its session token.
+fn group_tool(server: &Server, args: &Value) -> AppResult<String> {
+    let data_dir = server
+        .paths
+        .db_path
+        .parent()
+        .ok_or_else(|| AppError::Other(crate::tr!("dossier de données introuvable", "data directory not found")))?;
+    let answer = relay_control(data_dir, "group_op", args.clone(), Duration::from_secs(30))?;
+    Ok(answer.as_str().unwrap_or_default().to_string())
+}
+
 /// `(tool, action)` → the operation. The former one-tool-per-operation names are still accepted.
 fn operation(name: &str, args: &Value) -> Option<&'static str> {
     let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
@@ -447,6 +494,7 @@ fn operation(name: &str, args: &Value) -> Option<&'static str> {
         (CHATS_SEND_TOOL, "start") => "chats_start",
         (CHATS_SEND_TOOL, "stop") => "chats_stop",
         (CHATS_SEND_TOOL, "wait") => "chats_wait",
+        (GROUP_TOOL, _) => "group",
         (WORKSPACE_TOOL, "projects") => "workspace_projects",
         (WORKSPACE_TOOL, "active") => "workspace_active",
         (WORKSPACE_TOOL, "usage") => "workspace_usage",
@@ -525,6 +573,12 @@ fn call_tool(db: &Db, server: &Server, params: &Value) -> Value {
             true,
         );
     };
+    if op == "group" {
+        return match group_tool(server, &args) {
+            Ok(text) => text_result(text, false),
+            Err(err) => err_result(err),
+        };
+    }
     if op.starts_with("context_") {
         return match project_tool(server.project.as_deref(), op, &args) {
             Ok(text) => text_result(text, false),
@@ -1178,7 +1232,8 @@ pub(crate) fn resolve_thread_id(conn: &Connection, raw: &str, scope: &ChatScope)
     if id.is_empty() {
         return Err(AppError::Invalid(crate::tr!("identifiant manquant", "missing id")));
     }
-    let mut stmt = conn.prepare_cached("SELECT id, project_id FROM threads WHERE deleted_at IS NULL")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT id, project_id FROM threads WHERE deleted_at IS NULL AND group_id IS NULL")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
     let mut matches = Vec::new();
     for row in rows {
@@ -1310,7 +1365,7 @@ pub(crate) fn chats_list(
                   ORDER BY m.seq DESC LIMIT 1)
          FROM threads t
          LEFT JOIN projects p ON p.id = t.project_id
-         WHERE t.deleted_at IS NULL AND t.archived_at IS NULL",
+         WHERE t.deleted_at IS NULL AND t.group_id IS NULL AND t.archived_at IS NULL",
     );
     let mut params: Vec<rusqlite::types::Value> = Vec::new();
     if only_without_project {
@@ -1512,6 +1567,14 @@ pub(crate) fn chats_read(
                     "• Tâche en arrière-plan terminée : {flat}",
                     "• Background task finished: {flat}"
                 ));
+            }
+            chat::ChatItem::GroupPost { author, text, .. } => {
+                has_body = true;
+                blocks.push(format!("{} : {}", author.handle, text.trim()));
+            }
+            chat::ChatItem::GroupNotice { text, .. } => {
+                has_body = true;
+                blocks.push(format!("• {}", one_line(text)));
             }
             chat::ChatItem::Thinking { .. }
             | chat::ChatItem::Turn { .. }

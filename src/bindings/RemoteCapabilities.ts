@@ -20,4 +20,8 @@ os: string, version: string,
 /**
  * Whether this host supports the `subscribe_events` per-connection event filter RPC.
  */
-eventFilter: boolean, };
+eventFilter: boolean, 
+/**
+ * Whether a paired device can start a group chat on this host.
+ */
+groupChats: boolean, };

@@ -18,6 +18,9 @@ pub const BACKGROUND_ARG: &str = "--background";
 pub const QUICK_ARG: &str = "--quick";
 /// Emitted to the quick window each time it is shown (reset + refresh the recent chats).
 pub const QUICK_OPENED_EVENT: &str = "quick://opened";
+/// Emitted to the main window when it was just hidden in the tray or brought back: the webview doesn't know it, the
+/// page checks and pauses its animations itself (`usePauseWhenHidden`).
+const MAIN_VISIBILITY_EVENT: &str = "window://visibility";
 const MAIN: &str = "main";
 const QUICK: &str = "quick";
 
@@ -125,6 +128,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = app.emit_to(MAIN, MAIN_VISIBILITY_EVENT, ());
     }
 }
 
@@ -337,6 +341,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 CloseAction::HideToTray => {
                     api.prevent_close();
                     let _ = window.hide();
+                    let _ = app.emit_to(MAIN, MAIN_VISIBILITY_EVENT, ());
                     if let Some(desktop) = app.try_state::<Desktop>() {
                         if !desktop.told_background.swap(true, Ordering::Relaxed) {
                             let app = app.clone();

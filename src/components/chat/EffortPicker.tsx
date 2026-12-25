@@ -61,10 +61,11 @@ export function EffortPicker({
           className={className}
           disabled={disabled}
           aria-label={t("chat.reasoningLevel")}
+          title={`${t("chat.reasoningLevel")} · ${effortLabel(shown)}`}
         >
           <Brain className="size-3.5" />
-          {effortLabel(shown)}
-          <ChevronDown className="size-3.5 opacity-60" />
+          <span className="in-[[data-fit~='3']]:hidden">{effortLabel(shown)}</span>
+          <ChevronDown className="size-3.5 opacity-60 in-[[data-fit~='5']]:hidden" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48" onCloseAutoFocus={onCloseAutoFocus}>

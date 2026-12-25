@@ -7,7 +7,7 @@ import type { ThreadSummary } from "@/bindings/ThreadSummary";
 import neuronMark from "@/assets/neuron-mark.png";
 import { EffortPicker } from "@/components/chat/EffortPicker";
 import { ModelPicker } from "@/components/chat/ModelPicker";
-import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatLogo } from "@/components/ui/ChatLogo";
 import { Kbd, MOD_LABEL } from "@/components/ui/Kbd";
 import {
   type QuickModel,
@@ -380,8 +380,8 @@ export function QuickLauncher() {
           {chats.map((chat, i) => (
             <li key={chat.id} data-index={i + 1}>
               <Row active={selected === i + 1} onSelect={() => setSelected(i + 1)}>
-                <span className="flex size-5 shrink-0 items-center justify-center">
-                  <AgentLogo agent={chat.agent} size={16} />
+                <span className="flex h-5 min-w-5 shrink-0 items-center justify-center">
+                  <ChatLogo agent={chat.agent} group={chat.group} size={16} />
                 </span>
                 <span className="min-w-0 flex-1 truncate">{chat.title || t("common.untitledChat")}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">

@@ -16,6 +16,7 @@ import { BackgroundCard, ShortcutsSection } from "./BackgroundSection";
 import { ContextSection } from "./ContextSection";
 import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
+import { GroupChatCard } from "./GroupChatCard";
 import { InterChatCard } from "./InterChatCard";
 import { PricingCard } from "./PricingCard";
 import { NotificationsSection } from "./NotificationsSection";
@@ -103,6 +104,7 @@ export function SettingsView({ section }: SettingsViewProps) {
             <div className="flex flex-col gap-4">
               <ContextSection settings={settings} />
               <InterChatCard />
+              <GroupChatCard />
             </div>
           ) : active === "notifications" ? (
             <div className="flex flex-col gap-4">

@@ -26,7 +26,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { WorkspaceTarget } from "@/bindings/WorkspaceTarget";
-import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatLogo } from "@/components/ui/ChatLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DeviceBadge } from "@/components/ui/DeviceBadge";
@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/tooltip";
 import { agentMeta } from "@/lib/agents";
 import { RENAME_CHAT_EVENT, moveChatToProject, renameChat, setChatArchived, setChatPinned } from "@/lib/chatActions";
+import { runningAgents } from "@/lib/group";
 import { deviceOfProject, deviceOfThread } from "@/lib/deviceRouting";
 import { HeaderUsage } from "./HeaderUsage";
 import { openFolder } from "@/lib/openFolder";
@@ -181,6 +182,12 @@ export const ThreadHeader = memo(function ThreadHeader({
   const currentStatus = statusMeta(live.status);
   const currentAgent = agentMeta(live.agent);
   const device = deviceOfThread(threadId);
+  const group = live.group;
+  const working = runningAgents(group);
+  const statusText =
+    working && live.status !== "awaiting_approval"
+      ? t("chat.groupWorking", { n: working })
+      : describeStatus(live.status, live.detail);
   const workspace = live.workspace;
   const localFolderPath =
     workspace !== null
@@ -298,9 +305,11 @@ export const ThreadHeader = memo(function ThreadHeader({
               </Button>
             )}
 
-            <div className="relative mr-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-md border bg-card">
-              <AgentLogo agent={live.agent} size={14} />
-              {currentStatus.active && (
+            <div className="relative mr-0.5 flex h-6.5 min-w-6.5 shrink-0 items-center justify-center rounded-md border bg-card px-1">
+              <ChatLogo agent={live.agent} group={group} size={14} />
+              {currentStatus.active && working ? (
+                <StatusDot status={live.status} count={working} className="absolute -top-1.5 -right-1.5 ring-2 ring-background" />
+              ) : currentStatus.active && (
                 <span className="absolute -right-0.5 -top-0.5 flex size-2 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
                   <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
                   <span className="relative size-2 rounded-full bg-live ring-2 ring-background" />
@@ -336,7 +345,7 @@ export const ThreadHeader = memo(function ThreadHeader({
                 runStartedAt={live.runStartedAt}
                 backgroundTasks={live.backgroundTasks}
                 isError={live.status === "error"}
-                statusText={describeStatus(live.status, live.detail)}
+                statusText={statusText}
               />
             </div>
 
@@ -364,14 +373,16 @@ export const ThreadHeader = memo(function ThreadHeader({
                   )}
                 </Button>
               )}
-              <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} compact />
-              <ExtensionsIndicator
-                threadId={threadId}
-                agent={live.agent}
-                projectId={linkedProjectId}
-                device={device}
-                compact
-              />
+              <HeaderUsage agent={live.agent} model={live.model} members={group?.members} tokens={live.tokens} costUsd={live.costUsd} device={device} compact />
+              {!group && (
+                <ExtensionsIndicator
+                  threadId={threadId}
+                  agent={live.agent}
+                  projectId={linkedProjectId}
+                  device={device}
+                  compact
+                />
+              )}
               {actionsMenu}
             </div>
           </div>
@@ -388,9 +399,11 @@ export const ThreadHeader = memo(function ThreadHeader({
     <header ref={headerRef} data-surface="bar" className={BAR}>
       <div className="mx-auto flex w-full max-w-3xl lg:max-w-5xl 2xl:max-w-6xl flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-3">
         <div className="flex min-w-0 flex-1 items-center gap-3 sm:min-w-48">
-          <div className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
-            <AgentLogo agent={live.agent} size={18} />
-            {currentStatus.active && (
+          <div className="relative flex h-9 min-w-9 shrink-0 items-center justify-center rounded-lg border bg-card px-1.5 shadow-xs">
+            <ChatLogo agent={live.agent} group={group} size={18} />
+            {currentStatus.active && working ? (
+              <StatusDot status={live.status} count={working} className="absolute -top-1.5 -right-1.5 ring-2 ring-background" />
+            ) : currentStatus.active && (
               <span className="absolute -right-0.5 -top-0.5 flex size-2.5 animate-in fade-in-0 zoom-in-50 duration-200" aria-hidden>
                 <span className="absolute inset-0 animate-ping rounded-full bg-live/70" />
                 <span className="relative size-2.5 rounded-full bg-live ring-2 ring-background" />
@@ -423,6 +436,7 @@ export const ThreadHeader = memo(function ThreadHeader({
             )}
             <HeaderMeta
               agentLabel={currentAgent.label}
+              participants={group ? group.members.map((m) => m.handle).join(" · ") : null}
               agent={live.agent}
               model={live.model}
               effort={live.effort}
@@ -475,7 +489,7 @@ export const ThreadHeader = memo(function ThreadHeader({
               className={cn("hidden max-w-44 gap-1.5 bg-card sm:inline-flex lg:max-w-60", TONE_TEXT[currentStatus.tone])}
             >
               <StatusDot status={live.status} />
-              <span className="truncate">{describeStatus(live.status, live.detail)}</span>
+              <span className="truncate">{statusText}</span>
               {currentStatus.active && <LiveTimer startedAt={live.runStartedAt} className="font-sans text-muted-foreground" />}
             </Badge>
           )}
@@ -488,13 +502,15 @@ export const ThreadHeader = memo(function ThreadHeader({
               <span className="truncate">{t("chat.backgroundTaskCount", { n: live.backgroundTasks })}</span>
             </Badge>
           )}
-          <HeaderUsage agent={live.agent} model={live.model} tokens={live.tokens} costUsd={live.costUsd} />
-          <ExtensionsIndicator
-            threadId={threadId}
-            agent={live.agent}
-            projectId={linkedProjectId}
-            device={device}
-          />
+          <HeaderUsage agent={live.agent} model={live.model} members={group?.members} tokens={live.tokens} costUsd={live.costUsd} device={device} />
+          {!group && (
+            <ExtensionsIndicator
+              threadId={threadId}
+              agent={live.agent}
+              projectId={linkedProjectId}
+              device={device}
+            />
+          )}
           {currentStatus.active && (
             <Button
               variant="outline"
@@ -570,6 +586,7 @@ function ThreadMoveSubmenu({
 /** "Claude Code · Claude Opus 5.5 · Élevé · [PC] · 📁 neuron" */
 const HeaderMeta = memo(function HeaderMeta({
   agentLabel,
+  participants,
   agent,
   model,
   effort,
@@ -579,6 +596,8 @@ const HeaderMeta = memo(function HeaderMeta({
   canOpenLocalFolder,
 }: {
   agentLabel: string;
+  /** Group chat: its agents, instead of one agent's model. */
+  participants: string | null;
   agent: Parameters<typeof findModel>[1];
   model: string | null;
   effort: string | null;
@@ -606,7 +625,7 @@ const HeaderMeta = memo(function HeaderMeta({
     : null;
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground max-sm:flex-wrap max-sm:gap-y-1">
-      <span className="truncate">{parts.join(" · ")}</span>
+      <span className="truncate">{participants ?? parts.join(" · ")}</span>
       {workspace ? (
         <span
           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs leading-none text-muted-foreground"

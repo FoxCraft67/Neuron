@@ -220,6 +220,11 @@ pub async fn dispatch(ctl: &Control, method: &str, args: Value, token: Option<&s
         }
         // Inter-chat relay: accepts a scoped MCP session token (forcing `caller_thread_id` to the token's
         // bound thread so MCP servers cannot spoof callers) or the local admin token.
+        "group_op" => {
+            // The caller is the chat the session token was issued for: a participant can't act as another.
+            let scope = auth.verify_mcp(token).ok_or_else(unauthorized)?;
+            json(crate::group::tool::run(state, &scope.thread_id, serde_json::from_value(args)?).await?)
+        }
         "chats_send" => {
             let mcp_scope = auth.verify_mcp(token);
             if mcp_scope.is_none() && !auth.verify_admin(token) {
@@ -913,6 +918,13 @@ mod tests {
 
             // Issue a remote-workspace MCP token bound to `thread-r`: rejected for `thread-other`,
             // passes auth for `thread-r` (fails only at active workspace lookup).
+            // The group tool acts as the token's chat: no token, no group; a claimed identity changes nothing.
+            let group = json!({ "action": "tasks", "threadId": "thread-other", "callerThreadId": "thread-other" });
+            assert!(request(&dir, "group_op", group.clone()).await.is_err());
+            let outsider = state.control_auth.issue_mcp("thread-g", false);
+            let err = request_with_token(&dir, "group_op", group, Some(outsider), t).await.unwrap_err().to_string();
+            assert!(err.contains("groupe") || err.contains("group"), "{err}");
+
             let remote_tok = state.control_auth.issue_mcp("thread-r", true);
             let wrong_thread = request_with_token(
                 &dir,

@@ -1,5 +1,6 @@
 import { cn } from "cn";
-import { AgentLogo } from "@/components/ui/AgentLogo";
+import { ChatLogo } from "@/components/ui/ChatLogo";
+import { runningAgents } from "@/lib/group";
 import { LiveTimer } from "@/components/ui/LiveTimer";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { formatRelative } from "@/lib/format";
@@ -26,13 +27,13 @@ export function ChatRow({ id, now, showDevice }: { id: string; now: number; show
       onClick={() => useUi.getState().focusThread(id)}
       className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-muted"
     >
-      <AgentLogo agent={thread.agent} size={18} className="shrink-0" />
+      <ChatLogo agent={thread.agent} group={thread.group} size={18} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={cn("truncate text-sm", attention ? "font-medium text-foreground" : "text-foreground")}>
           {thread.title}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <StatusDot status={thread.status} />
+          <StatusDot status={thread.status} count={runningAgents(thread.group)} />
           <span className="truncate">
             {meta.active && thread.detail ? thread.detail : meta.label}
             {where ? ` · ${where}` : ""}

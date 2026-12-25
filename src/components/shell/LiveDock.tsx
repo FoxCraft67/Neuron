@@ -11,10 +11,10 @@ import { useNow } from "@/hooks/useNow";
 import { t } from "@/i18n";
 import { STATUS } from "@/lib/status";
 import { selectDockIds, useLive } from "@/stores/live";
+import { useLayout } from "@/stores/layout";
 import { useUi } from "@/stores/ui";
 import { DockCard } from "./dock/DockCard";
-
-const DOCK_WIDTH = 368;
+import { DockResizer } from "./DockResizer";
 
 /** Ids of dock threads, optionally filtered by the selected project. */
 function useDockIds(): string[] {
@@ -34,6 +34,9 @@ function useDockIds(): string[] {
 export function LiveDock() {
   const open = useUi((s) => s.dockOpen);
   const isMobile = useIsMobile();
+  // Capped in CSS so a small window keeps room for the chat without losing the chosen width.
+  const width = useLayout((s) => `min(${s.dockWidth}px, 50vw)`);
+  const [resizing, setResizing] = useState(false);
   const [rendered, setRendered] = useState(open);
   if (open && !rendered) setRendered(true);
   useEffect(() => {
@@ -62,20 +65,25 @@ export function LiveDock() {
     <div
       aria-hidden={!open}
       inert={!open}
-      className="flex shrink-0 overflow-hidden transition-[width] duration-200 ease-snappy"
-      style={{ width: open ? DOCK_WIDTH : 0 }}
+      className={cn(
+        "flex shrink-0 overflow-hidden",
+        // No width transition while following the pointer.
+        !resizing && "transition-[width] duration-200 ease-snappy",
+      )}
+      style={{ width: open ? width : 0 }}
     >
       {rendered && (
         <aside
           data-surface="panel"
           className={cn(
-            "flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
+            "relative flex h-full shrink-0 flex-col overflow-hidden border-l bg-sidebar text-sidebar-foreground",
             "transition-[opacity,transform] duration-200 ease-snappy",
             open ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0",
           )}
-          style={{ width: DOCK_WIDTH }}
+          style={{ width }}
           aria-label={t("shell.liveThreads")}
         >
+          <DockResizer onResizingChange={setResizing} />
           <DockInner />
         </aside>
       )}
@@ -85,7 +93,7 @@ export function LiveDock() {
 
 function DockInner() {
   const ids = useDockIds();
-  const activeCount = useLive((s) => Object.values(s.threads).filter((t) => STATUS[t.status].active).length);
+  const activeCount = useLive((s) => Object.values(s.threads).filter((t) => t.groupId === null && STATUS[t.status].active).length);
   const finishedIds = useLive(
     useShallow((s) => ids.filter((id) => s.threads[id] && !STATUS[s.threads[id].status].active)),
   );

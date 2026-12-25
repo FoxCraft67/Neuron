@@ -1,7 +1,8 @@
 import { type KeyboardEvent, memo } from "react";
 import { Layers } from "lucide-react";
 import type { ThreadSummary } from "@/bindings/ThreadSummary";
-import { AgentBadge } from "@/components/ui/AgentBadge";
+import { ChatAgents } from "@/components/ui/ChatLogo";
+import { runningAgents } from "@/lib/group";
 import { Badge } from "@/components/ui/badge";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { TableCell, TableRow } from "@/components/ui/table";
@@ -51,11 +52,11 @@ export const ProjectChatRow = memo(function ProjectChatRow({ thread }: ProjectCh
         </div>
       </TableCell>
       <TableCell>
-        <AgentBadge agent={th.agent} variant="short" />
+        <ChatAgents agent={th.agent} group={th.group} />
       </TableCell>
       <TableCell>
         <Badge variant="outline">
-          <StatusDot status={th.status} />
+          <StatusDot status={th.status} count={runningAgents(th.group)} />
           <span className={TONE_TEXT[meta.tone]}>{meta.label}</span>
         </Badge>
       </TableCell>

@@ -29,7 +29,7 @@ pub fn list(conn: &Connection) -> AppResult<Vec<ProjectSummary>> {
         "SELECT p.id, p.name, p.path, p.created_at, p.last_opened_at,
                 COUNT(t.id),
                 COUNT(CASE WHEN t.status IN ({}) THEN 1 END)
-         FROM projects p LEFT JOIN threads t ON t.project_id = p.id AND t.deleted_at IS NULL
+         FROM projects p LEFT JOIN threads t ON t.project_id = p.id AND t.deleted_at IS NULL AND t.group_id IS NULL
          GROUP BY p.id
          ORDER BY COALESCE(p.last_opened_at, p.created_at) DESC",
         ThreadStatus::active_sql_list()
@@ -70,7 +70,7 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Option<ProjectSummary>> {
         "SELECT p.id, p.name, p.path, p.created_at, p.last_opened_at,
                 COUNT(t.id),
                 COUNT(CASE WHEN t.status IN ({}) THEN 1 END)
-         FROM projects p LEFT JOIN threads t ON t.project_id = p.id AND t.deleted_at IS NULL
+         FROM projects p LEFT JOIN threads t ON t.project_id = p.id AND t.deleted_at IS NULL AND t.group_id IS NULL
          WHERE p.id = ?1
          GROUP BY p.id",
         ThreadStatus::active_sql_list()

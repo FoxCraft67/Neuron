@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::error::{AppError, AppResult};
 
@@ -16,11 +16,7 @@ pub const CLICKED_EVENT: &str = "notification://clicked";
 
 /// Brings the main window to the front and tells the frontend which chat was clicked.
 fn on_click(app: &AppHandle, thread_id: Option<String>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    crate::desktop::show_main(app);
     if let Err(err) = app.emit(CLICKED_EVENT, thread_id) {
         tracing::warn!(%err, "notification click not forwarded");
     }

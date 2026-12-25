@@ -12,7 +12,7 @@ export function TimelineSkeleton() {
         <Skeleton className="h-3 w-2/3" />
       </div>
 
-      <Skeleton className="h-10 w-full rounded-lg" />
+      <Skeleton className="h-10 w-full rounded-xl" />
 
       <Skeleton className="h-10 w-1/4 self-end rounded-2xl" />
 

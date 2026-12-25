@@ -2,15 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DraftContextPreview } from "@/components/context/DraftContextPreview";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { Attachment } from "@/bindings/Attachment";
+import type { GroupMemberInput } from "@/bindings/GroupMemberInput";
 import type { RemoteHost } from "@/bindings/RemoteHost";
-import { AlertTriangle, ArrowRightLeft, FolderGit2, FolderOpen, MessageSquarePlus } from "lucide-react";
+import { FolderGit2, MessageSquarePlus } from "lucide-react";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { ChatSettingsBar } from "@/components/chat/ChatSettingsBar";
-import { DevicePicker } from "@/components/chat/DevicePicker";
-import { Button } from "@/components/ui/button";
 import { DeviceBadge } from "@/components/ui/DeviceBadge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { startChatWithDevices, validateCrossDevice } from "@/lib/crossDevice";
+import { GROUP_AGENTS, groupHandles } from "@/lib/group";
 import { deviceOfProject } from "@/lib/deviceRouting";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { ipc, ipcErrorMessage } from "@/lib/ipc";
@@ -26,13 +25,12 @@ import { useNav } from "@/stores/nav";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 import { Composer } from "./Composer";
+import { DraftLaunchOptions } from "./DraftLaunchOptions";
+import { DraftParticipants } from "./DraftParticipants";
 import { t } from "@/i18n";
 
 const EMPTY_HOSTS: readonly RemoteHost[] = [];
-
-function folderName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
+const NO_GUESTS: GroupMemberInput[] = [];
 
 /** Empty chat: pick model / reasoning / permissions, type, and the chat is created on send. */
 export function DraftChat({
@@ -58,7 +56,6 @@ export function DraftChat({
   const workspaceDevice = projectId ? projectDevice : (pickedWorkspaceDevice ?? phoneHost);
   // By default AI runs on the same device as the workspace; split mode lets the user pick a separate AI host.
   const aiDevice = splitDevices && pickedAiDevice !== undefined ? pickedAiDevice : workspaceDevice;
-  const isCrossDevice = aiDevice !== workspaceDevice;
   const canSplitDevices = hosts.length > 0 && (!IS_PHONE_APP || hosts.length > 1);
 
   // Reset manual AI override when switching projects.
@@ -77,6 +74,20 @@ export function DraftChat({
     if (!agent || defaults.agent === agent) return defaults;
     return { ...defaults, agent, model: null, effort: null };
   });
+  // The other agents of a group chat (the first one is the draft's own agent): all on the computer that has the files.
+  const [addedGuests, setGuests] = useState<GroupMemberInput[]>(NO_GUESTS);
+  const sameDevice = aiDevice === workspaceDevice && (aiDevice !== null || !IS_PHONE_APP);
+  const hostCaps = aiDevice === null ? undefined : capabilities[aiDevice];
+  const canGroup =
+    sameDevice && GROUP_AGENTS.includes(settings.agent) && (aiDevice === null || hostCaps?.groupChats === true);
+  // Known (not still loading), and too old to start one.
+  const groupNeedsUpdate = sameDevice && hostCaps !== undefined && !hostCaps?.groupChats;
+  const guests = canGroup ? addedGuests : NO_GUESTS;
+  const isGroup = guests.length > 0;
+  const members = useMemo<GroupMemberInput[]>(
+    () => [{ agent: settings.agent, model: settings.model, effort: settings.effort }, ...guests],
+    [guests, settings.agent, settings.effort, settings.model],
+  );
   const [cwd, setCwd] = useState<string>("");
   const manualCwdRef = useRef(false);
 
@@ -109,6 +120,11 @@ export function DraftChat({
       return cur;
     });
     if (sanitizedLocal) saveChatDefaults(sanitizedLocal);
+    setGuests((cur) =>
+      cur.some((m) => m.model !== null && !findModel(deviceProviders, m.agent, m.model))
+        ? cur.map((m) => (findModel(deviceProviders, m.agent, m.model) ? m : { ...m, model: null, effort: null }))
+        : cur,
+    );
   }, [aiDevice, deviceProviders, providersLoaded]);
 
   useEffect(() => {
@@ -162,24 +178,38 @@ export function DraftChat({
       }
       try {
         const wantedPlanBypass = settings.permissionMode === "plan" && Boolean(settings.planAutoApprove);
-        const chat = await startChatWithDevices({
-          input: {
-            agent: settings.agent,
-            cwd: projectId || workspaceDevice ? null : cwd || null,
-            model: settings.model,
-            effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
-            permissionMode: settings.permissionMode,
-            planAutoApprove: wantedPlanBypass,
-            title: null,
-            projectId,
-            prompt: text,
-            attachments,
-          },
-          aiDevice,
-          workspaceDevice,
-          project: project ?? null,
-          workspaceCwd: cwd || null,
-        });
+        const chat = isGroup
+          ? await ipc.createGroupChat(
+              {
+                members: members.map((m) => ({ ...m, effort: sanitizeEffort(deviceProviders, m.agent, m.model, m.effort) })),
+                // Another computer picks its own default folder.
+                cwd: projectId || workspaceDevice ? null : cwd || null,
+                projectId,
+                permissionMode: settings.permissionMode,
+                planAutoApprove: wantedPlanBypass,
+                prompt: text,
+                attachments,
+              },
+              aiDevice,
+            )
+          : await startChatWithDevices({
+              input: {
+                agent: settings.agent,
+                cwd: projectId || workspaceDevice ? null : cwd || null,
+                model: settings.model,
+                effort: sanitizeEffort(deviceProviders, settings.agent, settings.model, settings.effort),
+                permissionMode: settings.permissionMode,
+                planAutoApprove: wantedPlanBypass,
+                title: null,
+                projectId,
+                prompt: text,
+                attachments,
+              },
+              aiDevice,
+              workspaceDevice,
+              project: project ?? null,
+              workspaceCwd: cwd || null,
+            });
         useLive.getState().hydrate([chat]);
         if (wantedPlanBypass && chat.planAutoApprove !== true) {
           toast({
@@ -197,10 +227,21 @@ export function DraftChat({
         return false;
       }
     },
-    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, deviceProviders, project, projectId, settings, workspaceDevice],
+    [aiDevice, crossCheck.ok, crossCheck.reason, cwd, deviceProviders, isGroup, members, project, projectId, settings, workspaceDevice],
   );
 
-  const remoteName = deviceNameOf(workspaceDevice);
+  const onMembers = useCallback(
+    ([first, ...rest]: GroupMemberInput[]) => {
+      if (first) onSettings({ ...settings, agent: first.agent, model: first.model, effort: first.effort });
+      setGuests(rest);
+    },
+    [onSettings, settings],
+  );
+  const mentionable = useMemo(() => {
+    if (!isGroup) return undefined;
+    const handles = groupHandles(members, deviceProviders);
+    return members.map((m, i) => ({ handle: handles[i] ?? "", agent: m.agent }));
+  }, [deviceProviders, isGroup, members]);
 
   const toggleSplit = useCallback(() => {
     setSplitDevices((prev) => {
@@ -213,102 +254,18 @@ export function DraftChat({
     });
   }, [workspaceDevice]);
 
+  const onWorkspaceDevice = useCallback(
+    (next: string | null) => {
+      setPickedWorkspaceDevice(next);
+      // Not split: the AI follows the files.
+      if (!splitDevices) setPickedAiDevice(undefined);
+    },
+    [splitDevices],
+  );
+
   const toolbar = useMemo(
-    () => (
-      <>
-        <ChatSettingsBar value={settings} onChange={onSettings} device={aiDevice} />
-        {projectId ? (
-          <>
-            {splitDevices && (
-              <DevicePicker labelMode="ai" value={aiDevice} onChange={setPickedAiDevice} />
-            )}
-            {canSplitDevices && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={toggleSplit}
-                className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-              >
-                <ArrowRightLeft className="size-3 shrink-0" aria-hidden />
-                <span>{t(splitDevices ? "chat.mergeAiFiles" : "chat.splitAiFiles")}</span>
-              </Button>
-            )}
-          </>
-        ) : (
-          <>
-            {splitDevices ? (
-              <>
-                <DevicePicker
-                  labelMode="ai"
-                  value={aiDevice}
-                  onChange={(next) => setPickedAiDevice(next)}
-                />
-                <DevicePicker
-                  labelMode="workspace"
-                  value={workspaceDevice}
-                  onChange={(next) => setPickedWorkspaceDevice(next)}
-                />
-              </>
-            ) : (
-              <DevicePicker
-                labelMode="run"
-                value={workspaceDevice}
-                onChange={(next) => {
-                  setPickedWorkspaceDevice(next);
-                  setPickedAiDevice(undefined);
-                }}
-              />
-            )}
-            {canSplitDevices && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={toggleSplit}
-                className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-              >
-                <ArrowRightLeft className="size-3 shrink-0" aria-hidden />
-                <span>{t(splitDevices ? "chat.mergeAiFiles" : "chat.splitAiFiles")}</span>
-              </Button>
-            )}
-            {workspaceDevice ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span
-                    tabIndex={0}
-                    className="inline-flex h-7 max-w-48 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <FolderOpen className="size-3.5 shrink-0" aria-hidden />
-                    <span className="truncate">{cwd ? folderName(cwd) : t("chat.folderButton")}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent className="max-w-md flex-col items-start gap-0.5 break-all">
-                  <span>{t("chat.remoteDefaultFolder", { device: remoteName })}</span>
-                  {cwd && <span className="font-mono opacity-70">{cwd}</span>}
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 max-w-48 gap-1 px-2 text-xs text-muted-foreground"
-                    onClick={() => void browse()}
-                  >
-                    <FolderOpen className="size-3.5" />
-                    <span className="truncate">{cwd ? folderName(cwd) : t("chat.folderButton")}</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent className="font-mono">{cwd || t("chat.pickWorkDir")}</TooltipContent>
-              </Tooltip>
-            )}
-          </>
-        )}
-      </>
-    ),
-    [aiDevice, browse, canSplitDevices, cwd, onSettings, projectId, remoteName, settings, splitDevices, toggleSplit, workspaceDevice],
+    () => <ChatSettingsBar value={settings} onChange={onSettings} device={aiDevice} permissionsOnly={isGroup} />,
+    [aiDevice, isGroup, onSettings, settings],
   );
 
   return (
@@ -338,28 +295,27 @@ export function DraftChat({
           )}
         </p>
         {projectId && <DraftContextPreview projectId={projectId} />}
+        {canGroup && <DraftParticipants members={members} onChange={onMembers} device={aiDevice} />}
+        {groupNeedsUpdate && (
+          <p className="text-xs text-muted-foreground">{t("chat.groupOldHost", { device: deviceNameOf(aiDevice) })}</p>
+        )}
+        <DraftLaunchOptions
+          inProject={projectId !== null}
+          aiDevice={aiDevice}
+          workspaceDevice={workspaceDevice}
+          deviceNameOf={deviceNameOf}
+          split={splitDevices}
+          canSplit={canSplitDevices}
+          onToggleSplit={toggleSplit}
+          onAiDevice={setPickedAiDevice}
+          onWorkspaceDevice={onWorkspaceDevice}
+          cwd={cwd}
+          onBrowse={() => void browse()}
+          crossError={crossCheck.ok ? null : (crossCheck.reason ?? null)}
+        />
       </div>
-      {isCrossDevice && (
-        <div className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 rounded-lg border bg-card px-3 py-2 text-xs">
-          {crossCheck.ok ? (
-            <>
-              <ArrowRightLeft className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="text-muted-foreground">
-                {t("chat.crossDeviceSummary", {
-                  ai: deviceNameOf(aiDevice),
-                  workspace: deviceNameOf(workspaceDevice),
-                })}
-              </span>
-            </>
-          ) : (
-            <>
-              <AlertTriangle className="size-3.5 shrink-0 text-warn" aria-hidden />
-              <span className="text-warn">{crossCheck.reason}</span>
-            </>
-          )}
-        </div>
-      )}
-      {aiDevice === null && <AgentAccessNotice agent={settings.agent} />}
+      {aiDevice === null &&
+        [...new Set(members.map((m) => m.agent))].map((a) => <AgentAccessNotice key={a} agent={a} />)}
       <Composer
         threadId={null}
         projectId={projectId}
@@ -368,7 +324,10 @@ export function DraftChat({
         slashDevice={aiDevice}
         submit={submit}
         toolbar={toolbar}
-        placeholder={t(IS_PHONE_APP ? "chat.draftPlaceholderMobile" : "chat.draftPlaceholder")}
+        participants={mentionable}
+        placeholder={t(
+          isGroup ? "chat.groupPlaceholder" : IS_PHONE_APP ? "chat.draftPlaceholderMobile" : "chat.draftPlaceholder",
+        )}
         active={false}
         onSent={noop}
         showPill={false}

@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { XCircle } from "lucide-react";
+import { cn } from "cn";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
 import { AgentLogo } from "@/components/ui/AgentLogo";
 import type { ChatItem } from "@/bindings/ChatItem";
 import { useScrollRoot } from "@/components/shell/ScrollRoot";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { useHotkey } from "@/hooks/useHotkey";
 import { deviceOfThread } from "@/lib/deviceRouting";
-import { DISMISSIBLE_OVERLAY_SELECTOR } from "@/lib/mobileBackStack";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { statusMeta } from "@/lib/status";
 import { EMPTY_GRAPH_NODES, useAgentGraph } from "@/stores/agentGraph";
@@ -22,6 +18,9 @@ import { shouldShowPlanFollowUp } from "./planFollowUpGuard";
 import { Timeline } from "./Timeline";
 import { TimelineSkeleton } from "./TimelineSkeleton";
 import { useStickToBottom } from "./useStickToBottom";
+import { useStopOnEscape } from "./useStopOnEscape";
+import { GroupChatView } from "./group/GroupChatView";
+import { HistoryError } from "./HistoryError";
 import { AgentCursor } from "./AgentCursor";
 import { selectAnyRevealing, useReveal } from "@/stores/reveal";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -29,20 +28,21 @@ import "./chat.css";
 import { t } from "@/i18n";
 
 const EMPTY_ITEMS: ChatItem[] = [];
-/** Window within which a second Escape press confirms stopping the running agent. */
-const STOP_CONFIRM_MS = 600;
 
-export function ChatView({
-  threadId,
-  onBack,
-  viewTab: controlledViewTab,
-  onViewTabChange,
-}: {
+interface ChatViewProps {
   threadId: string;
   onBack?: () => void;
   viewTab?: ChatViewTab;
   onViewTabChange?: (tab: ChatViewTab) => void;
-}) {
+}
+
+/** An existing chat: with one agent, or a group of them. */
+export function ChatView(props: ChatViewProps) {
+  const isGroup = useLive((s) => (s.threads[props.threadId]?.group ?? null) !== null);
+  return isGroup ? <GroupChatView threadId={props.threadId} onBack={props.onBack} /> : <AgentChatView {...props} />;
+}
+
+function AgentChatView({ threadId, onBack, viewTab: controlledViewTab, onViewTabChange }: ChatViewProps) {
   const thread = useChat((s) => s.threads[threadId]);
   const threadStatus = useLive((s) => s.threads[threadId]?.status ?? "idle");
   const active = statusMeta(threadStatus).active;
@@ -73,7 +73,8 @@ export function ChatView({
     contentRef.current = el;
     setContentEl(el);
   }, []);
-  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentEl);
+  const showAgents = viewTab === "agents" && subagentCount > 0;
+  const { showPill, scrollToBottom } = useStickToBottom(scrollRoot, contentEl, showAgents);
 
   useEffect(() => {
     void useChat.getState().load(threadId);
@@ -85,60 +86,7 @@ export function ChatView({
     if (subagentCount === 0 && viewTab === "agents") setViewTab("chat");
   }, [subagentCount, viewTab, setViewTab]);
 
-  const [confirmStop, setConfirmStop] = useState(false);
-  const stopTimerRef = useRef<number | null>(null);
-  const stopArmedUntilRef = useRef(0);
-
-  const clearStopConfirm = useCallback(() => {
-    stopArmedUntilRef.current = 0;
-    if (stopTimerRef.current !== null) {
-      window.clearTimeout(stopTimerRef.current);
-      stopTimerRef.current = null;
-    }
-    setConfirmStop(false);
-  }, []);
-
-  useEffect(() => {
-    if (!active) clearStopConfirm();
-  }, [active, clearStopConfirm]);
-
-  useEffect(() => clearStopConfirm, [clearStopConfirm]);
-
-  // Double-Échap stops the running agent — never while typing in a non-empty composer, in a single-line input
-  // (chat rename), or while a dialog/menu/popover is open (they own Échap).
-  useHotkey(
-    "escape",
-    (e) => {
-      if (e.repeat || e.isComposing) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.tagName === "INPUT") return;
-      if (
-        target instanceof HTMLTextAreaElement &&
-        target.hasAttribute("data-composer") &&
-        target.value.trim().length > 0
-      ) {
-        return;
-      }
-      if (document.querySelector(`${DISMISSIBLE_OVERLAY_SELECTOR}, #slash-menu-listbox`)) {
-        return;
-      }
-      const now = performance.now();
-      if (now <= stopArmedUntilRef.current) {
-        clearStopConfirm();
-        void useChat.getState().stop(threadId);
-        return;
-      }
-      stopArmedUntilRef.current = now + STOP_CONFIRM_MS;
-      setConfirmStop(true);
-      if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
-      stopTimerRef.current = window.setTimeout(() => {
-        stopTimerRef.current = null;
-        stopArmedUntilRef.current = 0;
-        setConfirmStop(false);
-      }, STOP_CONFIRM_MS);
-    },
-    { enabled: active, allowInInputs: true },
-  );
+  const confirmStop = useStopOnEscape(threadId, active);
 
   const loaded = thread?.loaded ?? false;
   const loading = thread?.loading ?? false;
@@ -178,55 +126,46 @@ export function ChatView({
         onBack={onBack}
       />
 
-      {viewTab === "agents" && subagentCount > 0 ? (
+      {showAgents && (
         <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col">
           <AgentsGraphView threadId={threadId} agent={agent} />
         </div>
-      ) : (
-        <div
-          ref={setContentRef}
-          className="relative mx-auto flex w-full min-w-0 max-w-3xl flex-1 flex-col gap-4 sm:pl-10"
-        >
-          {!loaded && (loading || thread === undefined) ? (
-            <TimelineSkeleton />
-          ) : !loaded && error ? (
-            <Alert variant="destructive" className="p-4">
-              <XCircle />
-              <AlertTitle>{t("chat.historyLoadError")}</AlertTitle>
-              <AlertDescription className="col-start-2 select-text whitespace-pre-wrap break-words">
-                {error}
-              </AlertDescription>
-              <div className="col-start-2 mt-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="text-foreground"
-                  onClick={() => void useChat.getState().load(threadId, true)}
-                >
-                  {t("common.retry")}
-                </Button>
-              </div>
-            </Alert>
-          ) : loaded && items.length === 0 ? (
-            <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
-              <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
-              <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {t("chat.emptyHint")}
-              </p>
-            </div>
-          ) : (
-            <Timeline items={items} threadId={threadId} agent={agent} active={active} />
-          )}
-          {loaded && working && <WorkingIndicator threadId={threadId} />}
-          {/* Codex / Antigravity: no plan approval of their own, offer to run the plan only after a completed Plan turn. */}
-          {shouldShowPlanFollowUp({ loaded, planMode, active, threadStatus, agent, lastItem: last }) && (
-            <PlanFollowUp threadId={threadId} />
-          )}
-          {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
-          {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={active || revealing} />}
-        </div>
       )}
+      {/* Hidden, not unmounted, under the Agents tab: rebuilt on return, it was laid out from estimated heights for a
+          few frames (a visible bounce) and lost its scroll position and open blocks. */}
+      <div
+        ref={setContentRef}
+        hidden={showAgents}
+        className={cn(
+          "relative mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 sm:pl-10",
+          // As tall as the conversation, not as the window: any block that grows resizes the column, which the
+          // agent cursor and the stick-to-bottom follow.
+          loaded && items.length > 0 ? "mb-auto" : "flex-1",
+        )}
+      >
+        {!loaded && (loading || thread === undefined) ? (
+          <TimelineSkeleton />
+        ) : !loaded && error ? (
+          <HistoryError threadId={threadId} error={error} />
+        ) : loaded && items.length === 0 ? (
+          <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
+            <AgentLogo agent={agent} size={32} className="text-muted-foreground" />
+            <h2 className="mt-3 text-base font-semibold text-foreground">{t("chat.emptyTitle")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {t("chat.emptyHint")}
+            </p>
+          </div>
+        ) : (
+          <Timeline items={items} threadId={threadId} agent={agent} active={active} hidden={showAgents} />
+        )}
+        {loaded && working && <WorkingIndicator threadId={threadId} />}
+        {/* Codex / Antigravity: no plan approval of their own, offer to run the plan only after a completed Plan turn. */}
+        {shouldShowPlanFollowUp({ loaded, planMode, active, threadStatus, agent, lastItem: last }) && (
+          <PlanFollowUp threadId={threadId} />
+        )}
+        {/* Absolutely positioned in the column gutter; it skips itself when measuring the last element. */}
+        {loaded && <AgentCursor containerRef={contentRef} agent={agent} visible={!showAgents && (active || revealing)} />}
+      </div>
 
       {/* The last error card already offers the fix; never show local CLI access notices for remote/mobile chats. */}
       {isLocalThread && !(last?.kind === "error" && last.issue !== null) && (
@@ -238,7 +177,7 @@ export function ChatView({
         projectId={projectId}
         active={active}
         onSent={handleSent}
-        showPill={showPill}
+        showPill={showPill && !showAgents}
         onPillClick={handlePillClick}
         timelineGutter
         stopConfirm={confirmStop}

@@ -29,6 +29,7 @@ import type { AgyMcpStatus } from "@/bindings/AgyMcpStatus";
 import type { AppSettings } from "@/bindings/AppSettings";
 import type { WindowBackdrop } from "@/bindings/WindowBackdrop";
 import type { Attachment } from "@/bindings/Attachment";
+import type { AgentLiveQuotas } from "@/bindings/AgentLiveQuotas";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { SlashCommand } from "@/bindings/SlashCommand";
 import type { PricingStatus } from "@/bindings/PricingStatus";
@@ -45,6 +46,7 @@ import type { MemoryInfo } from "@/bindings/MemoryInfo";
 import type { MessageHit } from "@/bindings/MessageHit";
 import type { ProjectContextFile } from "@/bindings/ProjectContextFile";
 import type { ProjectOverview } from "@/bindings/ProjectOverview";
+import type { NewGroupChatInput } from "@/bindings/NewGroupChatInput";
 import type { NewThreadInput } from "@/bindings/NewThreadInput";
 import type { ProviderCatalog } from "@/bindings/ProviderCatalog";
 import type { ThreadSettingsInput } from "@/bindings/ThreadSettingsInput";
@@ -200,7 +202,9 @@ function normalizeThread(t: ThreadSummary): ThreadSummary {
     t.contextCompactPercent !== undefined &&
     t.contextCompactedAt !== undefined &&
     t.planAutoApprove !== undefined &&
-    t.taskPlan !== undefined
+    t.taskPlan !== undefined &&
+    t.group !== undefined &&
+    t.groupId !== undefined
   ) {
     return t;
   }
@@ -213,17 +217,31 @@ function normalizeThread(t: ThreadSummary): ThreadSummary {
     contextCompactedAt: t.contextCompactedAt ?? null,
     planAutoApprove: t.planAutoApprove ?? false,
     taskPlan: Array.isArray(t.taskPlan) ? t.taskPlan : [],
+    group: t.group ?? null,
+    groupId: t.groupId ?? null,
   };
+}
+
+/** A group chat of another device: the hidden chats of its participants live there too. */
+function rememberMembers(device: string, thread: ThreadSummary): void {
+  for (const m of thread.group?.members ?? []) rememberThread(device, m.threadId);
 }
 
 /** `call` for a command answering one chat (normalized, see `normalizeThread`). */
 async function callThread(device: string | null, cmd: string, args: Record<string, unknown>): Promise<ThreadSummary> {
-  return normalizeThread(await call<ThreadSummary>(device, cmd, args));
+  const thread = normalizeThread(await call<ThreadSummary>(device, cmd, args));
+  if (device) rememberMembers(device, thread);
+  return thread;
 }
 
 async function remoteThreads(limit?: number): Promise<ThreadSummary[]> {
   const lists = await fromHosts(lastThreads, "list_threads", { limit });
-  for (const [device, list] of lists) for (const t of list) rememberThread(device, t.id);
+  for (const [device, list] of lists) {
+    for (const t of list) {
+      rememberThread(device, t.id);
+      rememberMembers(device, t);
+    }
+  }
   return lists.flatMap(([, list]) => list.map(normalizeThread));
 }
 
@@ -292,6 +310,11 @@ export const ipc = {
   usageReport: (range: UsageRange) => invoke<UsageReport>("usage_report", { range }),
   /** Ask the agents for fresh subscription windows (throttled; the answer arrives as `quotas://changed`). */
   refreshQuotas: () => invoke<void>("refresh_quotas"),
+  /** Subscription windows of a paired computer (its own accounts). */
+  deviceQuotas: async (device: string): Promise<AgentLiveQuotas[]> =>
+    (await call<DashboardSnapshot>(device, "dashboard_snapshot", { range: "day" })).liveQuotas ?? [],
+  /** `refreshQuotas` on a paired computer. */
+  refreshDeviceQuotas: (device: string) => call<void>(device, "refresh_quotas"),
   updateProvider: (update: ProviderUpdate) => invoke<ProviderUsage>("update_provider", { update }),
   /** Projects of this device, then of the connected devices. */
   listProjects: async (): Promise<ProjectSummary[]> => {
@@ -319,6 +342,21 @@ export const ipc = {
     const device = deviceOfThread(threadId);
     return call<void>(device, "send_message", { threadId, text, attachments: await toDevice(device, attachments) });
   },
+  /** Several agents in one conversation, all on this device or all on `device`. */
+  createGroupChat: async (input: NewGroupChatInput, device: string | null = deviceOfProject(input.projectId)) => {
+    const attachments = await toDevice(device, input.attachments);
+    const chat = await callThread(device, "create_group_chat", { input: { ...input, attachments } });
+    rememberThread(device, chat.id);
+    return chat;
+  },
+  /** Resumes a paused / stopped group, or one participant (`memberId`: its hidden chat). */
+  continueGroup: (threadId: string, memberId: string | null = null) =>
+    call<void>(deviceOfThread(threadId), "continue_group", { threadId, memberId }),
+  setGroupTurns: (threadId: string, maxTurns: number) =>
+    call<void>(deviceOfThread(threadId), "set_group_turns", { threadId, maxTurns }),
+  /** What a participant did behind one of its messages. */
+  groupWork: (memberId: string, fromSeq: number, toSeq: number) =>
+    call<ChatItem[]>(deviceOfThread(memberId), "get_group_work", { memberId, fromSeq, toSeq }),
   /** Slash commands of a provider in a folder (« / » menu; cached 15 min server-side). */
   listSlashCommands: (agent: AgentKind, cwd: string | null, device: string | null = null) =>
     call<SlashCommand[]>(device, "list_slash_commands", { agent, cwd }),
@@ -670,6 +708,11 @@ export const events = {
     }),
   onMemoryChanged: (handler: () => void): Promise<UnlistenFn> => listen(MEMORY_CHANGED_CHANNEL, () => handler()),
   onQuotasChanged: (handler: () => void): Promise<UnlistenFn> => listen(QUOTAS_CHANGED_CHANNEL, () => handler()),
+  /** Same on a paired computer: its quotas or its usage changed. */
+  onDeviceQuotasChanged: (handler: (device: string) => void): Promise<UnlistenFn> =>
+    listen<RemoteEventPayload>(REMOTE_EVENT_CHANNEL, ({ payload: { device, channel } }) => {
+      if (channel === QUOTAS_CHANGED_CHANNEL || channel === "usage://changed") handler(device);
+    }),
   /** Usage imported from the Claude Code / Codex logs. */
   onUsageChanged: (handler: () => void): Promise<UnlistenFn> => listen("usage://changed", () => handler()),
   /** A newer version of Neuron was found (once per version, automatic check). */
@@ -787,6 +830,16 @@ export const appWindow = {
   isMaximized: (): Promise<boolean> => getCurrentWindow().isMaximized(),
   /** Fires on every resize (maximize / restore included). */
   onResized: (handler: () => void): Promise<UnlistenFn> => getCurrentWindow().onResized(() => handler()),
+  onFocusChanged: (handler: (focused: boolean) => void): Promise<UnlistenFn> =>
+    getCurrentWindow().onFocusChanged((e) => handler(e.payload)),
+  /** Just hidden in the tray or brought back (`desktop.rs`): see `isShown`. */
+  onVisibilityChanged: (handler: () => void): Promise<UnlistenFn> =>
+    listen("window://visibility", () => handler()),
+  /** Neither hidden in the tray nor minimized. */
+  isShown: async (): Promise<boolean> => {
+    const [visible, minimized] = await Promise.all([getCurrentWindow().isVisible(), getCurrentWindow().isMinimized()]);
+    return visible && !minimized;
+  },
 };
 
 /** New versions of Neuron (GitHub releases). */

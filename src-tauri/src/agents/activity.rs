@@ -165,6 +165,21 @@ pub fn tool_activity(tool: &str, input: &Value) -> (ThreadStatus, Option<String>
             };
             (ThreadStatus::Reading, Some(detail))
         }
+        "neuron_group" => {
+            let title = str_field(input, &["title"]).map(|t| truncate(t, 48));
+            let id = input.get("id").and_then(Value::as_u64);
+            let detail = match (str_field(input, &["action"]), title, id) {
+                (Some("post"), ..) => crate::tr!("message au groupe", "message to the group"),
+                (Some("read"), ..) => crate::tr!("conversation du groupe", "group conversation"),
+                (Some("add_task"), Some(t), _) => crate::tr!("nouvelle tâche : {t}", "new task: {t}"),
+                (Some("claim"), Some(t), None) => crate::tr!("prend la tâche : {t}", "takes the task: {t}"),
+                (Some("claim"), _, Some(n)) => crate::tr!("prend la tâche #{n}", "takes task #{n}"),
+                (Some("complete"), _, Some(n)) => crate::tr!("termine la tâche #{n}", "completes task #{n}"),
+                (Some("release"), _, Some(n)) => crate::tr!("rend la tâche #{n}", "gives back task #{n}"),
+                _ => crate::tr!("tâches du groupe", "group tasks"),
+            };
+            (ThreadStatus::Reading, Some(detail))
+        }
         "neuron_chats" => {
             let short_id = |id: &str| id.trim().trim_matches(['[', ']']).chars().take(8).collect::<String>();
             let mut detail = match str_field(input, &["action"]) {

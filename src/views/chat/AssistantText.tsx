@@ -39,9 +39,11 @@ export const AssistantText = memo(function AssistantText({
   useEffect(() => () => useReveal.getState().set(item.id, false), [item.id]);
 
   const copyable = visible.trimEnd();
+  // Only a hidden summary line: no blank line in the conversation.
+  if (!writing && copyable.trim().length === 0) return null;
 
   return (
-    <div className="group/msg min-w-0">
+    <div className="group/msg relative min-w-0">
       <Markdown
         highlight
         streaming={writing}
@@ -63,8 +65,9 @@ export const AssistantText = memo(function AssistantText({
       </Markdown>
       {/* Images the agent produced or referenced, once its message is complete. */}
       {!writing && <AgentImages threadId={threadId} text={visible} />}
-      {!writing && copyable.trim().length > 0 && (
-        <div className="mt-1 -mb-2 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 has-data-[copied=true]:opacity-100">
+      {/* In the gap below the message (see ACTIONS_ROOM in Timeline): it takes no height of its own. */}
+      {!writing && (
+        <div className="absolute top-full left-0 -mt-2 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 has-data-[copied=true]:opacity-100">
           <CopyMessageButton text={copyable} />
         </div>
       )}

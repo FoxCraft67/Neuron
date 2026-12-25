@@ -88,7 +88,7 @@ export function ProjectHeader({
   };
 
   return (
-    <Card className="animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
+    <Card className="@container/project-header shrink-0 [@media(max-height:800px)]:[--card-spacing:--spacing(3)] animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
       <CardContent className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
@@ -142,7 +142,7 @@ export function ProjectHeader({
                     <TooltipTrigger asChild>
                       <span
                         tabIndex={0}
-                        className="block min-w-0 max-w-full truncate rounded-sm font-mono text-xs text-muted-foreground outline-none transition-colors duration-150 focus-visible:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                        className="block min-w-0 max-w-full truncate rounded-sm [@media(max-height:800px)]:hidden font-mono text-xs text-muted-foreground outline-none transition-colors duration-150 focus-visible:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
                       >
                         {path}
                       </span>
@@ -155,7 +155,7 @@ export function ProjectHeader({
               </>
             )}
 
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+            <div className="mt-1 flex min-w-0 flex-wrap items-center [@media(max-height:800px)]:mt-0 gap-1.5">
               {git ? (
                 <>
                   <Badge variant="outline" className="max-w-52 min-w-0 gap-1.5">
@@ -202,23 +202,36 @@ export function ProjectHeader({
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {path && !device && (
-            <Button variant="outline" size="sm" onClick={() => void openFolder(path)}>
+            <Button
+              variant="outline"
+              size="sm"
+              title={t("common.openFolder")}
+              aria-label={t("common.openFolder")}
+              onClick={() => void openFolder(path)}
+            >
               <FolderOpen aria-hidden />
-              <span>{t("common.openFolder")}</span>
+              <span className="hidden @3xl/project-header:inline">{t("common.openFolder")}</span>
             </Button>
           )}
           <Button
             variant="outline"
             size="sm"
+            title={t("project.refresh")}
+            aria-label={t("project.refresh")}
             onClick={onRefresh}
             disabled={refreshing || loadingOverview}
           >
             <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden />
-            <span>{t("project.refresh")}</span>
+            <span className="hidden @3xl/project-header:inline">{t("project.refresh")}</span>
           </Button>
-          <Button size="sm" onClick={() => useUi.getState().startChat(projectId)}>
+          <Button
+            size="sm"
+            title={t("shell.navNewChat")}
+            aria-label={t("shell.navNewChat")}
+            onClick={() => useUi.getState().startChat(projectId)}
+          >
             <Plus aria-hidden />
-            <span>{t("shell.navNewChat")}</span>
+            <span className="hidden @md/project-header:inline">{t("shell.navNewChat")}</span>
           </Button>
         </div>
       </CardContent>

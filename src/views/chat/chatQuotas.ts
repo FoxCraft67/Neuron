@@ -1,14 +1,24 @@
 import { useMemo } from "react";
 import type { AgentKind } from "@/bindings/AgentKind";
 import type { LiveWindow } from "@/bindings/LiveWindow";
+import type { AgentLiveQuotas } from "@/bindings/AgentLiveQuotas";
 import { t } from "@/i18n";
 import { useDashboard } from "@/stores/dashboard";
-import { findModel, useModels } from "@/stores/models";
+import { useDeviceQuotas } from "@/stores/deviceQuotas";
+import { findModel, useDeviceProviders } from "@/stores/models";
 
 export function quotaLabel(window: string): string {
   if (window === "five_hour") return t("chat.quota5h");
   if (window === "seven_day") return t("chat.quotaWeekly");
   if (window === "thirty_day") return t("chat.quota30d");
+  return window;
+}
+
+/** For a line that holds several quotas. */
+export function quotaShortLabel(window: string): string {
+  if (window === "five_hour") return t("chat.quota5hShort");
+  if (window === "seven_day") return t("chat.quotaWeeklyShort");
+  if (window === "thirty_day") return t("chat.quota30dShort");
   return window;
 }
 
@@ -37,23 +47,41 @@ function groupFor(windows: LiveWindow[], modelLabel: string | null): string | nu
   return windows[0]?.group ?? null;
 }
 
+/** A subscription (or the quota group of its model) and its windows, when the provider reports any. */
+export interface Subscription {
+  key: string;
+  agent: AgentKind;
+  windows: LiveWindow[];
+  reportedAt: number;
+}
+
+const NO_QUOTAS: AgentLiveQuotas[] = [];
+
 /**
- * Subscription windows that apply to a chat (Claude: 5 h + weekly; Codex: per plan; Antigravity: the quota group of
- * the chat's model) and when they were reported. Empty when the provider reports none.
+ * Subscriptions used by a chat's agents, each one once (Claude: 5 h + weekly; Codex: per plan; Antigravity: the
+ * quota group of the model). A chat of a paired computer (`device`) uses that computer's subscriptions.
  */
-export function useChatQuotas(
-  agent: AgentKind,
-  model: string | null,
-): { windows: LiveWindow[]; reportedAt: number } {
-  // `find` returns the store's own object: stable, no re-render loop.
-  const quotas = useDashboard((s) => s.snapshot?.liveQuotas.find((q) => q.agent === agent));
-  const modelLabel = useModels((s) => findModel(s.providers, agent, model)?.label ?? null);
+export function useSubscriptions(
+  members: readonly { agent: AgentKind; model: string | null }[],
+  device: string | null,
+): Subscription[] {
+  const local = useDashboard((s) => s.snapshot?.liveQuotas ?? NO_QUOTAS);
+  const remote = useDeviceQuotas((s) => (device ? (s.byDevice[device] ?? NO_QUOTAS) : NO_QUOTAS));
+  const providers = useDeviceProviders(device);
+  const quotas = device ? remote : local;
   return useMemo(() => {
-    if (!quotas) return { windows: [], reportedAt: 0 };
-    const group = groupFor(quotas.windows, modelLabel);
-    const windows = ORDER.map((name) => quotas.windows.find((w) => w.window === name && w.group === group)).filter(
-      (w): w is LiveWindow => w !== undefined,
-    );
-    return { windows, reportedAt: quotas.reportedAt };
-  }, [quotas, modelLabel]);
+    const list: Subscription[] = [];
+    for (const { agent, model } of members) {
+      const reported = quotas.find((q) => q.agent === agent);
+      const id = model ?? providers.find((p) => p.agent === agent)?.defaultModel ?? null;
+      const group = reported ? groupFor(reported.windows, findModel(providers, agent, id)?.label ?? null) : null;
+      const key = `${agent}:${group ?? ""}`;
+      if (list.some((s) => s.key === key)) continue;
+      const windows = ORDER.map((name) => reported?.windows.find((w) => w.window === name && w.group === group)).filter(
+        (w): w is LiveWindow => w !== undefined,
+      );
+      list.push({ key, agent, windows, reportedAt: reported?.reportedAt ?? 0 });
+    }
+    return list;
+  }, [members, quotas, providers]);
 }
