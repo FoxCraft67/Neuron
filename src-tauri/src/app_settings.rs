@@ -243,12 +243,12 @@ impl Default for InterChatSettings {
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct GroupChatSettings {
-    /// Turns each agent may take after a message of the user before the group pauses.
+    /// Turns each agent may take after a message of the user before the group pauses (0: no limit).
     pub max_turns: u32,
 }
 
 /// Bounds of [`GroupChatSettings::max_turns`].
-pub const GROUP_TURNS: std::ops::RangeInclusive<u32> = 1..=30;
+pub const GROUP_TURNS: std::ops::RangeInclusive<u32> = 0..=200;
 
 impl Default for GroupChatSettings {
     fn default() -> Self {

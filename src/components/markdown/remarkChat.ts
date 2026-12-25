@@ -3,9 +3,12 @@
  *
  * Minimal mdast shapes are declared here: the full `mdast` types are only a transitive dependency.
  */
+import { findMentions, type MentionTarget } from "@/lib/group";
+
 interface MdNode {
   type: string;
   value?: string;
+  data?: { hName: string; hProperties: { className: string[] } };
   children?: MdNode[];
 }
 
@@ -74,6 +77,28 @@ export function remarkBreaks() {
         if (i > 0) out.push({ type: "break" });
         if (text) out.push({ type: "text", value: text });
       });
+      return out;
+    });
+}
+
+/** Group chats: `@Name` of a participant (or everyone) stands out, as in Discord. */
+export function remarkMentions(targets: readonly MentionTarget[]) {
+  return (tree: MdNode) =>
+    mapText(tree, (value) => {
+      const found = value.includes("@") ? findMentions(value, targets) : [];
+      if (found.length === 0) return null;
+      const out: MdNode[] = [];
+      let last = 0;
+      for (const { start, end } of found) {
+        if (start > last) out.push({ type: "text", value: value.slice(last, start) });
+        out.push({
+          type: "mention",
+          data: { hName: "span", hProperties: { className: ["md-mention"] } },
+          children: [{ type: "text", value: value.slice(start, end) }],
+        });
+        last = end;
+      }
+      if (last < value.length) out.push({ type: "text", value: value.slice(last) });
       return out;
     });
 }

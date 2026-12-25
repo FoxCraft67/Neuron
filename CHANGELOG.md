@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
 - Group chats: 2 to 4 AIs (Claude Code, Antigravity, Codex) in one conversation. They all get your message, answer each
   other, split the work with shared tasks and reserved files, and wait for you after a number of turns you choose.
   `@Name` addresses one of them.
+- Group chats name each AI after its model (`Opus-5.6`, `GPT-6-Luna`) and highlight `@mentions`; `@opus`, `@claude` or
+  `@claude-2` work too. A renamed participant (model changed) is announced to the others.
+- Group chats show the quota of every subscription they use, above the message box and in the consumption details.
+- Turn limit of a group: up to 50 turns, or no limit.
+- Put one AI of a group in charge of the others: it hands out the tasks, they carry them out, and it is called back to
+  check the work and report to you.
 - The status dot of a group chat shows how many AIs are at work.
 
 ### Fixed

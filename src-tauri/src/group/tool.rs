@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::db::groups;
 use crate::db::threads;
 use crate::error::{AppError, AppResult};
+use crate::group::names::{Named, mentions};
 use crate::state::Shared;
 use crate::util::now_ms;
 
@@ -68,26 +69,26 @@ pub async fn run(state: &Shared, caller: &str, input: GroupToolInput) -> AppResu
         "tasks" => Ok(board(&state.db.call(move |c| groups::tasks(c, &gid)).await?)),
         "add_task" | "claim" | "complete" | "release" => {
             let act = action.clone();
-            let (text, assigned) = state
+            let (text, assigned, boss) = state
                 .db
                 .call(move |c| {
                     let now = now_ms();
                     let need_id = || input.id.ok_or_else(|| AppError::Invalid(crate::tr!("id manquant", "missing id")));
                     let title = input.title.as_deref().unwrap_or_default();
-                    let mut assigned = None;
+                    let (mut assigned, mut boss) = (None, None);
                     let done = match act.as_str() {
                         "add_task" => {
                             let owner = match input.assignee.as_deref().map(|a| a.trim().trim_start_matches('@')) {
                                 Some(name) if !name.is_empty() => {
-                                    let members: Vec<(String, String)> = groups::member_rows(c, &gid)?
+                                    let members: Vec<Named> = groups::member_rows(c, &gid)?
                                         .into_iter()
-                                        .map(|m| (m.thread_id, m.handle))
+                                        .map(|m| Named { id: m.thread_id, handle: m.handle, agent: m.agent })
                                         .collect();
-                                    let found = super::schedule::mentions(&format!("@{name}"), &members);
+                                    let found = mentions(&format!("@{name}"), &members);
                                     match found.as_slice() {
                                         [one] => Some(one.clone()),
                                         _ => {
-                                            let known: Vec<String> = members.into_iter().map(|m| m.1).collect();
+                                            let known: Vec<String> = members.into_iter().map(|m| m.handle).collect();
                                             return Err(AppError::Invalid(crate::tr!(
                                                 "participant inconnu : {name} (participants : {})",
                                                 "unknown participant: {name} (participants: {})",
@@ -100,6 +101,7 @@ pub async fn run(state: &Shared, caller: &str, input: GroupToolInput) -> AppResu
                             };
                             let n =
                                 groups::add_task(c, &gid, title, owner.as_deref(), &input.files, cwd.as_deref(), now)?;
+                            groups::set_given_by(c, &gid, n, &me)?;
                             assigned = owner.filter(|o| *o != me);
                             crate::tr!("Tâche #{n} ajoutée.", "Task #{n} added.")
                         }
@@ -117,13 +119,16 @@ pub async fn run(state: &Shared, caller: &str, input: GroupToolInput) -> AppResu
                         done_or_release => {
                             let done = done_or_release == "complete";
                             let t = groups::close_task(c, &gid, &me, need_id()?, done, now)?;
+                            if done {
+                                boss = groups::reports_to(c, &gid, t.n, &me)?;
+                            }
                             super::task_line(&t)
                         }
                     };
-                    Ok((format!("{done}\n\n{}", board(&groups::tasks(c, &gid)?)), assigned))
+                    Ok((format!("{done}\n\n{}", board(&groups::tasks(c, &gid)?)), assigned, boss))
                 })
                 .await?;
-            state.groups.tasks_changed(&group, assigned);
+            state.groups.tasks_changed(&group, assigned, boss.map(|boss| (caller.to_string(), boss)));
             Ok(text)
         }
         other => Err(AppError::Invalid(crate::tr!("action inconnue : {other}", "unknown action: {other}"))),

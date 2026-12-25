@@ -670,6 +670,7 @@ pub(crate) async fn update_thread_settings_inner(
     }
     let summary = apply_settings(state, thread_id, settings).await?;
     if let Some(group) = group {
+        crate::group::model_changed(state, &group, &summary.id, summary.agent, summary.model.as_deref()).await;
         state.groups.refresh(&group, None);
     }
     Ok(summary)

@@ -13,6 +13,7 @@ use crate::db::chat::ChatItem;
 use crate::db::groups;
 use crate::db::threads::{self, ThreadSummary};
 use crate::error::{AppError, AppResult};
+use crate::group::names;
 use crate::state::{AppState, Shared};
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -55,7 +56,9 @@ pub(crate) async fn create_group_chat_inner(state: &Shared, input: NewGroupChatI
     }
     let root = crate::attachments::root(&state.paths.data_dir);
     let attachments = crate::attachments::validate(&root, &input.attachments)?;
-    let agents: Vec<AgentKind> = input.members.iter().map(|m| m.agent).collect();
+    let catalog = crate::agents::catalog::known().await;
+    let names: Vec<String> =
+        input.members.iter().map(|m| names::model_name(&catalog, m.agent, m.model.as_deref())).collect();
     let thread = |agent, model, effort, title| NewThreadInput {
         agent,
         cwd: input.cwd.clone(),
@@ -69,7 +72,7 @@ pub(crate) async fn create_group_chat_inner(state: &Shared, input: NewGroupChatI
         attachments: Vec::new(),
         workspace: None,
     };
-    let group = insert_thread(state, thread(agents[0], None, None, None), None).await?;
+    let group = insert_thread(state, thread(input.members[0].agent, None, None, None), None).await?;
     let id = group.id;
     let filled = async {
         let gid = id.clone();
@@ -80,7 +83,7 @@ pub(crate) async fn create_group_chat_inner(state: &Shared, input: NewGroupChatI
                 groups::create(c, &gid, max_turns)
             })
             .await?;
-        for (position, (m, handle)) in input.members.iter().zip(crate::group::handles(&agents)).enumerate() {
+        for (position, (m, handle)) in input.members.iter().zip(names::unique(&names)).enumerate() {
             let own = thread(m.agent, m.model.clone(), m.effort.clone(), Some(handle.clone()));
             let member = insert_thread(state, own, Some(id.clone())).await?;
             let gid = id.clone();
@@ -130,7 +133,7 @@ pub(crate) async fn set_group_turns_inner(state: &AppState, thread_id: String, m
     Ok(())
 }
 
-/// Turns each participant may take after a message of the user.
+/// Turns each participant may take after a message of the user (0: no limit).
 #[tauri::command]
 pub async fn set_group_turns(state: State<'_, Shared>, thread_id: String, max_turns: u32) -> AppResult<()> {
     set_group_turns_inner(&state, thread_id, max_turns).await

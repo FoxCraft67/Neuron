@@ -112,9 +112,13 @@ const chat: Translation<typeof fr> = {
 
   // Subscription quotas
   quota5h: "5-hour quota",
+  quota5hShort: "5h",
+  quotaWeeklyShort: "7d",
+  quota30dShort: "30d",
+  quotaNone: "Quota unknown",
+  quotaUnknown: "Not reported by this provider yet.",
   quotaWeekly: "Weekly quota",
   quota30d: "30-day quota",
-  subscriptionQuotas: "Subscription quotas",
 
   // ErrorItem
   agentReady: "{agent} is ready: send your message again.",
@@ -351,7 +355,7 @@ const chat: Translation<typeof fr> = {
   groupTaskNobody: "Nobody",
   groupTurn: "Turn",
   groupTurnsHint: "Turns per AI before waiting for you",
-  groupTurnsOption: "{n} turns",
+  groupTurnsOption: (v) => (Number(v.n) === 0 ? "No limit" : `${v.n} turns`),
   groupContinue: "Continue",
   groupPausedHint: "The group is waiting for you: it reached its turn limit or was interrupted",
   groupStoppedHint: "The group is stopped",

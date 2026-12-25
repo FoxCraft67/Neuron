@@ -3,6 +3,7 @@ import { cn } from "cn";
 import type { AgentKind } from "@/bindings/AgentKind";
 import { AgentLogo } from "@/components/ui/AgentLogo";
 import { t } from "@/i18n";
+import { AGENTS } from "@/lib/agents";
 
 /** A participant that can be mentioned; `agent` null = everyone. */
 export interface MentionOption {
@@ -48,6 +49,9 @@ export function MentionMenu({ options, activeIndex, onPick, onHover }: MentionMe
             <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           )}
           <span className="truncate">{option.handle}</span>
+          {option.agent && (
+            <span className="ml-auto shrink-0 text-xs text-muted-foreground">{AGENTS[option.agent].label}</span>
+          )}
         </li>
       ))}
     </ul>

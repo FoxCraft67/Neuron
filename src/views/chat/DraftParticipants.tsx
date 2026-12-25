@@ -19,7 +19,7 @@ interface DraftParticipantsProps {
 /** New chat page: add agents to make it a group chat, and choose the model of each one. */
 export function DraftParticipants({ members, onChange }: DraftParticipantsProps) {
   const providers = useDeviceProviders(null);
-  const handles = groupHandles(members.map((m) => m.agent));
+  const handles = groupHandles(members, providers);
 
   const add = () => {
     const usable = GROUP_AGENTS.filter((a) => providers.find((p) => p.agent === a)?.available ?? true);

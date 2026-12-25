@@ -177,7 +177,7 @@ const settings = {
   groupChatDescription: "Plusieurs IA dans une même conversation : elles se répondent et se répartissent le travail.",
   groupTurnsLabel: "Autonomie des IA",
   groupTurnsDescription:
-    "Tours que chaque IA peut enchaîner après ton message avant de t'attendre. S'applique aux nouveaux groupes.",
+    "Tours que chaque IA peut enchaîner après ton message avant de t'attendre. Sans limite : elles travaillent jusqu'à avoir fini, ou jusqu'à ce que tu les arrêtes. S'applique aux nouveaux groupes.",
 
   // AgyMemoryLine
   agyConnected: "Antigravity connecté à la mémoire",

@@ -2,7 +2,7 @@ import { Users } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
-import { TURN_LIMITS } from "@/lib/group";
+import { turnChoices } from "@/lib/group";
 import { useSettings } from "@/stores/settings";
 import { SettingRow } from "./SettingRow";
 import { useSettingsPatch } from "./useSettingsPatch";
@@ -12,7 +12,6 @@ export function GroupChatCard() {
   const maxTurns = useSettings((s) => s.settings?.groupChat.maxTurns);
   const patch = useSettingsPatch();
   if (maxTurns === undefined) return null;
-  const limits = [...new Set([...TURN_LIMITS, maxTurns])].sort((a, b) => a - b);
 
   return (
     <Card size="sm" className="min-w-0 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
@@ -37,7 +36,7 @@ export function GroupChatCard() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
-                {limits.map((n) => (
+                {turnChoices(maxTurns).map((n) => (
                   <SelectItem key={n} value={String(n)}>
                     {t("chat.groupTurnsOption", { n })}
                   </SelectItem>

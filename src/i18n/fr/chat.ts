@@ -113,9 +113,13 @@ const chat = {
 
   // Subscription quotas
   quota5h: "Quota 5 h",
+  quota5hShort: "5 h",
+  quotaWeeklyShort: "7 j",
+  quota30dShort: "30 j",
+  quotaNone: "Quota inconnu",
+  quotaUnknown: "Pas encore communiqué par ce fournisseur.",
   quotaWeekly: "Quota hebdomadaire",
   quota30d: "Quota 30 jours",
-  subscriptionQuotas: "Quotas de l'abonnement",
 
   // ErrorItem
   agentReady: "{agent} est prêt : renvoie ton message.",
@@ -356,7 +360,7 @@ const chat = {
   groupTaskNobody: "Personne",
   groupTurn: "Tour",
   groupTurnsHint: "Tours par IA avant de t’attendre",
-  groupTurnsOption: "{n} tours",
+  groupTurnsOption: (v) => (Number(v.n) === 0 ? "Sans limite" : `${v.n} tours`),
   groupContinue: "Continuer",
   groupPausedHint: "Le groupe t’attend : il a atteint sa limite de tours ou a été interrompu",
   groupStoppedHint: "Le groupe est arrêté",

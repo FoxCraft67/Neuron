@@ -5,6 +5,8 @@
 //! - After that, an agent only takes a turn when it is mentioned, given a task, or still owns an unfinished task.
 //! - An agent out of turns waits: the group pauses when nobody else can go on.
 
+use crate::agents::events::AgentKind;
+
 /// Why a participant must take a turn. Stored in `group_members.wake` (0: nothing to do).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
@@ -40,6 +42,7 @@ impl Wake {
 pub struct Member {
     pub id: String,
     pub handle: String,
+    pub agent: AgentKind,
     /// Last group message handed to it.
     pub seen: i64,
     /// The same before its current turn.
@@ -51,6 +54,8 @@ pub struct Member {
     pub running: bool,
     /// Failed or stopped: left alone until the user speaks or resumes it.
     pub benched: bool,
+    /// Reads its message at the end of its turn: it finished the last task handed out by that one.
+    reports_to: Option<String>,
     /// Asked by the current user message.
     asked: bool,
     /// Asked, and hasn't answered yet.
@@ -58,10 +63,11 @@ pub struct Member {
 }
 
 impl Member {
-    pub fn new(id: String, handle: String) -> Self {
+    pub fn new(id: String, handle: String, agent: AgentKind) -> Self {
         Self {
             id,
             handle,
+            agent,
             seen: 0,
             seen_before: None,
             last_other: 0,
@@ -69,6 +75,7 @@ impl Member {
             wake: None,
             running: false,
             benched: false,
+            reports_to: None,
             asked: false,
             answering: false,
         }
@@ -101,6 +108,7 @@ pub enum Step {
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub members: Vec<Member>,
+    /// 0: no limit.
     pub max_turns: u32,
     /// Position of the user message being answered.
     pub round_seq: i64,
@@ -159,6 +167,13 @@ impl Schedule {
         }
     }
 
+    /// `worker` finished the last task handed out by `boss`.
+    pub fn reports(&mut self, worker: &str, boss: String) {
+        if let Some(m) = self.member_mut(worker) {
+            m.reports_to = Some(boss);
+        }
+    }
+
     /// The participant takes its turn, with every message up to `latest`.
     pub fn started(&mut self, id: &str, latest: i64) {
         if let Some(m) = self.member_mut(id) {
@@ -187,7 +202,9 @@ impl Schedule {
 
     pub fn ended(&mut self, id: &str, end: TurnEnd) {
         let round = self.round_seq;
+        let mut boss = None;
         if let Some(m) = self.member_mut(id) {
+            boss = m.reports_to.take();
             m.running = false;
             // The end of a turn started before the user's message answers something else.
             if end != TurnEnd::Answered || m.seen >= round {
@@ -197,6 +214,9 @@ impl Schedule {
                 m.benched = true;
                 m.wake = None;
             }
+        }
+        if let Some(m) = boss.filter(|_| !self.held).and_then(|b| self.member_mut(&b)) {
+            m.wake = m.wake.or(Some(Wake::News));
         }
         if !self.shared && !self.members.iter().any(|m| m.answering) {
             self.shared = true;
@@ -258,7 +278,7 @@ impl Schedule {
         let ready: Vec<_> = self
             .members
             .iter()
-            .filter(|m| !m.running && m.turns < max)
+            .filter(|m| !m.running && (max == 0 || m.turns < max))
             .filter_map(|m| m.wake.map(|w| (m.id.clone(), w)))
             .collect();
         if !ready.is_empty() {
@@ -273,47 +293,12 @@ impl Schedule {
     }
 }
 
-/// Participants mentioned in `text` (`@Codex`, `@all`), given `(id, handle)` pairs. Case-insensitive; the usual names
-/// of the models are accepted too.
-pub fn mentions(text: &str, members: &[(String, String)]) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let mut before: Option<char> = None;
-    for (i, c) in text.char_indices() {
-        let prev = before.replace(c);
-        if c != '@' || prev.is_some_and(|p| p.is_alphanumeric() || p == '`' || p == '/') {
-            continue;
-        }
-        let word: String =
-            text[i + 1..].chars().take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect();
-        // `@types/node`, `@name.com`: not a mention.
-        let mut after = text[i + 1 + word.len()..].chars();
-        match after.next() {
-            Some('/') => continue,
-            Some('.') if after.next().is_some_and(char::is_alphanumeric) => continue,
-            _ => {}
-        }
-        let name = word.trim_end_matches(['-', '_']).to_lowercase();
-        let everyone = matches!(name.as_str(), "all" | "tous" | "everyone" | "everybody");
-        let name = match name.as_str() {
-            "gemini" => "antigravity",
-            "chatgpt" | "gpt" => "codex",
-            other => other,
-        };
-        for (id, handle) in members {
-            if (everyone || handle.to_lowercase() == name) && !found.contains(id) {
-                found.push(id.clone());
-            }
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn trio(max: u32) -> Schedule {
-        let m = |id: &str| Member::new(id.into(), id.to_uppercase());
+        let m = |id: &str| Member::new(id.into(), id.to_uppercase(), AgentKind::Codex);
         Schedule::new(vec![m("a"), m("b"), m("c")], max)
     }
 
@@ -458,14 +443,30 @@ mod tests {
     }
 
     #[test]
-    fn reads_mentions() {
-        let members = [("a", "Claude"), ("b", "Claude-2"), ("c", "Codex"), ("d", "Antigravity")]
-            .map(|(i, h)| (i.to_string(), h.to_string()));
-        let m = |t: &str| mentions(t, &members);
-        assert_eq!(m("@claude, tu peux relire ?"), ["a"]);
-        assert_eq!(m("Vois avec @Claude-2 et @chatgpt."), ["b", "c"]);
-        assert_eq!(m("@Gemini"), ["d"]);
-        assert_eq!(m("@tous on y va").len(), 4);
-        assert!(m("npm i @codex/sdk, moi@codex.fr, `@claude`, @types/node, @codex.com").is_empty());
+    fn who_hands_out_the_work_reads_the_result() {
+        let mut s = trio(6);
+        s.user_message(1, &["a".into()]);
+        s.started("a", 1);
+        s.assigned("b");
+        s.ended("a", TurnEnd::Answered);
+        assert_eq!(started(s.next(&[])), ["b"]);
+        s.started("b", 1);
+        s.reports("b", "a".into());
+        s.post(2, Some("b"), &[]);
+        assert_eq!(s.next(&[]), Step::Working);
+        s.ended("b", TurnEnd::Answered);
+        assert_eq!(started(s.next(&[])), ["a"]);
+    }
+
+    #[test]
+    fn without_a_limit_nobody_waits_for_the_user() {
+        let mut s = trio(0);
+        s.user_message(1, &["a".into()]);
+        for seq in 2..60 {
+            assert_eq!(started(s.next(&[])), ["a"]);
+            s.started("a", seq);
+            s.ended("a", TurnEnd::Answered);
+            s.post(seq + 1, Some("b"), &["a".into()]);
+        }
     }
 }

@@ -3,10 +3,12 @@ import { cn } from "cn";
 import type { ChatItem } from "@/bindings/ChatItem";
 import type { GroupMember } from "@/bindings/GroupMember";
 import { AgentAccessNotice } from "@/components/chat/AgentAccessNotice";
+import { MentionContext } from "@/components/markdown/mentions";
 import { useScrollRoot } from "@/components/shell/ScrollRoot";
 import { ChatLogo } from "@/components/ui/ChatLogo";
 import { t } from "@/i18n";
 import { deviceOfThread } from "@/lib/deviceRouting";
+import { GROUP_AGENTS, type MentionTarget } from "@/lib/group";
 import { IS_PHONE_APP } from "@/lib/platform";
 import { statusMeta } from "@/lib/status";
 import { useChat } from "@/stores/chat";
@@ -25,6 +27,15 @@ import "../chat.css";
 
 const EMPTY_ITEMS: ChatItem[] = [];
 const EMPTY_MEMBERS: GroupMember[] = [];
+
+/** `agent handle` lines, as compared between renders (a new array would parse every message again). */
+function mentionTargets(names: string): MentionTarget[] {
+  return names.split("\n").flatMap((line) => {
+    const [agent, handle] = line.split(" ");
+    const kind = GROUP_AGENTS.find((a) => a === agent);
+    return kind && handle ? [{ agent: kind, handle }] : [];
+  });
+}
 
 /** A conversation between the user and several agents: one thread, the work of each one folded. */
 export function GroupChatView({ threadId, onBack }: { threadId: string; onBack?: () => void }) {
@@ -49,6 +60,14 @@ export function GroupChatView({ threadId, onBack }: { threadId: string; onBack?:
 
   const loaded = thread?.loaded ?? false;
   const items = thread?.items ?? EMPTY_ITEMS;
+  // Names used so far included: a participant is renamed when its model changes.
+  const names = [
+    ...new Set([
+      ...members.map((m) => `${m.agent} ${m.handle}`),
+      ...items.flatMap((i) => (i.kind === "group_post" ? [`${i.author.agent} ${i.author.handle}`] : [])),
+    ]),
+  ].join("\n");
+  const targets = useMemo(() => mentionTargets(names), [names]);
   useEffect(() => {
     if (loaded) scrollToBottom(false);
   }, [threadId, loaded, scrollToBottom]);
@@ -77,7 +96,9 @@ export function GroupChatView({ threadId, onBack }: { threadId: string; onBack?:
             <p className="mt-1 text-sm text-muted-foreground">{t("chat.groupEmptyHint")}</p>
           </div>
         ) : (
-          <Timeline items={items} threadId={threadId} agent={agent} active={active} />
+          <MentionContext value={targets}>
+            <Timeline items={items} threadId={threadId} agent={agent} active={active} />
+          </MentionContext>
         )}
         {loaded && working.length > 0 && (
           <div className="flex min-w-0 flex-col gap-2">

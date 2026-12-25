@@ -26,6 +26,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0018_thread_plan_auto_approve", include_str!("../../migrations/0018_thread_plan_auto_approve.sql")),
     ("0019_drop_probe_subagents", include_str!("../../migrations/0019_drop_probe_subagents.sql")),
     ("0020_group_chats", include_str!("../../migrations/0020_group_chats.sql")),
+    ("0021_group_task_author", include_str!("../../migrations/0021_group_task_author.sql")),
 ];
 
 /// Schema version after all embedded migrations are applied.
@@ -229,7 +230,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(apply(&mut conn).unwrap(), LATEST_VERSION);
-        assert_eq!(LATEST_VERSION, 20);
+        assert_eq!(LATEST_VERSION, 21);
 
         let flags: (Option<i64>, Option<i64>, Option<i64>) = conn
             .query_row("SELECT pinned_at, archived_at, deleted_at FROM threads WHERE id = 't1'", [], |r| {

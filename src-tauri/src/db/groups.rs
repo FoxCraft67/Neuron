@@ -112,6 +112,10 @@ pub struct GroupTask {
     #[serde(skip)]
     #[ts(skip)]
     pub nudged: bool,
+    /// Chat id of the participant that wrote it.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub given_by: Option<String>,
 }
 
 /// A group as shown by the UI.
@@ -131,6 +135,7 @@ pub struct GroupState {
 pub struct MemberRow {
     pub thread_id: String,
     pub handle: String,
+    pub agent: AgentKind,
     pub seen_seq: i64,
     pub turns: u32,
     pub wake: u8,
@@ -148,6 +153,11 @@ pub fn add_member(conn: &Connection, group_id: &str, thread_id: &str, position: 
         "INSERT INTO group_members (thread_id, group_id, position, handle) VALUES (?1, ?2, ?3, ?4)",
         params![thread_id, group_id, position as i64, handle],
     )?;
+    Ok(())
+}
+
+pub fn set_handle(conn: &Connection, thread_id: &str, handle: &str) -> AppResult<()> {
+    conn.execute("UPDATE group_members SET handle = ?2 WHERE thread_id = ?1", params![thread_id, handle])?;
     Ok(())
 }
 
@@ -182,7 +192,7 @@ pub fn author(conn: &Connection, member_id: &str) -> AppResult<GroupAuthor> {
 
 pub fn tasks(conn: &Connection, group_id: &str) -> AppResult<Vec<GroupTask>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT k.n, k.title, m.handle, k.owner, k.status, k.files_json, k.nudged
+        "SELECT k.n, k.title, m.handle, k.owner, k.status, k.files_json, k.nudged, k.given_by
          FROM group_tasks k LEFT JOIN group_members m ON m.thread_id = k.owner
          WHERE k.group_id = ?1 ORDER BY k.n",
     )?;
@@ -195,6 +205,7 @@ pub fn tasks(conn: &Connection, group_id: &str) -> AppResult<Vec<GroupTask>> {
             status: GroupTaskStatus::parse(&r.get::<_, String>(4)?),
             files: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
             nudged: r.get(6)?,
+            given_by: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -251,19 +262,20 @@ pub fn attach(conn: &Connection, list: &mut [ThreadSummary]) -> AppResult<()> {
 
 pub fn member_rows(conn: &Connection, group_id: &str) -> AppResult<Vec<MemberRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT m.thread_id, m.handle, m.seen_seq, m.turns, m.wake,
+        "SELECT m.thread_id, m.handle, t.agent, m.seen_seq, m.turns, m.wake,
                 COALESCE((SELECT MAX(seq) FROM messages g WHERE g.thread_id = m.group_id
                           AND COALESCE(json_extract(g.meta_json, '$.group.author.threadId'), '') != m.thread_id), 0)
-         FROM group_members m WHERE m.group_id = ?1 ORDER BY m.position",
+         FROM group_members m JOIN threads t ON t.id = m.thread_id WHERE m.group_id = ?1 ORDER BY m.position",
     )?;
     let rows = stmt.query_map([group_id], |r| {
         Ok(MemberRow {
             thread_id: r.get(0)?,
             handle: r.get(1)?,
-            seen_seq: r.get(2)?,
-            turns: r.get(3)?,
-            wake: r.get(4)?,
-            last_other: r.get(5)?,
+            agent: r.get(2)?,
+            seen_seq: r.get(3)?,
+            turns: r.get(4)?,
+            wake: r.get(5)?,
+            last_other: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -509,6 +521,23 @@ pub fn add_task(
         params![group_id, n, title, owner, serde_json::to_string(&normalize_files(files, cwd))?, now],
     )?;
     Ok(n)
+}
+
+pub fn set_given_by(conn: &Connection, group_id: &str, n: u32, member: &str) -> AppResult<()> {
+    conn.execute("UPDATE group_tasks SET given_by = ?3 WHERE group_id = ?1 AND n = ?2", params![group_id, n, member])?;
+    Ok(())
+}
+
+/// `worker` finished task `n`: who gets its report, once everything that participant handed out is done.
+pub fn reports_to(conn: &Connection, group_id: &str, n: u32, worker: &str) -> AppResult<Option<String>> {
+    let tasks = tasks(conn, group_id)?;
+    let boss = tasks.iter().find(|t| t.n == n).and_then(|t| t.given_by.clone()).filter(|b| b != worker);
+    let left = |b: &str| {
+        tasks.iter().any(|t| {
+            t.given_by.as_deref() == Some(b) && t.owner_id.as_deref() != Some(b) && t.status != GroupTaskStatus::Done
+        })
+    };
+    Ok(boss.filter(|b| !left(b)))
 }
 
 fn task(conn: &Connection, group_id: &str, n: u32) -> AppResult<GroupTask> {

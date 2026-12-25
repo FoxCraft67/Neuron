@@ -5,6 +5,6 @@
  */
 export type GroupChatSettings = { 
 /**
- * Turns each agent may take after a message of the user before the group pauses.
+ * Turns each agent may take after a message of the user before the group pauses (0: no limit).
  */
 maxTurns: number, };

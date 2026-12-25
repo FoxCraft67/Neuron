@@ -226,9 +226,9 @@ export function DraftChat({
   );
   const mentionable = useMemo(() => {
     if (!isGroup) return undefined;
-    const handles = groupHandles(members.map((m) => m.agent));
+    const handles = groupHandles(members, deviceProviders);
     return members.map((m, i) => ({ handle: handles[i] ?? "", agent: m.agent }));
-  }, [isGroup, members]);
+  }, [deviceProviders, isGroup, members]);
 
   const toggleSplit = useCallback(() => {
     setSplitDevices((prev) => {

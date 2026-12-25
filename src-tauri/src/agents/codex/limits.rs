@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::agents::RateLimitWindow;
 
-fn codex_home() -> Option<PathBuf> {
+pub fn codex_home() -> Option<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
         _ => std::env::var_os("USERPROFILE")

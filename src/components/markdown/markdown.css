@@ -106,6 +106,17 @@
 }
 
 /* Blockquote callout */
+/* `@Name` in a group chat. */
+.md-prose .md-mention {
+  padding: 0.1em 0.3em;
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in oklch, var(--live) 20%, transparent);
+  color: color-mix(in oklch, var(--live) 60%, var(--foreground));
+  font-weight: 500;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 .md-prose blockquote {
   margin: 0.9em 0;
   padding: 0.6em 0.9em;

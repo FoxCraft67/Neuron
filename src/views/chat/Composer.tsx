@@ -222,7 +222,9 @@ export const Composer = memo(function Composer({
     if (mentionQuery === null) return NO_PARTICIPANTS;
     const q = normalize(mentionQuery);
     const everyone: MentionOption = { handle: t("chat.mentionEveryone"), agent: null };
-    return [...mentionable, everyone].filter((o) => normalize(o.handle).startsWith(q));
+    return [...mentionable, everyone].filter(
+      (o) => normalize(o.handle).includes(q) || (o.agent !== null && normalize(AGENTS[o.agent].label).startsWith(q)),
+    );
   }, [mentionQuery, mentionable]);
   const mentionOpen = mentionOptions.length > 0;
   useEffect(() => setMentionIndex(0), [mentionQuery]);
