@@ -141,6 +141,7 @@ pub fn capabilities(settings: &RemoteSettings) -> RemoteCapabilities {
         os: current_os().into(),
         version: env!("CARGO_PKG_VERSION").into(),
         event_filter: true,
+        group_chats: true,
     }
 }
 

@@ -99,7 +99,7 @@ pub fn required_level_for(client: &str, method: &str, args: &Value) -> Option<Ac
                 Full
             }
         }
-        "create_thread" => {
+        "create_thread" | "create_group_chat" => {
             // A folder of the remote device's choosing (not one of its projects) = run an agent anywhere.
             let anywhere = args.pointer("/input/cwd").is_some_and(|v| !v.is_null());
             // Targeting a third-party workspace from this host requires Full (prevents lateral movement).
@@ -276,6 +276,7 @@ pub async fn call(state: &Shared, client: &str, level: AccessLevel, method: &str
         "get_thread" => json(dashboard::get_thread_inner(state, arg(a, "id")?).await?),
 
         "create_thread" => json(threads::create_thread_inner(state, arg(a, "input")?).await?),
+        "create_group_chat" => json(groups::create_group_chat_inner(state, arg(a, "input")?).await?),
         "send_message" => json(
             threads::send_message_inner(state, arg(a, "threadId")?, arg(a, "text")?, arg(a, "attachments")?).await?,
         ),
@@ -496,6 +497,13 @@ mod tests {
         assert_eq!(required_level("create_thread", &chat), Some(Chat));
         let anywhere = json!({"input": {"agent": "claude_code", "cwd": "C:/"}});
         assert_eq!(required_level("create_thread", &anywhere), Some(Full));
+        let members = json!([{"agent": "claude_code"}, {"agent": "codex"}]);
+        let group = json!({"input": {"members": members, "projectId": "p", "cwd": null}});
+        assert_eq!(required_level("create_group_chat", &group), Some(Chat));
+        let group_anywhere = json!({"input": {"members": members, "cwd": "C:/"}});
+        assert_eq!(required_level("create_group_chat", &group_anywhere), Some(Full));
+        let group_bypass = json!({"input": {"members": members, "permissionMode": "bypassPermissions"}});
+        assert_eq!(required_level("create_group_chat", &group_bypass), Some(Full));
         let bypass = json!({"input": {"agent": "claude_code", "permissionMode": "bypassPermissions"}});
         assert_eq!(required_level("create_thread", &bypass), Some(Full));
         let create_plan_bypass =

@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), der
   `@claude-2` work too. A renamed participant (model changed) is announced to the others.
 - Group chats show the quota of every subscription they use, above the message box and in the consumption details.
 - Turn limit of a group: up to 50 turns, or no limit.
+- Start a group chat on a paired computer, with its own AIs and subscriptions, from another computer or the phone.
 - Put one AI of a group in charge of the others: it hands out the tasks, they carry them out, and it is called back to
   check the work and report to you.
 - The status dot of a group chat shows how many AIs are at work.

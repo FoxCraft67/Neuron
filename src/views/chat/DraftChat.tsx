@@ -74,10 +74,14 @@ export function DraftChat({
     if (!agent || defaults.agent === agent) return defaults;
     return { ...defaults, agent, model: null, effort: null };
   });
-  // The other agents of a group chat (the first one is the draft's own agent). This computer only.
+  // The other agents of a group chat (the first one is the draft's own agent): all on the computer that has the files.
   const [addedGuests, setGuests] = useState<GroupMemberInput[]>(NO_GUESTS);
+  const sameDevice = aiDevice === workspaceDevice && (aiDevice !== null || !IS_PHONE_APP);
+  const hostCaps = aiDevice === null ? undefined : capabilities[aiDevice];
   const canGroup =
-    !IS_PHONE_APP && aiDevice === null && workspaceDevice === null && GROUP_AGENTS.includes(settings.agent);
+    sameDevice && GROUP_AGENTS.includes(settings.agent) && (aiDevice === null || hostCaps?.groupChats === true);
+  // Known (not still loading), and too old to start one.
+  const groupNeedsUpdate = sameDevice && hostCaps !== undefined && !hostCaps?.groupChats;
   const guests = canGroup ? addedGuests : NO_GUESTS;
   const isGroup = guests.length > 0;
   const members = useMemo<GroupMemberInput[]>(
@@ -116,6 +120,11 @@ export function DraftChat({
       return cur;
     });
     if (sanitizedLocal) saveChatDefaults(sanitizedLocal);
+    setGuests((cur) =>
+      cur.some((m) => m.model !== null && !findModel(deviceProviders, m.agent, m.model))
+        ? cur.map((m) => (findModel(deviceProviders, m.agent, m.model) ? m : { ...m, model: null, effort: null }))
+        : cur,
+    );
   }, [aiDevice, deviceProviders, providersLoaded]);
 
   useEffect(() => {
@@ -170,15 +179,19 @@ export function DraftChat({
       try {
         const wantedPlanBypass = settings.permissionMode === "plan" && Boolean(settings.planAutoApprove);
         const chat = isGroup
-          ? await ipc.createGroupChat({
-              members: members.map((m) => ({ ...m, effort: sanitizeEffort(deviceProviders, m.agent, m.model, m.effort) })),
-              cwd: projectId ? null : cwd || null,
-              projectId,
-              permissionMode: settings.permissionMode,
-              planAutoApprove: wantedPlanBypass,
-              prompt: text,
-              attachments,
-            })
+          ? await ipc.createGroupChat(
+              {
+                members: members.map((m) => ({ ...m, effort: sanitizeEffort(deviceProviders, m.agent, m.model, m.effort) })),
+                // Another computer picks its own default folder.
+                cwd: projectId || workspaceDevice ? null : cwd || null,
+                projectId,
+                permissionMode: settings.permissionMode,
+                planAutoApprove: wantedPlanBypass,
+                prompt: text,
+                attachments,
+              },
+              aiDevice,
+            )
           : await startChatWithDevices({
               input: {
                 agent: settings.agent,
@@ -282,7 +295,10 @@ export function DraftChat({
           )}
         </p>
         {projectId && <DraftContextPreview projectId={projectId} />}
-        {canGroup && <DraftParticipants members={members} onChange={onMembers} />}
+        {canGroup && <DraftParticipants members={members} onChange={onMembers} device={aiDevice} />}
+        {groupNeedsUpdate && (
+          <p className="text-xs text-muted-foreground">{t("chat.groupOldHost", { device: deviceNameOf(aiDevice) })}</p>
+        )}
         <DraftLaunchOptions
           inProject={projectId !== null}
           aiDevice={aiDevice}

@@ -341,6 +341,7 @@ const chat = {
   groupAgents: "{n} IA",
   groupAddAgent: "Ajouter une IA",
   groupRemoveAgent: "Retirer {name}",
+  groupOldHost: "Mets à jour Neuron sur {device} pour y lancer un chat de groupe",
   groupLead: "Coordonne le groupe",
   groupPlaceholder: "Écris au groupe… (@ pour t’adresser à une IA)",
   groupEmptyHint: "Écris un message : toutes les IA du groupe le reçoivent.",

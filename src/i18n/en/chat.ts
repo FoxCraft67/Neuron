@@ -336,6 +336,7 @@ const chat: Translation<typeof fr> = {
   groupAgents: "{n} AIs",
   groupAddAgent: "Add an AI",
   groupRemoveAgent: "Remove {name}",
+  groupOldHost: "Update Neuron on {device} to start a group chat there",
   groupLead: "Coordinates the group",
   groupPlaceholder: "Write to the group… (@ to address one AI)",
   groupEmptyHint: "Write a message: every AI of the group gets it.",

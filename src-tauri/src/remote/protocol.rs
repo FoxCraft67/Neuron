@@ -97,6 +97,9 @@ pub struct RemoteCapabilities {
     /// Whether this host supports the `subscribe_events` per-connection event filter RPC.
     #[serde(default)]
     pub event_filter: bool,
+    /// Whether a paired device can start a group chat on this host.
+    #[serde(default)]
+    pub group_chats: bool,
 }
 
 /// Kind of device requesting to pair as a client.

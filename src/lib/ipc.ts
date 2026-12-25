@@ -342,8 +342,13 @@ export const ipc = {
     const device = deviceOfThread(threadId);
     return call<void>(device, "send_message", { threadId, text, attachments: await toDevice(device, attachments) });
   },
-  /** Several agents in one conversation (this device only). */
-  createGroupChat: (input: NewGroupChatInput) => callThread(null, "create_group_chat", { input }),
+  /** Several agents in one conversation, all on this device or all on `device`. */
+  createGroupChat: async (input: NewGroupChatInput, device: string | null = deviceOfProject(input.projectId)) => {
+    const attachments = await toDevice(device, input.attachments);
+    const chat = await callThread(device, "create_group_chat", { input: { ...input, attachments } });
+    rememberThread(device, chat.id);
+    return chat;
+  },
   /** Resumes a paused / stopped group, or one participant (`memberId`: its hidden chat). */
   continueGroup: (threadId: string, memberId: string | null = null) =>
     call<void>(deviceOfThread(threadId), "continue_group", { threadId, memberId }),
