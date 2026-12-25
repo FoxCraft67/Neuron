@@ -4,6 +4,17 @@ All notable changes to Neuron are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), derived from git tags and `project.md`.
 
+## [Unreleased]
+
+### Added
+- Group chats: 2 to 4 AIs (Claude Code, Antigravity, Codex) in one conversation. They all get your message, answer each
+  other, split the work with shared tasks and reserved files, and wait for you after a number of turns you choose.
+  `@Name` addresses one of them.
+- The status dot of a group chat shows how many AIs are at work.
+
+### Fixed
+- A new approval request no longer takes the keyboard focus from one already waiting for your answer.
+
 ## [0.2.35] - 2026-12-22
 
 ### Added
