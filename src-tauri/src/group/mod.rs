@@ -100,6 +100,7 @@ enum Cmd {
     /// Deleted or restored: read again from the database when needed.
     Forget {
         group: String,
+        reply: Option<Reply>,
     },
 }
 
@@ -205,7 +206,13 @@ impl Groups {
     }
 
     pub fn forget(&self, group: &str) {
-        let _ = self.tx.send(Cmd::Forget { group: group.to_string() });
+        let _ = self.tx.send(Cmd::Forget { group: group.to_string(), reply: None });
+    }
+
+    /// The same, once whatever was under way for this group is over.
+    pub async fn forgotten(&self, group: &str) -> AppResult<()> {
+        let group = group.to_string();
+        self.ask(|reply| Cmd::Forget { group, reply: Some(reply) }).await
     }
 }
 
@@ -340,9 +347,12 @@ impl Rooms {
                 }
                 Ok(())
             }
-            Cmd::Forget { group } => {
+            Cmd::Forget { group, reply } => {
                 self.open.remove(&group);
                 self.group_of.retain(|_, g| g.as_deref() != Some(group.as_str()));
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
                 Ok(())
             }
         }

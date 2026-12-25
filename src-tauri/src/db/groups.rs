@@ -298,9 +298,11 @@ pub fn save_member(conn: &Connection, thread_id: &str, seen_seq: i64, turns: u32
     Ok(())
 }
 
+/// Not while the group is deleted: agents being stopped would undo [`pause`].
 pub fn save_head(conn: &Connection, group_id: &str, phase: GroupPhase, round_seq: i64) -> AppResult<()> {
     conn.execute(
-        "UPDATE group_chats SET phase = ?2, round_seq = ?3 WHERE thread_id = ?1",
+        "UPDATE group_chats SET phase = ?2, round_seq = ?3
+         WHERE thread_id = ?1 AND EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND deleted_at IS NULL)",
         params![group_id, phase.as_str(), round_seq],
     )?;
     Ok(())

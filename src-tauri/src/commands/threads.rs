@@ -434,7 +434,9 @@ pub async fn delete_thread(state: State<'_, Shared>, thread_id: String) -> AppRe
 
 pub(crate) async fn restore_thread_inner(state: &AppState, thread_id: String) -> AppResult<ThreadSummary> {
     // Forgotten again: something may have asked about its participants while it was deleted.
-    state.groups.forget(&thread_id);
+    if !member_ids(state, &thread_id).await?.is_empty() {
+        state.groups.forgotten(&thread_id).await?;
+    }
     state
         .db
         .call(move |c| {
